@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { DoorHinge, DoorSwingDirection } from '../src/domain/enums.js';
 import {
   clampRoomConfigValue,
   createRoomConfig,
   DEFAULT_ROOM_CONFIG,
   isRoomConfigKey,
+  sanitizeWallColor,
 } from '../src/domain/roomConfig.js';
 
 describe('roomConfig', () => {
@@ -34,5 +36,25 @@ describe('roomConfig', () => {
     expect(isRoomConfigKey('__proto__')).toBe(false);
     expect(isRoomConfigKey('width')).toBe(true);
     expect(/** @type {Record<string, unknown>} */ ({}).polluted).toBeUndefined();
+  });
+
+  it('sanitizes door hinge/swing enums and wall finish colors', () => {
+    const cfg = createRoomConfig({
+      doorHinge: DoorHinge.LEFT,
+      doorSwing: DoorSwingDirection.OUTWARD,
+      closetHinge: 'bogus',
+      closetSwing: 'sideways',
+      northWallColor: '#AA33FF',
+      southWallColor: 'javascript:alert(1)',
+      eastWallColor: '',
+    });
+    expect(cfg.doorHinge).toBe(DoorHinge.LEFT);
+    expect(cfg.doorSwing).toBe(DoorSwingDirection.OUTWARD);
+    expect(cfg.closetHinge).toBe(DoorHinge.RIGHT);
+    expect(cfg.closetSwing).toBe(DoorSwingDirection.INWARD);
+    expect(cfg.northWallColor).toBe('#aa33ff');
+    expect(cfg.southWallColor).toBe(DEFAULT_ROOM_CONFIG.southWallColor);
+    expect(cfg.eastWallColor).toBe('');
+    expect(sanitizeWallColor('not-a-color', '#112233')).toBe('#112233');
   });
 });

@@ -1,6 +1,16 @@
 import fs from 'node:fs';
+import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+
+const USE_AI_PORT = Boolean(process.env.AI_PORT_MODE || process.env.AGENT);
+const FE_PORT = Number(process.env.PORT) || (USE_AI_PORT ? 4601 : 4301);
+const BE_PORT = process.env.BE_PORT ? Number(process.env.BE_PORT) : undefined;
+const HAS_BE_PORT = typeof BE_PORT === 'number' && Number.isInteger(BE_PORT) && BE_PORT > 0;
+
+const BE_CONNECT_ORIGINS = HAS_BE_PORT
+  ? `http://127.0.0.1:${BE_PORT} https://127.0.0.1:${BE_PORT}`
+  : '';
 
 const PREVIEW_CSP = [
   "default-src 'self'",
@@ -8,7 +18,7 @@ const PREVIEW_CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' https://bug-smasher-ce9fb.web.app https://storage.googleapis.com",
+  `connect-src 'self'${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} https://bug-smasher-ce9fb.web.app https://storage.googleapis.com`,
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -21,7 +31,7 @@ const META_CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' https://bug-smasher-ce9fb.web.app https://storage.googleapis.com",
+  `connect-src 'self'${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} https://bug-smasher-ce9fb.web.app https://storage.googleapis.com`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
@@ -33,7 +43,7 @@ const DEV_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:* https://bug-smasher-ce9fb.web.app https://storage.googleapis.com",
+  `connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} https://bug-smasher-ce9fb.web.app https://storage.googleapis.com`,
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -101,9 +111,24 @@ export default defineConfig(({ command }) => {
 
   return {
     plugins: [injectBuildCspPlugin()],
+    define: {
+      'import.meta.env.VITE_PORT': JSON.stringify(String(FE_PORT)),
+      'import.meta.env.VITE_BE_PORT': JSON.stringify(HAS_BE_PORT ? String(BE_PORT) : ''),
+    },
     server: {
       host: '127.0.0.1',
+      port: FE_PORT,
+      strictPort: true,
       https: httpsConfig,
+      proxy: HAS_BE_PORT
+        ? {
+            '/api': {
+              target: `http://127.0.0.1:${BE_PORT}`,
+              changeOrigin: true,
+              secure: false,
+            },
+          }
+        : undefined,
       headers: {
         ...COMMON_SECURITY_HEADERS,
         'Content-Security-Policy': DEV_CSP,
@@ -111,6 +136,8 @@ export default defineConfig(({ command }) => {
     },
     preview: {
       host: '127.0.0.1',
+      port: FE_PORT,
+      strictPort: true,
       https: httpsConfig,
       headers: {
         ...COMMON_SECURITY_HEADERS,

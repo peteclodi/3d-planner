@@ -76,6 +76,18 @@ The app integrates the vendored `@bug-smasher/web-sdk` widget (`vendor/bug-smash
 2. Run `npm run config:bug-smasher` to generate `public/bug-smasher-config.json` (gitignored, mode `0600`).
 3. If unconfigured or offline, the widget remains silently dormant.
 
+## Firebase Hosting Deployment
+
+Hosted on Firebase project `three-d-planner-c9d93`:
+
+- **Live URL**: `https://three-d-planner-c9d93.web.app`
+- **Config**: `firebase.json` and `.firebaserc` (strict CSP, HSTS, immutable asset caching, `no-store` for `index.html` and `bug-smasher-config.json`)
+
+```bash
+npm run deploy          # Build production bundle & deploy live
+npm run deploy:preview  # Build staging config & deploy a preview channel
+```
+
 ## Verification Scripts
 
 ```bash

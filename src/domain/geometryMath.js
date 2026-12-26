@@ -1,3 +1,5 @@
+import { DoorHinge, DoorSwingDirection } from './enums.js';
+
 /**
  * Pure geometry and unit math helpers (1 unit = 1 inch).
  * Zero DOM or Three.js dependencies.
@@ -111,4 +113,69 @@ export function clampPositionToRoom(x, z, roomConfig, margin = 4) {
  */
 export function formatDecimalFeet(inches) {
   return `${(inches / 12).toFixed(1)}'`;
+}
+
+/**
+ * @typedef {Object} DoorSwingGeometry
+ * @property {number} pivotZ
+ * @property {number} knobZ
+ * @property {number} startAngle
+ * @property {number} endAngle
+ */
+
+/**
+ * Computes hinge pivot, knob position, and floor swing arc angles for a door
+ * mounted on either the East or West wall.
+ * @param {Object} options
+ * @param {'east' | 'west'} options.wallSide
+ * @param {number} options.zSouth
+ * @param {number} options.zNorth
+ * @param {import('./enums.js').DoorHingeValue} options.hinge
+ * @param {import('./enums.js').DoorSwingDirectionValue} options.swing
+ * @param {number} [options.knobInset=3.5]
+ * @returns {DoorSwingGeometry}
+ */
+export function computeDoorSwingGeometry({
+  wallSide,
+  zSouth,
+  zNorth,
+  hinge,
+  swing,
+  knobInset = 3.5,
+}) {
+  const isInward = swing === DoorSwingDirection.INWARD;
+  const isRight = hinge === DoorHinge.RIGHT;
+
+  if (wallSide === 'east') {
+    if (isRight) {
+      return {
+        pivotZ: zSouth,
+        knobZ: zNorth + knobInset,
+        startAngle: isInward ? Math.PI : Math.PI * 1.5,
+        endAngle: isInward ? Math.PI * 1.5 : Math.PI * 2,
+      };
+    }
+    return {
+      pivotZ: zNorth,
+      knobZ: zSouth - knobInset,
+      startAngle: isInward ? Math.PI * 0.5 : 0,
+      endAngle: isInward ? Math.PI : Math.PI * 0.5,
+    };
+  }
+
+  // West wall (facing West from inside room: South = Left, North = Right)
+  if (isRight) {
+    return {
+      pivotZ: zNorth,
+      knobZ: zSouth - knobInset,
+      startAngle: isInward ? 0 : Math.PI * 0.5,
+      endAngle: isInward ? Math.PI * 0.5 : Math.PI,
+    };
+  }
+  return {
+    pivotZ: zSouth,
+    knobZ: zNorth + knobInset,
+    startAngle: isInward ? Math.PI * 1.5 : Math.PI,
+    endAngle: isInward ? Math.PI * 2 : Math.PI * 1.5,
+  };
 }

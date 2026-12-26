@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
-import { FurnitureType, StatusTone, StoreEvent } from '../src/domain/enums.js';
+import {
+  DoorHinge,
+  DoorId,
+  DoorSwingDirection,
+  FurnitureType,
+  StatusTone,
+  StoreEvent,
+  WallId,
+} from '../src/domain/enums.js';
 import { getCatalogItemByType } from '../src/domain/furnitureCatalog.js';
 import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 import { PlannerStore } from '../src/state/plannerStore.js';
@@ -97,5 +105,38 @@ describe('PlannerStore', () => {
     store.setHelperFlag('showCeiling', true);
     expect(store.getHelpers().showCeiling).toBe(true);
     expect(onHelpers).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles door hinges, swing directions, wall colors, and *ById furniture actions', () => {
+    const store = createStore();
+    store.toggleDoorHinge(DoorId.ENTRY);
+    store.toggleDoorSwing(DoorId.ENTRY);
+    store.toggleDoorHinge(DoorId.CLOSET);
+    store.toggleDoorSwing(DoorId.CLOSET);
+    expect(store.getRoomConfig().doorHinge).toBe(DoorHinge.LEFT);
+    expect(store.getRoomConfig().doorSwing).toBe(DoorSwingDirection.OUTWARD);
+    expect(store.getRoomConfig().closetHinge).toBe(DoorHinge.LEFT);
+    expect(store.getRoomConfig().closetSwing).toBe(DoorSwingDirection.OUTWARD);
+
+    store.setWallColor(WallId.NORTH, '#123456');
+    expect(store.getRoomConfig().northWallColor).toBe('#123456');
+    store.resetWallColor(WallId.NORTH);
+    expect(store.getRoomConfig().northWallColor).toBe(DEFAULT_ROOM_CONFIG.northWallColor);
+
+    const lampDef = getCatalogItemByType(FurnitureType.LAMP);
+    if (!lampDef) {
+      return;
+    }
+    const lamp = store.addFurniture(lampDef, { x: 40, z: 60, angle: 0 });
+    store.selectItem(null);
+    store.rotateFurnitureById(lamp.id, 90);
+    store.updateFurnitureColorById(lamp.id, '#abcdef');
+    expect(store.getFurnitureItems()[0].angle).toBe(90);
+    expect(store.getFurnitureItems()[0].color).toBe('#abcdef');
+
+    store.duplicateFurnitureById(lamp.id);
+    expect(store.getFurnitureItems()).toHaveLength(2);
+    store.deleteFurnitureById(lamp.id);
+    expect(store.getFurnitureItems()).toHaveLength(1);
   });
 });

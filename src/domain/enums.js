@@ -52,9 +52,43 @@ export const StatusTone = Object.freeze({
   ERROR: 'error',
 });
 
+export const DoorHinge = Object.freeze({
+  LEFT: 'left',
+  RIGHT: 'right',
+});
+
+export const DoorSwingDirection = Object.freeze({
+  INWARD: 'inward',
+  OUTWARD: 'outward',
+});
+
+export const DoorId = Object.freeze({
+  ENTRY: 'entry',
+  CLOSET: 'closet',
+});
+
+export const WallId = Object.freeze({
+  NORTH: 'north',
+  SOUTH: 'south',
+  EAST: 'east',
+  WEST: 'west',
+});
+
+export const ContextTargetKind = Object.freeze({
+  FURNITURE: 'furniture',
+  DOOR: 'door',
+  WALL: 'wall',
+  ROOM: 'room',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
 /** @typedef {typeof ClearanceRuleId[keyof typeof ClearanceRuleId]} ClearanceRuleIdValue */
 /** @typedef {typeof StoreEvent[keyof typeof StoreEvent]} StoreEventValue */
 /** @typedef {typeof StatusTone[keyof typeof StatusTone]} StatusToneValue */
+/** @typedef {typeof DoorHinge[keyof typeof DoorHinge]} DoorHingeValue */
+/** @typedef {typeof DoorSwingDirection[keyof typeof DoorSwingDirection]} DoorSwingDirectionValue */
+/** @typedef {typeof DoorId[keyof typeof DoorId]} DoorIdValue */
+/** @typedef {typeof WallId[keyof typeof WallId]} WallIdValue */
+/** @typedef {typeof ContextTargetKind[keyof typeof ContextTargetKind]} ContextTargetKindValue */

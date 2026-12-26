@@ -1,4 +1,11 @@
-import { StatusTone, StoreEvent } from '../domain/enums.js';
+import {
+  DoorHinge,
+  DoorId,
+  DoorSwingDirection,
+  StatusTone,
+  StoreEvent,
+  WallId,
+} from '../domain/enums.js';
 import {
   createFurnitureItem,
   createPhotoLayoutItems,
@@ -11,7 +18,12 @@ import {
   normalizeAngleDeg,
   snapValue,
 } from '../domain/geometryMath.js';
-import { clampRoomConfigValue, createRoomConfig, isRoomConfigKey } from '../domain/roomConfig.js';
+import {
+  createRoomConfig,
+  DEFAULT_ROOM_CONFIG,
+  isRoomConfigKey,
+  sanitizeRoomConfigValue,
+} from '../domain/roomConfig.js';
 
 /**
  * @typedef {Object} ViewHelpersState
@@ -166,9 +178,9 @@ export class PlannerStore {
   }
 
   /**
-   * Updates a single allow-listed room configuration measurement.
+   * Updates a single allow-listed room configuration property.
    * @param {string} key
-   * @param {number} value
+   * @param {number | string} value
    */
   updateRoomConfig(key, value) {
     if (!isRoomConfigKey(key)) {
@@ -176,10 +188,52 @@ export class PlannerStore {
     }
     this.roomConfig = {
       ...this.roomConfig,
-      [key]: clampRoomConfigValue(key, value),
+      [key]: sanitizeRoomConfigValue(key, value),
     };
     this.emit(StoreEvent.ROOM_CHANGED);
     this.recomputeWarnings();
+  }
+
+  /**
+   * Toggles a door's hinge side between Left and Right.
+   * @param {import('../domain/enums.js').DoorIdValue} doorId
+   */
+  toggleDoorHinge(doorId) {
+    const key = doorId === DoorId.CLOSET ? 'closetHinge' : 'doorHinge';
+    const next = this.roomConfig[key] === DoorHinge.RIGHT ? DoorHinge.LEFT : DoorHinge.RIGHT;
+    this.updateRoomConfig(key, next);
+  }
+
+  /**
+   * Toggles a door's swing direction between Inward and Outward.
+   * @param {import('../domain/enums.js').DoorIdValue} doorId
+   */
+  toggleDoorSwing(doorId) {
+    const key = doorId === DoorId.CLOSET ? 'closetSwing' : 'doorSwing';
+    const next =
+      this.roomConfig[key] === DoorSwingDirection.INWARD
+        ? DoorSwingDirection.OUTWARD
+        : DoorSwingDirection.INWARD;
+    this.updateRoomConfig(key, next);
+  }
+
+  /**
+   * Sets a wall's custom paint color (or empty string for natural pine).
+   * @param {import('../domain/enums.js').WallIdValue} wallId
+   * @param {string} color
+   */
+  setWallColor(wallId, color) {
+    const key = wallColorKeyFor(wallId);
+    this.updateRoomConfig(key, color);
+  }
+
+  /**
+   * Resets a wall's finish back to its default configuration.
+   * @param {import('../domain/enums.js').WallIdValue} wallId
+   */
+  resetWallColor(wallId) {
+    const key = wallColorKeyFor(wallId);
+    this.updateRoomConfig(key, DEFAULT_ROOM_CONFIG[key]);
   }
 
   /**
@@ -285,15 +339,43 @@ export class PlannerStore {
   }
 
   /**
+   * Rotates a furniture item by a relative delta in degrees.
+   * @param {string} itemId
+   * @param {number} deltaDeg
+   */
+  rotateFurnitureById(itemId, deltaDeg) {
+    if (!Number.isFinite(deltaDeg)) {
+      return;
+    }
+    const item = this.furnitureItems.find((entry) => entry.id === itemId);
+    if (!item) {
+      return;
+    }
+    this.replaceItem({ ...item, angle: normalizeAngleDeg(item.angle + deltaDeg) });
+  }
+
+  /**
    * Rotates the currently selected item by a relative delta in degrees.
    * @param {number} deltaDeg
    */
   rotateSelected(deltaDeg) {
-    const selected = this.getSelectedItem();
-    if (!selected || !Number.isFinite(deltaDeg)) {
+    if (this.selectedItemId) {
+      this.rotateFurnitureById(this.selectedItemId, deltaDeg);
+    }
+  }
+
+  /**
+   * Updates a furniture item's hex color.
+   * @param {string} itemId
+   * @param {string} hexColor
+   */
+  updateFurnitureColorById(itemId, hexColor) {
+    const item = this.furnitureItems.find((entry) => entry.id === itemId);
+    if (!item) {
       return;
     }
-    this.updateSelectedAngle(selected.angle + deltaDeg);
+    const safeColor = sanitizeHexColor(hexColor, item.color);
+    this.replaceItem({ ...item, color: safeColor });
   }
 
   /**
@@ -301,41 +383,64 @@ export class PlannerStore {
    * @param {string} hexColor
    */
   updateSelectedColor(hexColor) {
-    const selected = this.getSelectedItem();
-    if (!selected) {
+    if (this.selectedItemId) {
+      this.updateFurnitureColorById(this.selectedItemId, hexColor);
+    }
+  }
+
+  /**
+   * Duplicates a furniture item slightly offset inside the room.
+   * @param {string} itemId
+   */
+  duplicateFurnitureById(itemId) {
+    const item = this.furnitureItems.find((entry) => entry.id === itemId);
+    if (!item) {
       return;
     }
-    const safeColor = sanitizeHexColor(hexColor, selected.color);
-    this.replaceSelected({ ...selected, color: safeColor });
+    this.addFurniture(item, {
+      x: Math.min(this.roomConfig.width - 10, item.x + 12),
+      z: Math.min(this.roomConfig.length - 10, item.z + 12),
+      angle: item.angle,
+    });
   }
 
   /**
    * Duplicates the currently selected item slightly offset inside the room.
    */
   duplicateSelected() {
-    const selected = this.getSelectedItem();
-    if (!selected) {
+    if (this.selectedItemId) {
+      this.duplicateFurnitureById(this.selectedItemId);
+    }
+  }
+
+  /**
+   * Deletes a furniture item by ID.
+   * @param {string} itemId
+   */
+  deleteFurnitureById(itemId) {
+    const nextItems = this.furnitureItems.filter((item) => item.id !== itemId);
+    if (nextItems.length === this.furnitureItems.length) {
       return;
     }
-    this.addFurniture(selected, {
-      x: Math.min(this.roomConfig.width - 10, selected.x + 12),
-      z: Math.min(this.roomConfig.length - 10, selected.z + 12),
-      angle: selected.angle,
-    });
+    this.furnitureItems = nextItems;
+    const selectionCleared = this.selectedItemId === itemId;
+    if (selectionCleared) {
+      this.selectedItemId = null;
+    }
+    this.emit(StoreEvent.FURNITURE_CHANGED);
+    if (selectionCleared) {
+      this.emit(StoreEvent.SELECTION_CHANGED);
+    }
+    this.recomputeWarnings();
   }
 
   /**
    * Deletes the currently selected item.
    */
   deleteSelected() {
-    if (!this.selectedItemId) {
-      return;
+    if (this.selectedItemId) {
+      this.deleteFurnitureById(this.selectedItemId);
     }
-    this.furnitureItems = this.furnitureItems.filter((item) => item.id !== this.selectedItemId);
-    this.selectedItemId = null;
-    this.emit(StoreEvent.FURNITURE_CHANGED);
-    this.emit(StoreEvent.SELECTION_CHANGED);
-    this.recomputeWarnings();
   }
 
   /**
@@ -425,7 +530,7 @@ export class PlannerStore {
    * @private
    * @param {import('../domain/furnitureCatalog.js').FurnitureItem} updatedItem
    */
-  replaceSelected(updatedItem) {
+  replaceItem(updatedItem) {
     const index = this.furnitureItems.findIndex((item) => item.id === updatedItem.id);
     if (index === -1) {
       return;
@@ -436,7 +541,35 @@ export class PlannerStore {
       ...this.furnitureItems.slice(index + 1),
     ];
     this.emit(StoreEvent.FURNITURE_CHANGED);
-    this.emit(StoreEvent.SELECTION_CHANGED);
+    if (this.selectedItemId === updatedItem.id) {
+      this.emit(StoreEvent.SELECTION_CHANGED);
+    }
     this.recomputeWarnings();
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/furnitureCatalog.js').FurnitureItem} updatedItem
+   */
+  replaceSelected(updatedItem) {
+    this.replaceItem(updatedItem);
+  }
+}
+
+/**
+ * Maps a WallId enum value to its corresponding RoomConfig color key.
+ * @param {import('../domain/enums.js').WallIdValue} wallId
+ * @returns {'northWallColor' | 'southWallColor' | 'eastWallColor' | 'westWallColor'}
+ */
+function wallColorKeyFor(wallId) {
+  switch (wallId) {
+    case WallId.NORTH:
+      return 'northWallColor';
+    case WallId.SOUTH:
+      return 'southWallColor';
+    case WallId.EAST:
+      return 'eastWallColor';
+    case WallId.WEST:
+      return 'westWallColor';
   }
 }

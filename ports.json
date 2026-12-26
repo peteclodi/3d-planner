@@ -1,0 +1,14 @@
+{
+  "project": "3d-planner",
+  "apps": {
+    "frontend": {
+      "role": "frontend",
+      "port": 4301,
+      "aiPort": 4601,
+      "protocol": "https",
+      "host": "127.0.0.1",
+      "envVar": "PORT",
+      "backendEnvVar": "BE_PORT"
+    }
+  }
+}

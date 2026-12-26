@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "deploy": "BUG_SMASHER_ENVIRONMENT=production npm run config:bug-smasher && npm run build && npx -y firebase-tools@latest deploy --only hosting --project three-d-planner-c9d93 --non-interactive",
+    "deploy:preview": "BUG_SMASHER_ENVIRONMENT=staging npm run config:bug-smasher && npm run build && npx -y firebase-tools@latest hosting:channel:deploy preview --project three-d-planner-c9d93 --non-interactive",
     "cert:setup": "mkdir -p .certs && mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost 127.0.0.1 ::1",
     "config:bug-smasher": "node scripts/write-bug-smasher-config.mjs",
     "lint:js": "eslint .",

@@ -10,6 +10,7 @@ import { SceneManager } from './scene/sceneManager.js';
 import { TextureProvider } from './scene/textureProvider.js';
 import { WallCutawayController } from './scene/wallCutawayController.js';
 import { PlannerStore } from './state/plannerStore.js';
+import { ContextMenuView } from './ui/contextMenuView.js';
 import { DimensionLabelsView } from './ui/dimensionLabelsView.js';
 import { mustGetElement } from './ui/domUtils.js';
 import { HeaderView } from './ui/headerView.js';
@@ -50,17 +51,8 @@ function bootstrap() {
   const furnitureRegistry = new FurnitureMeshRegistry();
   const cutawayController = new WallCutawayController();
 
-  const dragController = new DragInteractionController({
-    scene: sceneManager.scene,
-    camera: sceneManager.camera,
-    domElement: sceneManager.renderer.domElement,
-    controls: sceneManager.controls,
-    furnitureGroup: sceneManager.furnitureGroup,
-    onSelect: (itemId) => store.selectItem(itemId),
-    onMove: (itemId, rawX, rawZ) => store.updateFurniturePosition(itemId, rawX, rawZ),
-  });
-
   // UI Views
+  const contextMenuView = new ContextMenuView({ store });
   const dimensionLabelsView = new DimensionLabelsView({
     camera: sceneManager.camera,
     viewportElement: canvasContainer,
@@ -72,6 +64,18 @@ function bootstrap() {
   const sidebarView = new SidebarView({ store });
   const selectionBarView = new SelectionBarView({ store });
   const warningBannerView = new WarningBannerView({ store });
+
+  const dragController = new DragInteractionController({
+    scene: sceneManager.scene,
+    camera: sceneManager.camera,
+    domElement: sceneManager.renderer.domElement,
+    controls: sceneManager.controls,
+    furnitureGroup: sceneManager.furnitureGroup,
+    roomGroup: sceneManager.roomGroup,
+    onSelect: (itemId) => store.selectItem(itemId),
+    onMove: (itemId, rawX, rawZ) => store.updateFurniturePosition(itemId, rawX, rawZ),
+    onContextMenu: (target, clientX, clientY) => contextMenuView.open(target, clientX, clientY),
+  });
 
   /** @type {import('./scene/roomBuilder.js').RoomBuildResult | null} */
   let currentRoom = null;
@@ -152,6 +156,7 @@ function bootstrap() {
   store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox);
 
   // Mount UI Views
+  contextMenuView.mount();
   dimensionLabelsView.mount();
   headerView.mount();
   sidebarView.mount();

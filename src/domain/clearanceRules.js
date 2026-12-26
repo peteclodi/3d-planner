@@ -1,4 +1,4 @@
-import { ClearanceRuleId, FurnitureType } from './enums.js';
+import { ClearanceRuleId, DoorSwingDirection, FurnitureType } from './enums.js';
 import { computeCeilingHeightAtX, computeItemBounds } from './geometryMath.js';
 
 /**
@@ -48,9 +48,13 @@ export const SlopedCeilingClearanceRule = Object.freeze({
 export const EntryDoorSwingClearanceRule = Object.freeze({
   id: ClearanceRuleId.ENTRY_DOOR_SWING,
   evaluate(item, bounds, roomConfig) {
+    if (roomConfig.doorSwing === DoorSwingDirection.OUTWARD) {
+      return null;
+    }
+    const zSouth = roomConfig.length - roomConfig.doorFromSouth;
+    const zNorth = zSouth - roomConfig.doorWidth;
     const inDoorX = bounds.maxX > roomConfig.width - roomConfig.doorWidth;
-    const inDoorZ =
-      bounds.maxZ > roomConfig.length - roomConfig.doorFromSouth - roomConfig.doorWidth;
+    const inDoorZ = bounds.maxZ > zNorth && bounds.minZ < zSouth;
     if (inDoorX && inDoorZ) {
       return `${item.name} blocks entry door swing`;
     }

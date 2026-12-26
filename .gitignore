@@ -9,3 +9,4 @@ coverage/
 .env.local
 .env.*.local
 public/bug-smasher-config.json
+.firebase/

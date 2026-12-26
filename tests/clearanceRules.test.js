@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
-import { ClearanceRuleId, FurnitureType } from '../src/domain/enums.js';
+import { ClearanceRuleId, DoorSwingDirection, FurnitureType } from '../src/domain/enums.js';
 import { createFurnitureItem } from '../src/domain/furnitureCatalog.js';
 import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 
@@ -25,14 +25,20 @@ describe('ClearanceEvaluator', () => {
     expect(warnings.some((w) => w.ruleId === ClearanceRuleId.SLOPED_CEILING)).toBe(true);
   });
 
-  it('flags furniture blocking the east entry door swing zone', () => {
+  it('flags furniture blocking the east entry door swing zone when swinging inward only', () => {
     const evaluator = new ClearanceEvaluator();
     const chest = createFurnitureItem(
       { type: FurnitureType.TOY_CHEST, name: 'Toy Chest', w: 30, d: 16, h: 20, color: '#a7f3d0' },
       { x: 94, z: 150, angle: 0 }
     );
-    const warnings = evaluator.evaluateAll([chest], DEFAULT_ROOM_CONFIG);
-    expect(warnings.some((w) => w.ruleId === ClearanceRuleId.ENTRY_DOOR_SWING)).toBe(true);
+    const inwardWarnings = evaluator.evaluateAll([chest], DEFAULT_ROOM_CONFIG);
+    expect(inwardWarnings.some((w) => w.ruleId === ClearanceRuleId.ENTRY_DOOR_SWING)).toBe(true);
+
+    const outwardWarnings = evaluator.evaluateAll([chest], {
+      ...DEFAULT_ROOM_CONFIG,
+      doorSwing: DoorSwingDirection.OUTWARD,
+    });
+    expect(outwardWarnings.some((w) => w.ruleId === ClearanceRuleId.ENTRY_DOOR_SWING)).toBe(false);
   });
 
   it('exempts area rugs from all clearance warnings', () => {

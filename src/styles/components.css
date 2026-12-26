@@ -405,3 +405,133 @@
   box-shadow: var(--shadow-badge);
   will-change: transform;
 }
+
+.door-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.door-config-grid .select-input {
+  width: 100%;
+  margin-top: 0.2rem;
+}
+
+.wall-color-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.wall-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+
+.wall-color-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.wall-color-input {
+  width: 2rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.menu-anchor {
+  position: fixed;
+  inline-size: 0;
+  block-size: 0;
+  pointer-events: none;
+}
+
+.context-menu {
+  margin: 0;
+  inset: auto;
+  min-inline-size: 13.75rem;
+  padding: 0.375rem;
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  position-area: block-end span-inline-end;
+  position-try: flip-inline, flip-block, flip-start;
+}
+
+.context-menu:is(:popover-open) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.context-menu-header {
+  padding: 0.25rem 0.625rem 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-subtle);
+}
+
+.context-menu-divider {
+  height: 1px;
+  margin: 0.25rem 0.375rem;
+  background-color: var(--color-border);
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  min-block-size: 2rem;
+  padding: 0.375rem 0.625rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu-item:hover,
+.context-menu-item:focus-visible {
+  background-color: var(--color-glass-hover);
+}
+
+.context-menu-item-danger {
+  color: var(--color-danger-text);
+}
+
+.context-menu-item-danger:hover,
+.context-menu-item-danger:focus-visible {
+  background-color: var(--color-danger-bg);
+}
+
+.context-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.context-menu-meta {
+  font-size: 0.6875rem;
+  color: var(--color-accent-text);
+}
+
+.context-menu-swatch {
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  border-radius: 0.25rem;
+  border: 1px solid var(--color-border-strong);
+  flex-shrink: 0;
+}

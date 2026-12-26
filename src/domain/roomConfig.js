@@ -1,3 +1,4 @@
+import { DoorHinge, DoorSwingDirection } from './enums.js';
 import { clamp } from './geometryMath.js';
 
 /**
@@ -16,6 +17,8 @@ import { clamp } from './geometryMath.js';
  * @property {number} doorWidth
  * @property {number} doorHeight
  * @property {number} doorFromSouth
+ * @property {import('./enums.js').DoorHingeValue} doorHinge
+ * @property {import('./enums.js').DoorSwingDirectionValue} doorSwing
  * @property {number} gbWidth
  * @property {number} gbHeight
  * @property {number} gbSill
@@ -23,11 +26,17 @@ import { clamp } from './geometryMath.js';
  * @property {number} closetGapFromGB
  * @property {number} closetWidth
  * @property {number} closetHeight
+ * @property {import('./enums.js').DoorHingeValue} closetHinge
+ * @property {import('./enums.js').DoorSwingDirectionValue} closetSwing
  * @property {number} bookcaseGapFromCloset
  * @property {number} bookcaseWidth
  * @property {number} bookcaseHeight
  * @property {number} bookcaseSill
  * @property {number} bookcaseDepth
+ * @property {string} northWallColor
+ * @property {string} southWallColor
+ * @property {string} eastWallColor
+ * @property {string} westWallColor
  */
 
 /**
@@ -35,13 +44,27 @@ import { clamp } from './geometryMath.js';
  */
 
 /**
+ * @typedef {'width' | 'length' | 'ceilingH' | 'kneeWallH' | 'slopeRun'
+ *   | 'winWidth' | 'winHeight' | 'winSill' | 'winFromEast' | 'radHeight' | 'radDepth'
+ *   | 'doorWidth' | 'doorHeight' | 'doorFromSouth'
+ *   | 'gbWidth' | 'gbHeight' | 'gbSill' | 'gbFromSouth'
+ *   | 'closetGapFromGB' | 'closetWidth' | 'closetHeight'
+ *   | 'bookcaseGapFromCloset' | 'bookcaseWidth' | 'bookcaseHeight' | 'bookcaseSill' | 'bookcaseDepth'
+ * } NumericRoomConfigKey
+ */
+
+/**
  * @typedef {Object} SliderSpec
- * @property {RoomConfigKey} key
+ * @property {NumericRoomConfigKey} key
  * @property {string} label
  * @property {number} min
  * @property {number} max
  * @property {number} step
  */
+
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const VALID_HINGES = new Set(Object.values(DoorHinge));
+const VALID_SWINGS = new Set(Object.values(DoorSwingDirection));
 
 /** @type {Readonly<RoomConfig>} */
 export const DEFAULT_ROOM_CONFIG = Object.freeze({
@@ -61,6 +84,8 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   doorWidth: 30,
   doorHeight: 80,
   doorFromSouth: 4,
+  doorHinge: DoorHinge.RIGHT,
+  doorSwing: DoorSwingDirection.INWARD,
   // West Bookcase/Closet Wall (X=0)
   gbWidth: 12,
   gbHeight: 24,
@@ -69,14 +94,21 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   closetGapFromGB: 12,
   closetWidth: 30,
   closetHeight: 56,
+  closetHinge: DoorHinge.RIGHT,
+  closetSwing: DoorSwingDirection.INWARD,
   bookcaseGapFromCloset: 12,
   bookcaseWidth: 48,
   bookcaseHeight: 48,
   bookcaseSill: 8,
   bookcaseDepth: 10,
+  // Wall Finishes (empty string = natural knotty pine texture)
+  northWallColor: '',
+  southWallColor: '#f1ede6',
+  eastWallColor: '',
+  westWallColor: '',
 });
 
-/** @type {Readonly<Record<RoomConfigKey, { min: number, max: number }>>} */
+/** @type {Readonly<Record<NumericRoomConfigKey, { min: number, max: number }>>} */
 export const ROOM_CONFIG_BOUNDS = Object.freeze({
   width: { min: 84, max: 160 },
   length: { min: 120, max: 220 },
@@ -134,6 +166,15 @@ export const FEATURE_SLIDER_SPECS = Object.freeze([
 /** @type {ReadonlyArray<RoomConfigKey>} */
 const CONFIG_KEYS = /** @type {RoomConfigKey[]} */ (Object.keys(DEFAULT_ROOM_CONFIG));
 
+const HINGE_KEYS = new Set(['doorHinge', 'closetHinge']);
+const SWING_KEYS = new Set(['doorSwing', 'closetSwing']);
+const WALL_COLOR_KEYS = new Set([
+  'northWallColor',
+  'southWallColor',
+  'eastWallColor',
+  'westWallColor',
+]);
+
 /**
  * Checks whether a key is an allow-listed RoomConfig property.
  * @param {string} key
@@ -144,9 +185,9 @@ export function isRoomConfigKey(key) {
 }
 
 /**
- * Validates and clamps a single RoomConfig property value.
+ * Validates and clamps a single numeric RoomConfig property value.
  * Falls back to the default value when input is not a finite number.
- * @param {RoomConfigKey} key
+ * @param {NumericRoomConfigKey} key
  * @param {unknown} value
  * @returns {number}
  */
@@ -157,6 +198,57 @@ export function clampRoomConfigValue(key, value) {
   }
   const bounds = ROOM_CONFIG_BOUNDS[key];
   return clamp(num, bounds.min, bounds.max);
+}
+
+/**
+ * Validates and sanitizes a wall finish color (`''` for natural pine or `#rrggbb`).
+ * @param {unknown} value
+ * @param {string} fallback
+ * @returns {string}
+ */
+export function sanitizeWallColor(value, fallback) {
+  if (typeof value !== 'string') {
+    return fallback;
+  }
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  return HEX_COLOR_PATTERN.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+/**
+ * Validates and sanitizes any allow-listed RoomConfig property value.
+ * @template {RoomConfigKey} K
+ * @param {K} key
+ * @param {unknown} value
+ * @returns {RoomConfig[K]}
+ */
+export function sanitizeRoomConfigValue(key, value) {
+  if (HINGE_KEYS.has(key)) {
+    const candidate =
+      typeof value === 'string' &&
+      VALID_HINGES.has(/** @type {import('./enums.js').DoorHingeValue} */ (value))
+        ? value
+        : DEFAULT_ROOM_CONFIG[key];
+    return /** @type {RoomConfig[K]} */ (candidate);
+  }
+  if (SWING_KEYS.has(key)) {
+    const candidate =
+      typeof value === 'string' &&
+      VALID_SWINGS.has(/** @type {import('./enums.js').DoorSwingDirectionValue} */ (value))
+        ? value
+        : DEFAULT_ROOM_CONFIG[key];
+    return /** @type {RoomConfig[K]} */ (candidate);
+  }
+  if (WALL_COLOR_KEYS.has(key)) {
+    return /** @type {RoomConfig[K]} */ (
+      sanitizeWallColor(value, /** @type {string} */ (DEFAULT_ROOM_CONFIG[key]))
+    );
+  }
+  return /** @type {RoomConfig[K]} */ (
+    clampRoomConfigValue(/** @type {NumericRoomConfigKey} */ (key), value)
+  );
 }
 
 /**
@@ -172,9 +264,11 @@ export function createRoomConfig(overrides) {
     return config;
   }
 
+  /** @type {Record<string, unknown>} */
+  const mutableConfig = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (config));
   for (const key of CONFIG_KEYS) {
     if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-      config[key] = clampRoomConfigValue(key, overrides[key]);
+      mutableConfig[key] = sanitizeRoomConfigValue(key, overrides[key]);
     }
   }
   return config;

@@ -1,9 +1,38 @@
-import { SidebarTab, StoreEvent } from '../domain/enums.js';
+import { SidebarTab, StoreEvent, WallId } from '../domain/enums.js';
 import { FURNITURE_CATALOG } from '../domain/furnitureCatalog.js';
-import { FEATURE_SLIDER_SPECS, ROOM_SLIDER_SPECS } from '../domain/roomConfig.js';
+import {
+  DEFAULT_ROOM_CONFIG,
+  FEATURE_SLIDER_SPECS,
+  ROOM_SLIDER_SPECS,
+} from '../domain/roomConfig.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
 
 const TAB_ORDER = Object.freeze([SidebarTab.FURNITURE, SidebarTab.ROOM, SidebarTab.FEATURES]);
+
+/**
+ * @type {ReadonlyArray<{ id: string, key: 'doorHinge' | 'doorSwing' | 'closetHinge' | 'closetSwing' }>}
+ */
+const DOOR_SELECT_BINDINGS = Object.freeze([
+  { id: 'cfg-door-hinge', key: 'doorHinge' },
+  { id: 'cfg-door-swing', key: 'doorSwing' },
+  { id: 'cfg-closet-hinge', key: 'closetHinge' },
+  { id: 'cfg-closet-swing', key: 'closetSwing' },
+]);
+
+/**
+ * @type {ReadonlyArray<{ wallId: import('../domain/enums.js').WallIdValue, key: 'northWallColor' | 'southWallColor' | 'eastWallColor' | 'westWallColor', label: string, defaultSwatch: string }>}
+ */
+const WALL_COLOR_SPECS = Object.freeze([
+  { wallId: WallId.NORTH, key: 'northWallColor', label: 'North Wall', defaultSwatch: '#9c5a2b' },
+  { wallId: WallId.SOUTH, key: 'southWallColor', label: 'South Wall', defaultSwatch: '#f1ede6' },
+  { wallId: WallId.EAST, key: 'eastWallColor', label: 'East Wall', defaultSwatch: '#9c5a2b' },
+  {
+    wallId: WallId.WEST,
+    key: 'westWallColor',
+    label: 'West Knee Wall',
+    defaultSwatch: '#9c5a2b',
+  },
+]);
 
 /**
  * @type {ReadonlyArray<{ id: string, key: keyof import('../state/plannerStore.js').ViewHelpersState }>}
@@ -31,6 +60,8 @@ export class SidebarView {
     this.cleanups = [];
     /** @type {Map<string, { input: HTMLInputElement, valueEl: HTMLSpanElement }>} */
     this.sliderControls = new Map();
+    /** @type {Map<string, { input: HTMLInputElement, resetBtn: HTMLButtonElement }>} */
+    this.wallColorControls = new Map();
   }
 
   mount() {
@@ -38,12 +69,18 @@ export class SidebarView {
     this.mountCatalog();
     this.mountSnapControl();
     this.mountHelperToggles();
+    this.mountDoorControls();
+    this.mountWallColorControls();
     this.mountSliderGroup('room-sliders', ROOM_SLIDER_SPECS);
     this.mountSliderGroup('feature-sliders', FEATURE_SLIDER_SPECS);
 
-    const syncSliders = () => this.syncSliderValues();
-    this.cleanups.push(this.store.subscribe(StoreEvent.ROOM_CHANGED, syncSliders));
-    syncSliders();
+    const syncRoomControls = () => {
+      this.syncSliderValues();
+      this.syncDoorControls();
+      this.syncWallColorControls();
+    };
+    this.cleanups.push(this.store.subscribe(StoreEvent.ROOM_CHANGED, syncRoomControls));
+    syncRoomControls();
   }
 
   /**
@@ -233,6 +270,96 @@ export class SidebarView {
   /**
    * @private
    */
+  mountDoorControls() {
+    for (const binding of DOOR_SELECT_BINDINGS) {
+      const select = /** @type {HTMLSelectElement} */ (mustGetElement(binding.id));
+      const onChange = () => this.store.updateRoomConfig(binding.key, select.value);
+      select.addEventListener('change', onChange);
+      this.cleanups.push(() => select.removeEventListener('change', onChange));
+    }
+  }
+
+  /**
+   * @private
+   */
+  syncDoorControls() {
+    const cfg = this.store.getRoomConfig();
+    for (const binding of DOOR_SELECT_BINDINGS) {
+      const select = /** @type {HTMLSelectElement} */ (mustGetElement(binding.id));
+      select.value = cfg[binding.key];
+    }
+  }
+
+  /**
+   * @private
+   */
+  mountWallColorControls() {
+    const container = mustGetElement('wall-color-controls');
+    clearElement(container);
+    const cfg = this.store.getRoomConfig();
+
+    for (const spec of WALL_COLOR_SPECS) {
+      const inputId = `wall-color-${spec.wallId}`;
+      const label = createElement('label', {
+        className: 'slider-label',
+        textContent: spec.label,
+        attrs: { for: inputId },
+      });
+      const input = createElement('input', {
+        className: 'wall-color-input',
+        attrs: {
+          id: inputId,
+          type: 'color',
+          value: cfg[spec.key] || spec.defaultSwatch,
+        },
+      });
+      const resetBtn = createElement('button', {
+        className: 'btn btn-compact glass-light',
+        textContent: 'Reset',
+        attrs: {
+          type: 'button',
+          'aria-label': `Reset ${spec.label} finish`,
+        },
+      });
+
+      const onInput = () => this.store.setWallColor(spec.wallId, input.value);
+      const onReset = () => this.store.resetWallColor(spec.wallId);
+      input.addEventListener('input', onInput);
+      resetBtn.addEventListener('click', onReset);
+      this.cleanups.push(
+        () => input.removeEventListener('input', onInput),
+        () => resetBtn.removeEventListener('click', onReset)
+      );
+
+      this.wallColorControls.set(spec.key, { input, resetBtn });
+
+      container.appendChild(
+        createElement('div', { className: 'wall-color-row' }, [
+          label,
+          createElement('div', { className: 'wall-color-actions' }, [input, resetBtn]),
+        ])
+      );
+    }
+  }
+
+  /**
+   * @private
+   */
+  syncWallColorControls() {
+    const cfg = this.store.getRoomConfig();
+    for (const spec of WALL_COLOR_SPECS) {
+      const control = this.wallColorControls.get(spec.key);
+      if (!control) {
+        continue;
+      }
+      control.input.value = cfg[spec.key] || spec.defaultSwatch;
+      control.resetBtn.disabled = cfg[spec.key] === DEFAULT_ROOM_CONFIG[spec.key];
+    }
+  }
+
+  /**
+   * @private
+   */
   syncSliderValues() {
     const cfg = this.store.getRoomConfig();
     for (const [key, { input, valueEl }] of this.sliderControls.entries()) {
@@ -248,5 +375,6 @@ export class SidebarView {
     }
     this.cleanups = [];
     this.sliderControls.clear();
+    this.wallColorControls.clear();
   }
 }

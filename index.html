@@ -215,6 +215,10 @@
         <div id="panel-room" class="panel-stack" role="tabpanel" aria-labelledby="tab-room" hidden>
           <p class="helper-copy">Tweak any measurement in inches. The 3D model updates live.</p>
           <div id="room-sliders" class="slider-list"></div>
+          <div class="section-divider">
+            <h2 class="section-heading">Wall Finishes</h2>
+            <div id="wall-color-controls" class="wall-color-list"></div>
+          </div>
         </div>
 
         <div
@@ -228,12 +232,63 @@
             Adjust positions and sizes of the window, door, glass block, closet, bookcase, and
             radiator.
           </p>
+          <div class="section-divider">
+            <h2 class="section-heading">Door Swings</h2>
+            <div class="door-config-grid">
+              <label class="field-label" for="cfg-door-hinge">
+                Entry Hinge
+                <select id="cfg-door-hinge" class="select-input">
+                  <option value="right">Right</option>
+                  <option value="left">Left</option>
+                </select>
+              </label>
+              <label class="field-label" for="cfg-door-swing">
+                Entry Swing
+                <select id="cfg-door-swing" class="select-input">
+                  <option value="inward">Inward</option>
+                  <option value="outward">Outward</option>
+                </select>
+              </label>
+              <label class="field-label" for="cfg-closet-hinge">
+                Closet Hinge
+                <select id="cfg-closet-hinge" class="select-input">
+                  <option value="right">Right</option>
+                  <option value="left">Left</option>
+                </select>
+              </label>
+              <label class="field-label" for="cfg-closet-swing">
+                Closet Swing
+                <select id="cfg-closet-swing" class="select-input">
+                  <option value="inward">Inward</option>
+                  <option value="outward">Outward</option>
+                </select>
+              </label>
+            </div>
+          </div>
           <div id="feature-sliders" class="slider-list"></div>
         </div>
       </div>
 
-      <footer class="sidebar-footer">Left-drag: Orbit • Right-drag: Pan • Scroll: Zoom</footer>
+      <footer class="sidebar-footer">
+        Left-drag: Move / Orbit • Right-click: Menu • Right-drag: Pan
+      </footer>
     </aside>
+
+    <span id="context-menu-anchor" class="menu-anchor" aria-hidden="true"></span>
+    <div
+      id="context-menu"
+      class="glass context-menu"
+      popover="auto"
+      role="menu"
+      aria-label="Context actions"
+    ></div>
+    <input
+      id="context-color-picker"
+      type="color"
+      class="visually-hidden"
+      aria-label="Choose color"
+      tabindex="-1"
+    />
 
     <script type="module" src="/src/main.js"></script>
   </body>

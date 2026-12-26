@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { formatDecimalFeet } from '../domain/geometryMath.js';
+import { ContextTargetKind, DoorId, WallId } from '../domain/enums.js';
+import { computeDoorSwingGeometry, formatDecimalFeet } from '../domain/geometryMath.js';
 import { disposeObject3D } from './disposeUtils.js';
 
 /**
@@ -97,6 +98,40 @@ function createGableWallShape(width, ceilingH, kneeWallH, slopeRun) {
  * window, entry door, glass block window, closet door, built-in bookcase, ceiling,
  * 1-ft grid helper, door swing arcs, and dimension label anchors).
  */
+/**
+ * Creates a wall material using either the natural pine texture or a custom solid paint color.
+ * @param {string} colorHex
+ * @param {THREE.MeshStandardMaterial} defaultPineMat
+ * @param {boolean} isDrywall
+ * @returns {THREE.MeshStandardMaterial}
+ */
+function createWallMaterial(colorHex, defaultPineMat, isDrywall) {
+  if (isDrywall) {
+    return new THREE.MeshStandardMaterial({
+      color: colorHex || '#f1ede6',
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+    });
+  }
+  if (colorHex) {
+    return new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.82,
+      side: THREE.DoubleSide,
+    });
+  }
+  return defaultPineMat;
+}
+
+/**
+ * Tags a mesh or group with a right-click context menu target descriptor.
+ * @param {THREE.Object3D} object
+ * @param {Record<string, string>} target
+ */
+function tagContextTarget(object, target) {
+  object.userData.contextTarget = target;
+}
+
 export class RoomBuilder {
   /**
    * @param {THREE.Group} roomGroup
@@ -130,11 +165,10 @@ export class RoomBuilder {
       metalness: 0.04,
       side: THREE.DoubleSide,
     });
-    const drywallMat = new THREE.MeshStandardMaterial({
-      color: 0xf1ede6,
-      roughness: 0.9,
-      side: THREE.DoubleSide,
-    });
+    const northWallMat = createWallMaterial(cfg.northWallColor, pineMat, false);
+    const southWallMat = createWallMaterial(cfg.southWallColor, pineMat, true);
+    const eastWallMat = createWallMaterial(cfg.eastWallColor, pineMat, false);
+    const westWallMat = createWallMaterial(cfg.westWallColor, pineMat, false);
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x7c441c, roughness: 0.65 });
     const whiteTrimMat = new THREE.MeshStandardMaterial({ color: 0xf3f4f6, roughness: 0.55 });
 
@@ -168,9 +202,10 @@ export class RoomBuilder {
       slopeLen,
       slopeAng,
       wallT,
-      pineMat,
+      northWallMat,
       trimMat
     );
+    tagContextTarget(northWall, { kind: ContextTargetKind.WALL, wallId: WallId.NORTH });
     this.roomGroup.add(northWall);
 
     // 3. South Drywall Wall (Z = length)
@@ -181,35 +216,44 @@ export class RoomBuilder {
       kneeWallH,
       slopeRun,
       wallT,
-      drywallMat,
+      southWallMat,
       whiteTrimMat
     );
+    tagContextTarget(southWall, { kind: ContextTargetKind.WALL, wallId: WallId.SOUTH });
     this.roomGroup.add(southWall);
 
     // 4. East Door Wall (X = width)
-    const eastWall = this.buildEastWall(cfg, width, length, ceilingH, wallT, pineMat, trimMat);
-    this.roomGroup.add(eastWall);
+    const eastResult = this.buildEastWall(
+      cfg,
+      width,
+      length,
+      ceilingH,
+      wallT,
+      eastWallMat,
+      trimMat
+    );
+    this.roomGroup.add(eastResult.group);
     swingObjects.push(
       this.addSwingArc(
         width,
-        length - cfg.doorFromSouth,
+        eastResult.swing.pivotZ,
         cfg.doorWidth,
-        Math.PI,
-        Math.PI * 1.5,
+        eastResult.swing.startAngle,
+        eastResult.swing.endAngle,
         0x38bdf8
       )
     );
 
     // 5. West Bookcase / Closet Knee Wall (X = 0)
-    const westResult = this.buildWestWall(cfg, length, kneeWallH, wallT, pineMat, trimMat);
+    const westResult = this.buildWestWall(cfg, length, kneeWallH, wallT, westWallMat, trimMat);
     this.roomGroup.add(westResult.group);
     swingObjects.push(
       this.addSwingArc(
         0,
-        westResult.closetSouthZ - cfg.closetWidth,
+        westResult.swing.pivotZ,
         cfg.closetWidth,
-        0,
-        Math.PI * 0.5,
+        westResult.swing.startAngle,
+        westResult.swing.endAngle,
         0xfbbf24
       )
     );
@@ -250,7 +294,7 @@ export class RoomBuilder {
       wallMeshes: {
         north: northWall,
         south: southWall,
-        east: eastWall,
+        east: eastResult.group,
         west: westResult.group,
         ceiling: flatCeil,
         slope: slopeCeil,
@@ -473,25 +517,39 @@ export class RoomBuilder {
    * @param {number} length
    * @param {number} ceilingH
    * @param {number} wallT
-   * @param {THREE.MeshStandardMaterial} pineMat
+   * @param {THREE.MeshStandardMaterial} wallMat
    * @param {THREE.MeshStandardMaterial} trimMat
-   * @returns {THREE.Group}
+   * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry }}
    */
-  buildEastWall(cfg, width, length, ceilingH, wallT, pineMat, trimMat) {
+  buildEastWall(cfg, width, length, ceilingH, wallT, wallMat, trimMat) {
     const eastWall = new THREE.Group();
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(wallT, ceilingH, length), pineMat);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(wallT, ceilingH, length), wallMat);
     panel.position.set(width + wallT / 2, ceilingH / 2, length / 2);
     panel.receiveShadow = true;
+    tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.EAST });
     eastWall.add(panel);
 
     addScallopedTrim(eastWall, length, 4, 1, width - 0.5, ceilingH - 2, length / 2, Math.PI / 2, 0);
 
-    const doorCenterZ = length - cfg.doorFromSouth - cfg.doorWidth / 2;
+    const doorSouthZ = length - cfg.doorFromSouth;
+    const doorNorthZ = doorSouthZ - cfg.doorWidth;
+    const doorCenterZ = doorSouthZ - cfg.doorWidth / 2;
+    const swing = computeDoorSwingGeometry({
+      wallSide: 'east',
+      zSouth: doorSouthZ,
+      zNorth: doorNorthZ,
+      hinge: cfg.doorHinge,
+      swing: cfg.doorSwing,
+      knobInset: 3.5,
+    });
+    const entryDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.ENTRY };
+
     const doorFrame = new THREE.Mesh(
       new THREE.BoxGeometry(1.8, cfg.doorHeight + 3, cfg.doorWidth + 5),
       trimMat
     );
     doorFrame.position.set(width - 0.4, (cfg.doorHeight + 3) / 2, doorCenterZ);
+    tagContextTarget(doorFrame, entryDoorTarget);
     eastWall.add(doorFrame);
 
     const doorLeaf = new THREE.Mesh(
@@ -499,16 +557,18 @@ export class RoomBuilder {
       new THREE.MeshStandardMaterial({ color: 0xa66434, roughness: 0.65 })
     );
     doorLeaf.position.set(width - 0.6, cfg.doorHeight / 2, doorCenterZ);
+    tagContextTarget(doorLeaf, entryDoorTarget);
     eastWall.add(doorLeaf);
 
     const knob = new THREE.Mesh(
       new THREE.SphereGeometry(1.4, 12, 12),
       new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.7, roughness: 0.3 })
     );
-    knob.position.set(width - 2.0, 36, doorCenterZ - cfg.doorWidth / 2 + 3.5);
+    knob.position.set(width - 2.0, 36, swing.knobZ);
+    tagContextTarget(knob, entryDoorTarget);
     eastWall.add(knob);
 
-    return eastWall;
+    return { group: eastWall, swing };
   }
 
   /**
@@ -517,15 +577,16 @@ export class RoomBuilder {
    * @param {number} length
    * @param {number} kneeWallH
    * @param {number} wallT
-   * @param {THREE.MeshStandardMaterial} pineMat
+   * @param {THREE.MeshStandardMaterial} wallMat
    * @param {THREE.MeshStandardMaterial} trimMat
-   * @returns {{ group: THREE.Group, closetSouthZ: number }}
+   * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry }}
    */
-  buildWestWall(cfg, length, kneeWallH, wallT, pineMat, trimMat) {
+  buildWestWall(cfg, length, kneeWallH, wallT, wallMat, trimMat) {
     const westWall = new THREE.Group();
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(wallT, kneeWallH, length), pineMat);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(wallT, kneeWallH, length), wallMat);
     panel.position.set(-wallT / 2, kneeWallH / 2, length / 2);
     panel.receiveShadow = true;
+    tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.WEST });
     westWall.add(panel);
 
     addScallopedTrim(westWall, length, 4, 1, 0.5, kneeWallH - 2, length / 2, -Math.PI / 2, 0);
@@ -557,13 +618,25 @@ export class RoomBuilder {
 
     // Closet door
     const closetSouthZ = length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB;
+    const closetNorthZ = closetSouthZ - cfg.closetWidth;
     const closetCenterZ = closetSouthZ - cfg.closetWidth / 2;
     const clH = Math.min(cfg.closetHeight, kneeWallH - 2);
+    const swing = computeDoorSwingGeometry({
+      wallSide: 'west',
+      zSouth: closetSouthZ,
+      zNorth: closetNorthZ,
+      hinge: cfg.closetHinge,
+      swing: cfg.closetSwing,
+      knobInset: 3,
+    });
+    const closetDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET };
+
     const closetFrame = new THREE.Mesh(
       new THREE.BoxGeometry(1.6, clH + 2.5, cfg.closetWidth + 4),
       trimMat
     );
     closetFrame.position.set(0.4, (clH + 2.5) / 2, closetCenterZ);
+    tagContextTarget(closetFrame, closetDoorTarget);
     westWall.add(closetFrame);
 
     const closetLeaf = new THREE.Mesh(
@@ -571,19 +644,21 @@ export class RoomBuilder {
       new THREE.MeshStandardMaterial({ color: 0x9c5a2b, roughness: 0.65 })
     );
     closetLeaf.position.set(0.6, clH / 2, closetCenterZ);
+    tagContextTarget(closetLeaf, closetDoorTarget);
     westWall.add(closetLeaf);
 
     const clKnob = new THREE.Mesh(
       new THREE.SphereGeometry(1.2, 12, 12),
       new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.7, roughness: 0.3 })
     );
-    clKnob.position.set(1.9, Math.min(34, clH * 0.55), closetCenterZ + cfg.closetWidth / 2 - 3);
+    clKnob.position.set(1.9, Math.min(34, clH * 0.55), swing.knobZ);
+    tagContextTarget(clKnob, closetDoorTarget);
     westWall.add(clKnob);
 
     // Built-in bookcase
     this.addBookcase(westWall, cfg, closetSouthZ);
 
-    return { group: westWall, closetSouthZ };
+    return { group: westWall, swing };
   }
 
   /**

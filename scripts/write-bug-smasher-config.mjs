@@ -90,9 +90,23 @@ if (!endpoint.startsWith('https://') && !endpoint.startsWith('http://')) {
   process.exit(1);
 }
 
+let resolvedEndpoint = endpoint.replace(/\/+$/, '');
+const bePortOverride = readEnv('BE_PORT');
+if (bePortOverride) {
+  try {
+    const parsedUrl = new URL(resolvedEndpoint);
+    if (parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === 'localhost') {
+      parsedUrl.port = bePortOverride;
+      resolvedEndpoint = parsedUrl.toString().replace(/\/+$/, '');
+    }
+  } catch {
+    // Leave non-parseable URL unchanged; scheme check above already ran.
+  }
+}
+
 const config = {
   enabled: true,
-  endpoint: endpoint.replace(/\/+$/, ''),
+  endpoint: resolvedEndpoint,
   ingestKey,
   projectId: readEnv('BUG_SMASHER_PROJECT_ID') ?? '',
   environment: readEnv('BUG_SMASHER_ENVIRONMENT') ?? 'development',

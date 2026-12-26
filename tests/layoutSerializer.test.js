@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FurnitureType } from '../src/domain/enums.js';
+import { DoorHinge, DoorSwingDirection, FurnitureType } from '../src/domain/enums.js';
 import { createFurnitureItem } from '../src/domain/furnitureCatalog.js';
 import {
   MAX_FURNITURE_ITEMS,
@@ -35,6 +35,26 @@ describe('layoutSerializer', () => {
     expect(parsed.data.furniture[0].type).toBe(FurnitureType.HOUSE_BED);
     expect(parsed.data.furniture[0].x).toBe(60);
     expect(parsed.data.furniture[0].angle).toBe(15);
+  });
+
+  it('round-trips door swing settings and custom wall colors safely', () => {
+    const customCfg = {
+      ...DEFAULT_ROOM_CONFIG,
+      doorHinge: DoorHinge.LEFT,
+      doorSwing: DoorSwingDirection.OUTWARD,
+      closetHinge: DoorHinge.LEFT,
+      northWallColor: '#334455',
+    };
+    const json = serializeLayout(customCfg, []);
+    const parsed = parseAndValidateLayout(json);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      return;
+    }
+    expect(parsed.data.cfg.doorHinge).toBe(DoorHinge.LEFT);
+    expect(parsed.data.cfg.doorSwing).toBe(DoorSwingDirection.OUTWARD);
+    expect(parsed.data.cfg.closetHinge).toBe(DoorHinge.LEFT);
+    expect(parsed.data.cfg.northWallColor).toBe('#334455');
   });
 
   it('rejects empty and invalid JSON strings', () => {

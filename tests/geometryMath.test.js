@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { DoorHinge, DoorSwingDirection } from '../src/domain/enums.js';
 import {
   clamp,
   clampPositionToRoom,
   computeCeilingHeightAtX,
+  computeDoorSwingGeometry,
   computeItemBounds,
   formatDecimalFeet,
   normalizeAngleDeg,
@@ -68,5 +70,108 @@ describe('geometryMath', () => {
     expect(formatDecimalFeet(108)).toBe("9.0'");
     expect(formatDecimalFeet(168)).toBe("14.0'");
     expect(formatDecimalFeet(66)).toBe("5.5'");
+  });
+
+  it('computes door swing geometry for all east/west hinge and swing combinations', () => {
+    const eastRI = computeDoorSwingGeometry({
+      wallSide: 'east',
+      zSouth: 164,
+      zNorth: 134,
+      hinge: DoorHinge.RIGHT,
+      swing: DoorSwingDirection.INWARD,
+    });
+    expect(eastRI).toEqual({
+      pivotZ: 164,
+      knobZ: 137.5,
+      startAngle: Math.PI,
+      endAngle: Math.PI * 1.5,
+    });
+
+    const eastRO = computeDoorSwingGeometry({
+      wallSide: 'east',
+      zSouth: 164,
+      zNorth: 134,
+      hinge: DoorHinge.RIGHT,
+      swing: DoorSwingDirection.OUTWARD,
+    });
+    expect(eastRO.pivotZ).toBe(164);
+    expect(eastRO.startAngle).toBe(Math.PI * 1.5);
+    expect(eastRO.endAngle).toBe(Math.PI * 2);
+
+    const eastLI = computeDoorSwingGeometry({
+      wallSide: 'east',
+      zSouth: 164,
+      zNorth: 134,
+      hinge: DoorHinge.LEFT,
+      swing: DoorSwingDirection.INWARD,
+    });
+    expect(eastLI).toEqual({
+      pivotZ: 134,
+      knobZ: 160.5,
+      startAngle: Math.PI * 0.5,
+      endAngle: Math.PI,
+    });
+
+    const eastLO = computeDoorSwingGeometry({
+      wallSide: 'east',
+      zSouth: 164,
+      zNorth: 134,
+      hinge: DoorHinge.LEFT,
+      swing: DoorSwingDirection.OUTWARD,
+    });
+    expect(eastLO.startAngle).toBe(0);
+    expect(eastLO.endAngle).toBe(Math.PI * 0.5);
+
+    const westRI = computeDoorSwingGeometry({
+      wallSide: 'west',
+      zSouth: 138,
+      zNorth: 108,
+      hinge: DoorHinge.RIGHT,
+      swing: DoorSwingDirection.INWARD,
+      knobInset: 3,
+    });
+    expect(westRI).toEqual({
+      pivotZ: 108,
+      knobZ: 135,
+      startAngle: 0,
+      endAngle: Math.PI * 0.5,
+    });
+
+    const westRO = computeDoorSwingGeometry({
+      wallSide: 'west',
+      zSouth: 138,
+      zNorth: 108,
+      hinge: DoorHinge.RIGHT,
+      swing: DoorSwingDirection.OUTWARD,
+      knobInset: 3,
+    });
+    expect(westRO.startAngle).toBe(Math.PI * 0.5);
+    expect(westRO.endAngle).toBe(Math.PI);
+
+    const westLI = computeDoorSwingGeometry({
+      wallSide: 'west',
+      zSouth: 138,
+      zNorth: 108,
+      hinge: DoorHinge.LEFT,
+      swing: DoorSwingDirection.INWARD,
+      knobInset: 3,
+    });
+    expect(westLI).toEqual({
+      pivotZ: 138,
+      knobZ: 111,
+      startAngle: Math.PI * 1.5,
+      endAngle: Math.PI * 2,
+    });
+
+    const westLO = computeDoorSwingGeometry({
+      wallSide: 'west',
+      zSouth: 138,
+      zNorth: 108,
+      hinge: DoorHinge.LEFT,
+      swing: DoorSwingDirection.OUTWARD,
+      knobInset: 3,
+    });
+    expect(westLO.startAngle).toBe(Math.PI);
+    expect(westLO.endAngle).toBe(Math.PI * 1.5);
   });
 });
