@@ -61,7 +61,17 @@ function bootstrap() {
     store,
     onCameraPreset: (preset) => cameraController.applyPreset(preset, store.getRoomConfig()),
   });
-  const sidebarView = new SidebarView({ store });
+  const sidebarView = new SidebarView({
+    store,
+    onItemAdded: () => {
+      if (
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 640px)').matches
+      ) {
+        headerView.closeDrawerIfCompact();
+      }
+    },
+  });
   const selectionBarView = new SelectionBarView({ store });
   const warningBannerView = new WarningBannerView({ store });
 

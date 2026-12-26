@@ -53,9 +53,11 @@ export class SidebarView {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {() => void} [options.onItemAdded]
    */
-  constructor({ store }) {
+  constructor({ store, onItemAdded }) {
     this.store = store;
+    this.onItemAdded = onItemAdded ?? null;
     /** @type {Array<() => void>} */
     this.cleanups = [];
     /** @type {Map<string, { input: HTMLInputElement, valueEl: HTMLSpanElement }>} */
@@ -177,6 +179,7 @@ export class SidebarView {
       const onClick = () => {
         const cfg = this.store.getRoomConfig();
         this.store.addFurniture(item, { x: cfg.width / 2, z: cfg.length / 2, angle: 0 });
+        this.onItemAdded?.();
       };
       button.addEventListener('click', onClick);
       this.cleanups.push(() => button.removeEventListener('click', onClick));

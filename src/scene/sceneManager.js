@@ -58,6 +58,8 @@ export class SceneManager {
       this.renderer.setSize(nextWidth, nextHeight);
     };
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
   }
 
   /**
@@ -122,6 +124,8 @@ export class SceneManager {
       this.rafId = null;
     }
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

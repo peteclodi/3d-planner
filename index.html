@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>3D Bedroom Layout Planner (9' × 14')</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
@@ -22,25 +22,27 @@
       </div>
 
       <nav class="glass toolbar-card" aria-label="Camera presets and layout actions">
-        <button type="button" class="btn" data-camera-preset="perspective">Perspective</button>
-        <button type="button" class="btn" data-camera-preset="top">Top-Down</button>
-        <button type="button" class="btn" data-camera-preset="door">From Door</button>
-        <button type="button" class="btn" data-camera-preset="bookcase">From Bookcase</button>
-        <span class="toolbar-divider" aria-hidden="true"></span>
-        <button type="button" id="btn-photo-layout" class="btn btn-accent">Photo Layout</button>
-        <button type="button" id="btn-clear-furniture" class="btn btn-danger-ghost">Clear</button>
-        <button type="button" id="btn-export-json" class="btn">Save JSON</button>
-        <label for="import-json" class="btn">Load JSON</label>
-        <input
-          id="import-json"
-          type="file"
-          accept=".json,application/json"
-          class="visually-hidden"
-        />
+        <div class="toolbar-scroll">
+          <button type="button" class="btn" data-camera-preset="perspective">Perspective</button>
+          <button type="button" class="btn" data-camera-preset="top">Top-Down</button>
+          <button type="button" class="btn" data-camera-preset="door">From Door</button>
+          <button type="button" class="btn" data-camera-preset="bookcase">From Bookcase</button>
+          <span class="toolbar-divider" aria-hidden="true"></span>
+          <button type="button" id="btn-photo-layout" class="btn btn-accent">Photo Layout</button>
+          <button type="button" id="btn-clear-furniture" class="btn btn-danger-ghost">Clear</button>
+          <button type="button" id="btn-export-json" class="btn">Save JSON</button>
+          <label for="import-json" class="btn">Load JSON</label>
+          <input
+            id="import-json"
+            type="file"
+            accept=".json,application/json"
+            class="visually-hidden"
+          />
+        </div>
         <button
           type="button"
           id="toggle-sidebar-btn"
-          class="btn btn-primary"
+          class="btn btn-primary toolbar-toggle-btn"
           aria-expanded="true"
           aria-controls="sidebar"
         >
@@ -122,7 +124,24 @@
       </div>
     </section>
 
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
     <aside id="sidebar" class="glass sidebar" aria-label="Room and furniture editor">
+      <div class="sidebar-drawer-header">
+        <span class="drawer-handle" aria-hidden="true"></span>
+        <div class="sidebar-drawer-bar">
+          <span class="sidebar-drawer-title">Room &amp; Furniture</span>
+          <button
+            type="button"
+            id="close-sidebar-btn"
+            class="btn btn-compact glass-light"
+            aria-label="Close editor"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+
       <div class="tab-list" role="tablist" aria-label="Editor sections">
         <button
           type="button"
@@ -269,9 +288,7 @@
         </div>
       </div>
 
-      <footer class="sidebar-footer">
-        Left-drag: Move / Orbit • Right-click: Menu • Right-drag: Pan
-      </footer>
+      <footer class="sidebar-footer">Drag: Move / Orbit • Right-click or Long-press: Menu</footer>
     </aside>
 
     <span id="context-menu-anchor" class="menu-anchor" aria-hidden="true"></span>

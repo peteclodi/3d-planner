@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { ContextTargetKind } from '../domain/enums.js';
 
 const RIGHT_CLICK_DRAG_THRESHOLD_PX = 5;
+const LONG_PRESS_DURATION_MS = 500;
+const LONG_PRESS_MOVE_THRESHOLD_PX = 8;
 
 /**
  * @typedef {Object} ContextTarget
@@ -13,8 +15,8 @@ const RIGHT_CLICK_DRAG_THRESHOLD_PX = 5;
 
 /**
  * Handles direct pointer raycasting and floor-plane dragging of 3D furniture meshes,
- * the pink selection bounding box highlight, and right-click context menu detection
- * without interfering with OrbitControls right-drag panning.
+ * the pink selection bounding box highlight, multi-touch drag cancellation,
+ * and right-click / touch long-press context menu detection.
  */
 export class DragInteractionController {
   /**
@@ -60,8 +62,14 @@ export class DragInteractionController {
     /** @type {THREE.Object3D | null} */
     this.draggingObject = null;
 
+    /** @type {Set<number>} */
+    this.activePointers = new Set();
     /** @type {{ x: number, y: number } | null} */
     this.rightDownPos = null;
+    /** @type {number | null} */
+    this.longPressTimer = null;
+    /** @type {{ x: number, y: number } | null} */
+    this.longPressOrigin = null;
 
     this.selectionBox = new THREE.BoxHelper(
       new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)),
@@ -72,6 +80,15 @@ export class DragInteractionController {
 
     /** @private */
     this.handlePointerDown = (/** @type {PointerEvent} */ event) => {
+      this.activePointers.add(event.pointerId);
+
+      // Multi-touch gesture (pinch-zoom / two-finger pan): yield to OrbitControls
+      if (this.activePointers.size > 1) {
+        this.cancelLongPress();
+        this.cancelFurnitureDrag();
+        return;
+      }
+
       if (event.button === 2) {
         this.rightDownPos = { x: event.clientX, y: event.clientY };
         return;
@@ -79,6 +96,11 @@ export class DragInteractionController {
       if (event.button !== 0) {
         return;
       }
+
+      if (event.pointerType === 'touch' && this.onContextMenu) {
+        this.startLongPress(event);
+      }
+
       this.updatePointer(event);
       this.raycaster.setFromCamera(this.pointer, this.camera);
 
@@ -109,6 +131,16 @@ export class DragInteractionController {
 
     /** @private */
     this.handlePointerMove = (/** @type {PointerEvent} */ event) => {
+      if (this.longPressOrigin) {
+        const moved = Math.hypot(
+          event.clientX - this.longPressOrigin.x,
+          event.clientY - this.longPressOrigin.y
+        );
+        if (moved > LONG_PRESS_MOVE_THRESHOLD_PX) {
+          this.cancelLongPress();
+        }
+      }
+
       if (!this.draggingItemId || !this.draggingObject) {
         return;
       }
@@ -125,6 +157,9 @@ export class DragInteractionController {
 
     /** @private */
     this.handlePointerUp = (/** @type {PointerEvent} */ event) => {
+      this.activePointers.delete(event.pointerId);
+      this.cancelLongPress();
+
       if (event.button === 2 && this.rightDownPos) {
         const dist = Math.hypot(
           event.clientX - this.rightDownPos.x,
@@ -137,11 +172,15 @@ export class DragInteractionController {
         }
         return;
       }
-      if (this.draggingItemId !== null) {
-        this.draggingItemId = null;
-        this.draggingObject = null;
-        this.controls.enabled = true;
-      }
+      this.cancelFurnitureDrag();
+    };
+
+    /** @private */
+    this.handlePointerCancel = (/** @type {PointerEvent} */ event) => {
+      this.activePointers.delete(event.pointerId);
+      this.cancelLongPress();
+      this.rightDownPos = null;
+      this.cancelFurnitureDrag();
     };
 
     /** @private */
@@ -153,6 +192,48 @@ export class DragInteractionController {
     this.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.domElement.addEventListener('contextmenu', this.handleContextMenu);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerCancel);
+  }
+
+  /**
+   * @private
+   * @param {PointerEvent} event
+   */
+  startLongPress(event) {
+    this.cancelLongPress();
+    const { clientX, clientY } = event;
+    this.longPressOrigin = { x: clientX, y: clientY };
+    this.longPressTimer = window.setTimeout(() => {
+      this.longPressTimer = null;
+      this.longPressOrigin = null;
+      this.cancelFurnitureDrag();
+      if (this.onContextMenu) {
+        const target = this.pickContextTargetAt(clientX, clientY);
+        this.onContextMenu(target, clientX, clientY);
+      }
+    }, LONG_PRESS_DURATION_MS);
+  }
+
+  /**
+   * @private
+   */
+  cancelLongPress() {
+    if (this.longPressTimer !== null) {
+      window.clearTimeout(this.longPressTimer);
+      this.longPressTimer = null;
+    }
+    this.longPressOrigin = null;
+  }
+
+  /**
+   * @private
+   */
+  cancelFurnitureDrag() {
+    if (this.draggingItemId !== null) {
+      this.draggingItemId = null;
+      this.draggingObject = null;
+      this.controls.enabled = true;
+    }
   }
 
   /**
@@ -161,7 +242,19 @@ export class DragInteractionController {
    * @returns {ContextTarget}
    */
   pickContextTarget(event) {
-    this.updatePointer(event);
+    return this.pickContextTargetAt(event.clientX, event.clientY);
+  }
+
+  /**
+   * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {ContextTarget}
+   */
+  pickContextTargetAt(clientX, clientY) {
+    const rect = this.domElement.getBoundingClientRect();
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
 
     const furnitureHits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
@@ -219,13 +312,15 @@ export class DragInteractionController {
   }
 
   /**
-   * Detaches event listeners and disposes the selection helper.
+   * Detaches event listeners, cancels pending timers, and disposes the selection helper.
    */
   destroy() {
+    this.cancelLongPress();
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.domElement.removeEventListener('contextmenu', this.handleContextMenu);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerCancel);
     this.scene.remove(this.selectionBox);
     this.selectionBox.dispose();
   }
