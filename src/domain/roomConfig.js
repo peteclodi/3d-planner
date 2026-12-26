@@ -1,0 +1,181 @@
+import { clamp } from './geometryMath.js';
+
+/**
+ * @typedef {Object} RoomConfig
+ * @property {number} width
+ * @property {number} length
+ * @property {number} ceilingH
+ * @property {number} kneeWallH
+ * @property {number} slopeRun
+ * @property {number} winWidth
+ * @property {number} winHeight
+ * @property {number} winSill
+ * @property {number} winFromEast
+ * @property {number} radHeight
+ * @property {number} radDepth
+ * @property {number} doorWidth
+ * @property {number} doorHeight
+ * @property {number} doorFromSouth
+ * @property {number} gbWidth
+ * @property {number} gbHeight
+ * @property {number} gbSill
+ * @property {number} gbFromSouth
+ * @property {number} closetGapFromGB
+ * @property {number} closetWidth
+ * @property {number} closetHeight
+ * @property {number} bookcaseGapFromCloset
+ * @property {number} bookcaseWidth
+ * @property {number} bookcaseHeight
+ * @property {number} bookcaseSill
+ * @property {number} bookcaseDepth
+ */
+
+/**
+ * @typedef {keyof RoomConfig} RoomConfigKey
+ */
+
+/**
+ * @typedef {Object} SliderSpec
+ * @property {RoomConfigKey} key
+ * @property {string} label
+ * @property {number} min
+ * @property {number} max
+ * @property {number} step
+ */
+
+/** @type {Readonly<RoomConfig>} */
+export const DEFAULT_ROOM_CONFIG = Object.freeze({
+  width: 108, // 9 ft
+  length: 168, // 14 ft
+  ceilingH: 96, // 8 ft
+  kneeWallH: 60, // 5 ft on West (X=0) wall
+  slopeRun: 54, // ~4.5 ft horizontal slope run from West wall
+  // North Exterior Wall (Z=0)
+  winWidth: 24,
+  winHeight: 48,
+  winSill: 28,
+  winFromEast: 12,
+  radHeight: 9,
+  radDepth: 3.5,
+  // East Door Wall (X=width)
+  doorWidth: 30,
+  doorHeight: 80,
+  doorFromSouth: 4,
+  // West Bookcase/Closet Wall (X=0)
+  gbWidth: 12,
+  gbHeight: 24,
+  gbSill: 34,
+  gbFromSouth: 6,
+  closetGapFromGB: 12,
+  closetWidth: 30,
+  closetHeight: 56,
+  bookcaseGapFromCloset: 12,
+  bookcaseWidth: 48,
+  bookcaseHeight: 48,
+  bookcaseSill: 8,
+  bookcaseDepth: 10,
+});
+
+/** @type {Readonly<Record<RoomConfigKey, { min: number, max: number }>>} */
+export const ROOM_CONFIG_BOUNDS = Object.freeze({
+  width: { min: 84, max: 160 },
+  length: { min: 120, max: 220 },
+  ceilingH: { min: 80, max: 120 },
+  kneeWallH: { min: 42, max: 84 },
+  slopeRun: { min: 18, max: 96 },
+  winWidth: { min: 16, max: 60 },
+  winHeight: { min: 24, max: 60 },
+  winSill: { min: 16, max: 48 },
+  winFromEast: { min: 2, max: 48 },
+  radHeight: { min: 4, max: 24 },
+  radDepth: { min: 1, max: 12 },
+  doorWidth: { min: 24, max: 36 },
+  doorHeight: { min: 66, max: 96 },
+  doorFromSouth: { min: 2, max: 48 },
+  gbWidth: { min: 8, max: 24 },
+  gbHeight: { min: 12, max: 48 },
+  gbSill: { min: 12, max: 60 },
+  gbFromSouth: { min: 2, max: 36 },
+  closetGapFromGB: { min: 0, max: 48 },
+  closetWidth: { min: 20, max: 42 },
+  closetHeight: { min: 36, max: 84 },
+  bookcaseGapFromCloset: { min: 0, max: 48 },
+  bookcaseWidth: { min: 24, max: 72 },
+  bookcaseHeight: { min: 24, max: 60 },
+  bookcaseSill: { min: 0, max: 20 },
+  bookcaseDepth: { min: 4, max: 24 },
+});
+
+/** @type {ReadonlyArray<SliderSpec>} */
+export const ROOM_SLIDER_SPECS = Object.freeze([
+  { key: 'width', label: 'Room Width (X, East-West)', min: 84, max: 160, step: 1 },
+  { key: 'length', label: 'Room Length (Z, North-South)', min: 120, max: 220, step: 1 },
+  { key: 'ceilingH', label: 'Full Ceiling Height', min: 80, max: 120, step: 1 },
+  { key: 'kneeWallH', label: 'Knee Wall Height (Bookcase)', min: 42, max: 84, step: 1 },
+  { key: 'slopeRun', label: 'Slope Horizontal Run', min: 18, max: 96, step: 1 },
+]);
+
+/** @type {ReadonlyArray<SliderSpec>} */
+export const FEATURE_SLIDER_SPECS = Object.freeze([
+  { key: 'winWidth', label: 'North Window Width', min: 16, max: 60, step: 1 },
+  { key: 'winHeight', label: 'North Window Height', min: 24, max: 60, step: 1 },
+  { key: 'winSill', label: 'North Window Sill Height', min: 16, max: 48, step: 1 },
+  { key: 'winFromEast', label: 'North Window from East', min: 2, max: 48, step: 1 },
+  { key: 'doorWidth', label: 'Entry Door Width', min: 24, max: 36, step: 1 },
+  { key: 'doorFromSouth', label: 'Entry Door from South', min: 2, max: 48, step: 1 },
+  { key: 'gbWidth', label: 'Glass Block Width', min: 8, max: 24, step: 1 },
+  { key: 'gbFromSouth', label: 'Glass Block from South', min: 2, max: 36, step: 1 },
+  { key: 'closetWidth', label: 'Closet Door Width', min: 20, max: 42, step: 1 },
+  { key: 'bookcaseWidth', label: 'Bookcase Width', min: 24, max: 72, step: 1 },
+  { key: 'bookcaseHeight', label: 'Bookcase Height', min: 24, max: 60, step: 1 },
+  { key: 'bookcaseSill', label: 'Bookcase Bottom Height', min: 0, max: 20, step: 1 },
+]);
+
+/** @type {ReadonlyArray<RoomConfigKey>} */
+const CONFIG_KEYS = /** @type {RoomConfigKey[]} */ (Object.keys(DEFAULT_ROOM_CONFIG));
+
+/**
+ * Checks whether a key is an allow-listed RoomConfig property.
+ * @param {string} key
+ * @returns {key is RoomConfigKey}
+ */
+export function isRoomConfigKey(key) {
+  return Object.prototype.hasOwnProperty.call(DEFAULT_ROOM_CONFIG, key);
+}
+
+/**
+ * Validates and clamps a single RoomConfig property value.
+ * Falls back to the default value when input is not a finite number.
+ * @param {RoomConfigKey} key
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function clampRoomConfigValue(key, value) {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_ROOM_CONFIG[key];
+  }
+  const bounds = ROOM_CONFIG_BOUNDS[key];
+  return clamp(num, bounds.min, bounds.max);
+}
+
+/**
+ * Creates a sanitized RoomConfig object from optional overrides.
+ * Ignores unknown or prototype-polluting keys.
+ * @param {Record<string, unknown>} [overrides]
+ * @returns {RoomConfig}
+ */
+export function createRoomConfig(overrides) {
+  /** @type {RoomConfig} */
+  const config = { ...DEFAULT_ROOM_CONFIG };
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
+    return config;
+  }
+
+  for (const key of CONFIG_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+      config[key] = clampRoomConfigValue(key, overrides[key]);
+    }
+  }
+  return config;
+}

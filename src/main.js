@@ -1,0 +1,185 @@
+import { ClearanceEvaluator } from './domain/clearanceRules.js';
+import { CameraPreset, StoreEvent } from './domain/enums.js';
+import { CameraController } from './scene/cameraController.js';
+import { disposeObject3D } from './scene/disposeUtils.js';
+import { DragInteractionController } from './scene/dragInteractionController.js';
+import { FurnitureMeshRegistry } from './scene/furnitureMeshRegistry.js';
+import { RoomBuilder } from './scene/roomBuilder.js';
+import { SceneManager } from './scene/sceneManager.js';
+import { TextureProvider } from './scene/textureProvider.js';
+import { WallCutawayController } from './scene/wallCutawayController.js';
+import { PlannerStore } from './state/plannerStore.js';
+import { DimensionLabelsView } from './ui/dimensionLabelsView.js';
+import { mustGetElement } from './ui/domUtils.js';
+import { HeaderView } from './ui/headerView.js';
+import { SelectionBarView } from './ui/selectionBarView.js';
+import { SidebarView } from './ui/sidebarView.js';
+import { WarningBannerView } from './ui/warningBannerView.js';
+
+/**
+ * Generates a lightweight visual signature for detecting when a furniture mesh
+ * must be rebuilt versus simply repositioned or rotated.
+ * @param {import('./domain/furnitureCatalog.js').FurnitureItem} item
+ * @returns {string}
+ */
+function getMeshSignature(item) {
+  return `${item.type}|${item.w}|${item.d}|${item.h}|${item.color}`;
+}
+
+/**
+ * Composition root wiring domain services, state store, Three.js scene,
+ * and UI views together via explicit dependency injection.
+ */
+function bootstrap() {
+  const canvasContainer = mustGetElement('canvas-container');
+
+  // Domain & State
+  const clearanceEvaluator = new ClearanceEvaluator();
+  const store = new PlannerStore(clearanceEvaluator);
+
+  // Scene & Rendering
+  const textureProvider = new TextureProvider();
+  const sceneManager = new SceneManager(canvasContainer, store.getRoomConfig());
+  const cameraController = new CameraController(sceneManager.camera, sceneManager.controls);
+  const roomBuilder = new RoomBuilder(
+    sceneManager.roomGroup,
+    sceneManager.helpersGroup,
+    textureProvider
+  );
+  const furnitureRegistry = new FurnitureMeshRegistry();
+  const cutawayController = new WallCutawayController();
+
+  const dragController = new DragInteractionController({
+    scene: sceneManager.scene,
+    camera: sceneManager.camera,
+    domElement: sceneManager.renderer.domElement,
+    controls: sceneManager.controls,
+    furnitureGroup: sceneManager.furnitureGroup,
+    onSelect: (itemId) => store.selectItem(itemId),
+    onMove: (itemId, rawX, rawZ) => store.updateFurniturePosition(itemId, rawX, rawZ),
+  });
+
+  // UI Views
+  const dimensionLabelsView = new DimensionLabelsView({
+    camera: sceneManager.camera,
+    viewportElement: canvasContainer,
+  });
+  const headerView = new HeaderView({
+    store,
+    onCameraPreset: (preset) => cameraController.applyPreset(preset, store.getRoomConfig()),
+  });
+  const sidebarView = new SidebarView({ store });
+  const selectionBarView = new SelectionBarView({ store });
+  const warningBannerView = new WarningBannerView({ store });
+
+  /** @type {import('./scene/roomBuilder.js').RoomBuildResult | null} */
+  let currentRoom = null;
+
+  /** @type {Map<string, { group: import('three').Group, signature: string }>} */
+  const meshEntries = new Map();
+
+  const applyHelperVisibility = () => {
+    if (!currentRoom) {
+      return;
+    }
+    const helpers = store.getHelpers();
+    currentRoom.gridHelper.visible = helpers.showGrid;
+    for (const arc of currentRoom.swingObjects) {
+      arc.visible = helpers.showSwings;
+    }
+    if (currentRoom.wallMeshes.ceiling) {
+      currentRoom.wallMeshes.ceiling.visible = helpers.showCeiling;
+    }
+    if (currentRoom.wallMeshes.slope) {
+      currentRoom.wallMeshes.slope.visible = helpers.showCeiling;
+    }
+    dimensionLabelsView.setVisible(helpers.showLabels);
+  };
+
+  const rebuildRoom = () => {
+    currentRoom = roomBuilder.build(store.getRoomConfig());
+    dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
+    applyHelperVisibility();
+  };
+
+  const syncSelectionBox = () => {
+    const selected = store.getSelectedItem();
+    const entry = selected ? meshEntries.get(selected.id) : undefined;
+    dragController.setSelectionObject(entry ? entry.group : null);
+  };
+
+  const reconcileFurnitureMeshes = () => {
+    const items = store.getFurnitureItems();
+    const activeIds = new Set(items.map((item) => item.id));
+
+    // Remove deleted meshes and dispose GPU resources
+    for (const [id, entry] of meshEntries.entries()) {
+      if (!activeIds.has(id)) {
+        sceneManager.furnitureGroup.remove(entry.group);
+        disposeObject3D(entry.group);
+        meshEntries.delete(id);
+      }
+    }
+
+    // Add new meshes or update existing ones
+    for (const item of items) {
+      const signature = getMeshSignature(item);
+      const existing = meshEntries.get(item.id);
+      if (!existing) {
+        const group = furnitureRegistry.createMesh(item);
+        sceneManager.furnitureGroup.add(group);
+        meshEntries.set(item.id, { group, signature });
+      } else if (existing.signature !== signature) {
+        sceneManager.furnitureGroup.remove(existing.group);
+        disposeObject3D(existing.group);
+        const replacement = furnitureRegistry.createMesh(item);
+        sceneManager.furnitureGroup.add(replacement);
+        meshEntries.set(item.id, { group: replacement, signature });
+      } else {
+        existing.group.position.set(item.x, 0, item.z);
+        existing.group.rotation.y = (item.angle * Math.PI) / 180;
+      }
+    }
+
+    syncSelectionBox();
+  };
+
+  // Wire Store Subscriptions
+  store.subscribe(StoreEvent.ROOM_CHANGED, rebuildRoom);
+  store.subscribe(StoreEvent.HELPERS_CHANGED, applyHelperVisibility);
+  store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes);
+  store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox);
+
+  // Mount UI Views
+  dimensionLabelsView.mount();
+  headerView.mount();
+  sidebarView.mount();
+  selectionBarView.mount();
+  warningBannerView.mount();
+
+  // Initialize Room, Default Photo Layout, and Camera
+  rebuildRoom();
+  store.resetToPhotoLayout();
+  cameraController.applyPreset(CameraPreset.PERSPECTIVE, store.getRoomConfig());
+
+  // Per-frame updates
+  sceneManager.registerFrameCallback(() => {
+    if (currentRoom) {
+      cutawayController.update(
+        sceneManager.camera,
+        currentRoom.wallMeshes,
+        store.getRoomConfig(),
+        store.getHelpers().autoCutaway
+      );
+    }
+    dimensionLabelsView.updatePositions();
+  });
+
+  sceneManager.start();
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+} else {
+  bootstrap();
+}

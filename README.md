@@ -1,0 +1,76 @@
+# 3D Bedroom Layout Planner
+
+An interactive 3D bedroom layout planner (defaulting to a 9' × 14' knotty pine room with a sloped knee wall, built-in bookcase, closet, glass block window, baseboard radiator, and entry door) built with **vanilla JavaScript (ES Modules)**, **vanilla CSS**, **Three.js**, and **Vite**.
+
+## Features
+
+- **Interactive 3D Viewport**: Orbit, pan, zoom, and switch camera presets (`Perspective`, `Top-Down`, `From Door`, `From Bookcase`) with automatic wall cutaway.
+- **Direct Furniture Manipulation**: Add furniture from the 12-item catalog, drag items directly on the floor plane with configurable grid snapping (`Off`, `1"`, `3"`, `6"`), and edit dimensions, rotation, and color in real time.
+- **Live Room & Feature Controls**: Adjust room dimensions, ceiling height, knee wall height, slope run, windows, doors, closet, and bookcase measurements live.
+- **Clearance Rules Engine**: Flags baseboard radiator overlaps, sloped ceiling collisions, and entry door swing obstructions automatically.
+- **Save / Load JSON**: Export layouts to JSON and import them with strict schema validation, size limits, and sanitization.
+- **Accessible & Offline-Ready**: Zero external CDNs, procedural canvas textures, strict CSP, keyboard-navigable ARIA tabs, and high-contrast focus indicators.
+
+## Architecture (SOLID & Separation of Concerns)
+
+```text
+src/
+├── main.js                          # Composition root wiring dependencies together
+├── domain/                          # Pure domain logic (zero DOM / Three.js imports)
+│   ├── enums.js                     # Frozen enum constants
+│   ├── geometryMath.js              # Pure math, snapping, rotated AABB bounds, slope math
+│   ├── roomConfig.js                # Room defaults, bounds, and declarative slider specs
+│   ├── furnitureCatalog.js          # Catalog definitions, validation, photo layout seed
+│   ├── clearanceRules.js            # Strategy-based ClearanceEvaluator (OCP)
+│   └── layoutSerializer.js          # Strict JSON serialization & import validation
+├── state/
+│   └── plannerStore.js              # Centralized event-driven state store
+├── scene/                           # Three.js rendering & interaction layer
+│   ├── disposeUtils.js              # Safe geometry/material disposal helper
+│   ├── textureProvider.js           # Seeded procedural pine, carpet, glass block textures
+│   ├── sceneManager.js              # Renderer, camera, lights, controls, render loop
+│   ├── cameraController.js          # Preset strategy map (OCP)
+│   ├── roomBuilder.js               # Live 3D room & built-ins generator
+│   ├── furnitureMeshRegistry.js     # Extensible mesh builder registry (OCP)
+│   ├── dragInteractionController.js # Floor-plane raycast dragging & BoxHelper selection
+│   └── wallCutawayController.js     # Automatic camera-side wall cutaway
+├── ui/                              # Accessible DOM views (no innerHTML)
+│   ├── domUtils.js                  # Safe createElement / replaceChildren helpers
+│   ├── headerView.js                # Presets, actions, JSON import/export, sidebar toggle
+│   ├── sidebarView.js               # ARIA tablist, catalog, snap, toggles, sliders
+│   ├── selectionBarView.js          # Selected furniture inspector controls
+│   ├── warningBannerView.js         # Non-blocking clearance & status announcements
+│   └── dimensionLabelsView.js       # Pooled 3D-to-2D projected dimension badges
+└── styles/                          # Modular vanilla CSS
+    ├── tokens.css                   # Design tokens & custom properties
+    ├── base.css                     # Reset, focus rings, accessible scrollbars, reduced motion
+    ├── layout.css                   # Full-viewport layout & responsive breakpoints
+    ├── components.css               # Glass cards, buttons, tabs, sliders, badges
+    └── main.css                     # Entry stylesheet
+```
+
+## Security Practices
+
+- **XSS Prevention**: ESLint forbids `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, and `alert`/`confirm`/`prompt`. All DOM updates use `createElement`, `textContent`, and `replaceChildren`.
+- **Content Security Policy**: Strict `default-src 'self'` CSP configured in Vite headers and injected into production `dist/index.html` builds (no external CDNs).
+- **Safe Deserialization**: JSON imports enforce a 1 MB size cap, strip prototype-pollution keys (`__proto__`, `constructor`, `prototype`), allow-list furniture types and room config keys, validate hex colors, and clamp all dimensions and coordinates.
+- **Localhost-Only Dev/Preview Servers**: Both Vite `server` and `preview` bind to `127.0.0.1`.
+
+## Development
+
+```bash
+npm install
+npm run dev
+```
+
+## Verification Scripts
+
+```bash
+npm run lint          # ESLint (JS) + Stylelint (CSS)
+npm run typecheck     # TypeScript checkJs static analysis (tsc --noEmit)
+npm run test          # Vitest unit tests
+npm run format        # Prettier write
+npm run format:check  # Prettier verify
+npm run build         # Production Vite build
+npm run preview       # Preview production build on 127.0.0.1
+```

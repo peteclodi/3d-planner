@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { FurnitureType } from '../src/domain/enums.js';
+import { createFurnitureItem } from '../src/domain/furnitureCatalog.js';
+import {
+  MAX_FURNITURE_ITEMS,
+  MAX_IMPORT_BYTES,
+  parseAndValidateLayout,
+  serializeLayout,
+} from '../src/domain/layoutSerializer.js';
+import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
+
+describe('layoutSerializer', () => {
+  it('round-trips a valid layout and strips runtime IDs', () => {
+    const bed = createFurnitureItem(
+      {
+        type: FurnitureType.HOUSE_BED,
+        name: 'Pink House Bed',
+        w: 42,
+        d: 78,
+        h: 62,
+        color: '#e8b0b8',
+      },
+      { x: 60, z: 44, angle: 15 }
+    );
+    const json = serializeLayout(DEFAULT_ROOM_CONFIG, [bed]);
+    expect(JSON.parse(json).furniture[0].id).toBeUndefined();
+
+    const parsed = parseAndValidateLayout(json);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) {
+      return;
+    }
+    expect(parsed.data.cfg).toEqual(DEFAULT_ROOM_CONFIG);
+    expect(parsed.data.furniture).toHaveLength(1);
+    expect(parsed.data.furniture[0].type).toBe(FurnitureType.HOUSE_BED);
+    expect(parsed.data.furniture[0].x).toBe(60);
+    expect(parsed.data.furniture[0].angle).toBe(15);
+  });
+
+  it('rejects empty and invalid JSON strings', () => {
+    expect(parseAndValidateLayout('').ok).toBe(false);
+    expect(parseAndValidateLayout('{not json').ok).toBe(false);
+    expect(parseAndValidateLayout('[]').ok).toBe(false);
+  });
+
+  it('rejects oversized payloads', () => {
+    const huge = 'a'.repeat(MAX_IMPORT_BYTES + 10);
+    const result = parseAndValidateLayout(huge);
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects layouts exceeding max furniture item count', () => {
+    const furniture = Array.from({ length: MAX_FURNITURE_ITEMS + 1 }, () => ({
+      type: FurnitureType.LAMP,
+      x: 50,
+      z: 50,
+    }));
+    const result = parseAndValidateLayout(JSON.stringify({ cfg: DEFAULT_ROOM_CONFIG, furniture }));
+    expect(result.ok).toBe(false);
+  });
+
+  it('sanitizes unknown types, bad hex colors, out-of-range sizes, and prototype pollution', () => {
+    const raw = `{
+      "__proto__": {"evil": true},
+      "cfg": {"width": 999, "badKey": 123},
+      "furniture": [
+        {"type": "unknown_widget", "x": 10, "z": 10},
+        {"type": "lamp", "name": "   ${'X'.repeat(80)}   ", "color": "javascript:alert(1)", "w": 999, "h": -5, "x": -10, "z": 500}
+      ]
+    }`;
+    const result = parseAndValidateLayout(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.data.cfg.width).toBe(160);
+    expect(result.data.furniture).toHaveLength(1);
+    const item = result.data.furniture[0];
+    expect(item.name.length).toBeLessThanOrEqual(60);
+    expect(item.color).toBe('#fff7ed');
+    expect(item.w).toBe(140);
+    expect(item.h).toBe(0.5);
+    expect(item.x).toBe(4);
+    expect(item.z).toBe(DEFAULT_ROOM_CONFIG.length - 4);
+    expect(/** @type {Record<string, unknown>} */ ({}).evil).toBeUndefined();
+  });
+});

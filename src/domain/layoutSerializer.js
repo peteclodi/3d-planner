@@ -1,0 +1,167 @@
+import {
+  createFurnitureItem,
+  getCatalogItemByType,
+  isValidFurnitureType,
+} from './furnitureCatalog.js';
+import { clampPositionToRoom } from './geometryMath.js';
+import { createRoomConfig } from './roomConfig.js';
+
+export const LAYOUT_SCHEMA_VERSION = 1;
+export const MAX_IMPORT_BYTES = 1024 * 1024; // 1 MB
+export const MAX_FURNITURE_ITEMS = 200;
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * @typedef {Object} SerializedLayout
+ * @property {number} version
+ * @property {import('./roomConfig.js').RoomConfig} cfg
+ * @property {Array<Omit<import('./furnitureCatalog.js').FurnitureItem, 'id'>>} furniture
+ */
+
+/**
+ * @typedef {{ ok: true, data: { cfg: import('./roomConfig.js').RoomConfig, furniture: import('./furnitureCatalog.js').FurnitureItem[] } }
+ *   | { ok: false, error: string }} LayoutParseResult
+ */
+
+/**
+ * Checks whether a value is a non-null plain JSON object.
+ * @param {unknown} value
+ * @returns {value is Record<string, unknown>}
+ */
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * JSON reviver that drops prototype-pollution keys during parsing.
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+function safeJsonReviver(key, value) {
+  if (FORBIDDEN_KEYS.has(key)) {
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * Serializes room configuration and furniture items into formatted JSON.
+ * Strips runtime-only identifiers.
+ * @param {import('./roomConfig.js').RoomConfig} roomConfig
+ * @param {ReadonlyArray<import('./furnitureCatalog.js').FurnitureItem>} furnitureItems
+ * @returns {string}
+ */
+export function serializeLayout(roomConfig, furnitureItems) {
+  /** @type {SerializedLayout} */
+  const payload = {
+    version: LAYOUT_SCHEMA_VERSION,
+    cfg: { ...roomConfig },
+    furniture: furnitureItems.map(({ id: _id, ...rest }) => rest),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * Returns value if it is a finite number, otherwise fallback.
+ * @param {unknown} value
+ * @param {number} fallback
+ * @returns {number}
+ */
+function finiteOrFallback(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Validates and sanitizes a single imported furniture entry.
+ * Returns null if the entry is invalid.
+ * @param {unknown} rawEntry
+ * @param {import('./roomConfig.js').RoomConfig} roomConfig
+ * @returns {import('./furnitureCatalog.js').FurnitureItem | null}
+ */
+function sanitizeImportedFurnitureItem(rawEntry, roomConfig) {
+  if (!isPlainObject(rawEntry) || !isValidFurnitureType(rawEntry.type)) {
+    return null;
+  }
+
+  const catalogDef = getCatalogItemByType(rawEntry.type);
+  if (!catalogDef) {
+    return null;
+  }
+
+  const clampedPos = clampPositionToRoom(
+    finiteOrFallback(rawEntry.x, roomConfig.width / 2),
+    finiteOrFallback(rawEntry.z, roomConfig.length / 2),
+    roomConfig,
+    4
+  );
+
+  return createFurnitureItem(
+    {
+      type: rawEntry.type,
+      name: typeof rawEntry.name === 'string' ? rawEntry.name : catalogDef.name,
+      w: finiteOrFallback(rawEntry.w, catalogDef.w),
+      d: finiteOrFallback(rawEntry.d, catalogDef.d),
+      h: finiteOrFallback(rawEntry.h, catalogDef.h),
+      color: typeof rawEntry.color === 'string' ? rawEntry.color : catalogDef.color,
+    },
+    {
+      x: clampedPos.x,
+      z: clampedPos.z,
+      angle: finiteOrFallback(rawEntry.angle, 0),
+    }
+  );
+}
+
+/**
+ * Parses and strictly validates an untrusted layout JSON string.
+ * @param {string} jsonText
+ * @returns {LayoutParseResult}
+ */
+export function parseAndValidateLayout(jsonText) {
+  if (typeof jsonText !== 'string' || jsonText.length === 0) {
+    return { ok: false, error: 'Layout file is empty.' };
+  }
+  if (new TextEncoder().encode(jsonText).byteLength > MAX_IMPORT_BYTES) {
+    return { ok: false, error: 'Layout file exceeds the 1 MB size limit.' };
+  }
+
+  /** @type {unknown} */
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText, safeJsonReviver);
+  } catch {
+    return { ok: false, error: 'Invalid JSON syntax in layout file.' };
+  }
+
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: 'Layout file must contain a JSON object.' };
+  }
+
+  const rawCfg = parsed.cfg;
+  const cfg = isPlainObject(rawCfg) ? createRoomConfig(rawCfg) : createRoomConfig();
+
+  if (parsed.furniture !== undefined && !Array.isArray(parsed.furniture)) {
+    return { ok: false, error: 'Invalid furniture list in layout file.' };
+  }
+
+  const rawFurniture = Array.isArray(parsed.furniture) ? parsed.furniture : [];
+  if (rawFurniture.length > MAX_FURNITURE_ITEMS) {
+    return {
+      ok: false,
+      error: `Layout exceeds the maximum of ${MAX_FURNITURE_ITEMS} furniture items.`,
+    };
+  }
+
+  /** @type {import('./furnitureCatalog.js').FurnitureItem[]} */
+  const furniture = [];
+  for (const entry of rawFurniture) {
+    const sanitized = sanitizeImportedFurnitureItem(entry, cfg);
+    if (sanitized !== null) {
+      furniture.push(sanitized);
+    }
+  }
+
+  return { ok: true, data: { cfg, furniture } };
+}
