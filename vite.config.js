@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 const PREVIEW_CSP = [
@@ -6,7 +8,7 @@ const PREVIEW_CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' https://bug-smasher-ce9fb.web.app https://storage.googleapis.com",
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -19,7 +21,7 @@ const META_CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' https://bug-smasher-ce9fb.web.app https://storage.googleapis.com",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
@@ -31,7 +33,7 @@ const DEV_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' ws://127.0.0.1:* ws://localhost:*",
+  "connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:* https://bug-smasher-ce9fb.web.app https://storage.googleapis.com",
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -44,6 +46,22 @@ const COMMON_SECURITY_HEADERS = {
   'Referrer-Policy': 'no-referrer',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
 };
+
+/**
+ * Loads locally generated mkcert TLS key/cert files if present.
+ * @returns {{ key: Buffer, cert: Buffer } | undefined}
+ */
+function loadLocalHttpsConfig() {
+  const keyPath = fileURLToPath(new URL('./.certs/localhost-key.pem', import.meta.url));
+  const certPath = fileURLToPath(new URL('./.certs/localhost.pem', import.meta.url));
+  if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+    return {
+      key: fs.readFileSync(keyPath),
+      cert: fs.readFileSync(certPath),
+    };
+  }
+  return undefined;
+}
 
 /**
  * Injects a strict Content-Security-Policy meta tag into production builds.
@@ -73,20 +91,31 @@ function injectBuildCspPlugin() {
   };
 }
 
-export default defineConfig({
-  plugins: [injectBuildCspPlugin()],
-  server: {
-    host: '127.0.0.1',
-    headers: {
-      ...COMMON_SECURITY_HEADERS,
-      'Content-Security-Policy': DEV_CSP,
+export default defineConfig(({ command }) => {
+  const httpsConfig = command === 'serve' ? loadLocalHttpsConfig() : undefined;
+  if (command === 'serve' && !httpsConfig) {
+    console.warn(
+      'Local HTTPS certificates not found in .certs/. Run "npm run cert:setup" to enable local SSL with mkcert.'
+    );
+  }
+
+  return {
+    plugins: [injectBuildCspPlugin()],
+    server: {
+      host: '127.0.0.1',
+      https: httpsConfig,
+      headers: {
+        ...COMMON_SECURITY_HEADERS,
+        'Content-Security-Policy': DEV_CSP,
+      },
     },
-  },
-  preview: {
-    host: '127.0.0.1',
-    headers: {
-      ...COMMON_SECURITY_HEADERS,
-      'Content-Security-Policy': PREVIEW_CSP,
+    preview: {
+      host: '127.0.0.1',
+      https: httpsConfig,
+      headers: {
+        ...COMMON_SECURITY_HEADERS,
+        'Content-Security-Policy': PREVIEW_CSP,
+      },
     },
-  },
+  };
 });

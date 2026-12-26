@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "endpoint": "https://bug-smasher-ce9fb.web.app",
+  "projectId": "proj_REPLACE_WITH_PROJECT_ID",
+  "ingestKey": "bs_ing_REPLACE_WITH_PROJECT_INGEST_KEY",
+  "environment": "development",
+  "appVersion": "1.0.0",
+  "corner": "bottom_left",
+  "theme": "dark",
+  "hotkey": "Alt+Shift+B",
+  "label": "Report Bug"
+}

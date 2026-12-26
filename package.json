@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "cert:setup": "mkdir -p .certs && mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost 127.0.0.1 ::1",
+    "config:bug-smasher": "node scripts/write-bug-smasher-config.mjs",
     "lint:js": "eslint .",
     "lint:css": "stylelint \"src/**/*.css\"",
     "lint": "npm run lint:js && npm run lint:css",
@@ -18,6 +20,7 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
+    "@bug-smasher/web-sdk": "file:./vendor/bug-smasher-web-sdk",
     "three": "^0.174.0"
   },
   "devDependencies": {

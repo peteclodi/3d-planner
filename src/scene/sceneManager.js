@@ -22,7 +22,7 @@ export class SceneManager {
     this.camera = new THREE.PerspectiveCamera(48, width / height, 1, 1500);
     this.camera.position.set(170, 145, 225);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = true;

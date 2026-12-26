@@ -1,5 +1,6 @@
 import { ClearanceEvaluator } from './domain/clearanceRules.js';
 import { CameraPreset, StoreEvent } from './domain/enums.js';
+import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
 import { CameraController } from './scene/cameraController.js';
 import { disposeObject3D } from './scene/disposeUtils.js';
 import { DragInteractionController } from './scene/dragInteractionController.js';
@@ -161,6 +162,24 @@ function bootstrap() {
   rebuildRoom();
   store.resetToPhotoLayout();
   cameraController.applyPreset(CameraPreset.PERSPECTIVE, store.getRoomConfig());
+
+  // Optional Bug Smasher live capture integration (dormant when unconfigured)
+  const bugSmasher = new BugSmasherIntegration({
+    canvas: sceneManager.renderer.domElement,
+    camera: sceneManager.camera,
+    getFurnitureEntries: () => {
+      /** @type {import('./integrations/bugSmasherBridge.js').FurnitureMeshEntry[]} */
+      const entries = [];
+      for (const item of store.getFurnitureItems()) {
+        const entry = meshEntries.get(item.id);
+        if (entry) {
+          entries.push({ item, group: entry.group });
+        }
+      }
+      return entries;
+    },
+  });
+  void bugSmasher.initialize();
 
   // Per-frame updates
   sceneManager.registerFrameCallback(() => {

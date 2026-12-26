@@ -41,6 +41,8 @@ src/
 │   ├── selectionBarView.js          # Selected furniture inspector controls
 │   ├── warningBannerView.js         # Non-blocking clearance & status announcements
 │   └── dimensionLabelsView.js       # Pooled 3D-to-2D projected dimension badges
+├── integrations/
+│   └── bugSmasherBridge.js          # Bug Smasher widget & 3D furniture object picker provider
 └── styles/                          # Modular vanilla CSS
     ├── tokens.css                   # Design tokens & custom properties
     ├── base.css                     # Reset, focus rings, accessible scrollbars, reduced motion
@@ -60,17 +62,30 @@ src/
 
 ```bash
 npm install
-npm run dev
+npm run cert:setup    # Generate local mkcert TLS certs in .certs/ (gitignored)
+npm run dev           # Starts https://127.0.0.1:5173 when .certs/ exists
 ```
+
+Once generated, both `npm run dev` and `npm run preview` automatically serve over HTTPS using `.certs/localhost.pem` and `.certs/localhost-key.pem`.
+
+## Bug Smasher Integration
+
+The app integrates the vendored `@bug-smasher/web-sdk` widget (`vendor/bug-smasher-web-sdk/`) with a Three.js `CanvasObjectProvider` so bugs can be filed directly against the live 3D canvas or individual furniture meshes (`Alt+Shift+B`).
+
+1. Copy `bug-smasher-config.example.json` values into `.env.local` (gitignored) using `BUG_SMASHER_*` variables (`BUG_SMASHER_ENABLED`, `BUG_SMASHER_ENDPOINT`, `BUG_SMASHER_PROJECT_ID`, `BUG_SMASHER_INGEST_KEY`).
+2. Run `npm run config:bug-smasher` to generate `public/bug-smasher-config.json` (gitignored, mode `0600`).
+3. If unconfigured or offline, the widget remains silently dormant.
 
 ## Verification Scripts
 
 ```bash
-npm run lint          # ESLint (JS) + Stylelint (CSS)
-npm run typecheck     # TypeScript checkJs static analysis (tsc --noEmit)
-npm run test          # Vitest unit tests
-npm run format        # Prettier write
-npm run format:check  # Prettier verify
-npm run build         # Production Vite build
-npm run preview       # Preview production build on 127.0.0.1
+npm run cert:setup          # Generate local mkcert HTTPS certificates in .certs/
+npm run config:bug-smasher  # Generate public/bug-smasher-config.json from .env.local
+npm run lint                # ESLint (JS) + Stylelint (CSS)
+npm run typecheck           # TypeScript checkJs static analysis (tsc --noEmit)
+npm run test                # Vitest unit tests
+npm run format              # Prettier write
+npm run format:check        # Prettier verify
+npm run build               # Production Vite build
+npm run preview             # Preview production build over HTTPS on 127.0.0.1
 ```

@@ -97,7 +97,7 @@
 
 .selection-bar {
   position: fixed;
-  bottom: 1rem;
+  bottom: 4.5rem;
   left: 1rem;
   z-index: var(--z-ui);
   width: min(20rem, calc(100vw - 2rem));
