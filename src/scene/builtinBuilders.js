@@ -110,8 +110,8 @@ export function addNorthWindow(wall, cfg, width, wallT, holeBounds, trimMat) {
 
   tagFeatureTarget(group, {
     kind: ContextTargetKind.FEATURE,
-    featureId: FeatureId.NORTH_WINDOW,
-    label: 'North Window',
+    featureId: FeatureId.WEST_WINDOW,
+    label: 'West Window',
   });
   wall.add(group);
   return group;

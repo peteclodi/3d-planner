@@ -100,7 +100,7 @@ export function createWallShapeWithDoorway(length, height, doorStart, doorEnd, d
 export function createWallMaterial(colorHex, defaultPineMat, isDrywall) {
   if (isDrywall) {
     return new THREE.MeshStandardMaterial({
-      color: colorHex || '#f1ede6',
+      color: colorHex || '#a8d5ee',
       roughness: 0.9,
       side: THREE.DoubleSide,
     });

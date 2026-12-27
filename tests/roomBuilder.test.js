@@ -18,7 +18,7 @@ function createStubTextureProvider() {
 }
 
 describe('RoomBuilder', () => {
-  it('builds real wall holes, labeled doors, light blue East wall, paneled West wall, and featureGroups', () => {
+  it('builds real wall holes, labeled doors, light blue East wall, paneled West/North/South walls, and featureGroups', () => {
     const roomGroup = new THREE.Group();
     const helpersGroup = new THREE.Group();
     const textures = createStubTextureProvider();
@@ -33,6 +33,8 @@ describe('RoomBuilder', () => {
     const cfg = createRoomConfig();
     expect(DEFAULT_ROOM_CONFIG.eastWallColor).toBe('#a8d5ee');
     expect(DEFAULT_ROOM_CONFIG.westWallColor).toBe('');
+    expect(DEFAULT_ROOM_CONFIG.northWallColor).toBe('');
+    expect(DEFAULT_ROOM_CONFIG.southWallColor).toBe('');
 
     const result = builder.build(cfg);
 
@@ -46,25 +48,32 @@ describe('RoomBuilder', () => {
       expect(result.featureGroups.has(id)).toBe(true);
     }
 
-    // North wall has a punched rectangular window hole
-    const northMesh = /** @type {THREE.Mesh} */ (result.wallMeshes.north);
-    const northGeo = /** @type {THREE.ExtrudeGeometry} */ (northMesh.geometry);
-    const northShape = /** @type {THREE.Shape} */ (northGeo.parameters.shapes);
-    expect(northShape.holes.length).toBe(1);
-
-    // West wall has a punched glass block window hole AND natural pine paneling texture
-    const westGroup = /** @type {THREE.Group} */ (result.wallMeshes.west);
-    const westPanel = /** @type {THREE.Mesh} */ (westGroup.children[0]);
-    const westGeo = /** @type {THREE.ExtrudeGeometry} */ (westPanel.geometry);
+    // West wall (Z=0) has a punched rectangular window hole AND pine paneling
+    const westMesh = /** @type {THREE.Mesh} */ (result.wallMeshes.west);
+    const westGeo = /** @type {THREE.ExtrudeGeometry} */ (westMesh.geometry);
     const westShape = /** @type {THREE.Shape} */ (westGeo.parameters.shapes);
     expect(westShape.holes.length).toBe(1);
-    const westMat = /** @type {THREE.MeshStandardMaterial} */ (westPanel.material);
+    const westMat = /** @type {THREE.MeshStandardMaterial} */ (westMesh.material);
     expect(westMat.map).toBe(textures.getPineTexture());
 
-    // East wall is painted light blue (#a8d5ee)
-    const eastGroup = /** @type {THREE.Group} */ (result.wallMeshes.east);
-    const eastPanel = /** @type {THREE.Mesh} */ (eastGroup.children[0]);
-    const eastMat = /** @type {THREE.MeshStandardMaterial} */ (eastPanel.material);
+    // South knee wall (X=0) has a punched glass block window hole AND natural pine paneling texture
+    const southGroup = /** @type {THREE.Group} */ (result.wallMeshes.south);
+    const southPanel = /** @type {THREE.Mesh} */ (southGroup.children[0]);
+    const southGeo = /** @type {THREE.ExtrudeGeometry} */ (southPanel.geometry);
+    const southShape = /** @type {THREE.Shape} */ (southGeo.parameters.shapes);
+    expect(southShape.holes.length).toBe(1);
+    const southMat = /** @type {THREE.MeshStandardMaterial} */ (southPanel.material);
+    expect(southMat.map).toBe(textures.getPineTexture());
+
+    // East wall (Z=length) is painted light blue (#a8d5ee)
+    const eastMesh = /** @type {THREE.Mesh} */ (result.wallMeshes.east);
+    const eastMat = /** @type {THREE.MeshStandardMaterial} */ (eastMesh.material);
     expect(eastMat.color.getHexString()).toBe('a8d5ee');
+
+    // North wall (X=width, Entry Door) uses natural pine paneling texture
+    const northGroup = /** @type {THREE.Group} */ (result.wallMeshes.north);
+    const northPanel = /** @type {THREE.Mesh} */ (northGroup.children[0]);
+    const northMat = /** @type {THREE.MeshStandardMaterial} */ (northPanel.material);
+    expect(northMat.map).toBe(textures.getPineTexture());
   });
 });

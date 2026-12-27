@@ -19,9 +19,9 @@ const WALL_FEATURE_MAP = Object.freeze({
 
 const WALL_LABELS = Object.freeze({
   [WallId.NORTH]: 'North Wall',
-  [WallId.SOUTH]: 'South Wall',
+  [WallId.SOUTH]: 'South Knee Wall',
   [WallId.EAST]: 'East Wall',
-  [WallId.WEST]: 'West Knee Wall',
+  [WallId.WEST]: 'West Wall',
 });
 
 const DOOR_LABELS = Object.freeze({
@@ -531,7 +531,7 @@ export class ContextMenuView {
     const colorKey = wallColorKeyFor(wallId);
     const currentColor = cfg[colorKey];
     const defaultColor = DEFAULT_ROOM_CONFIG[colorKey];
-    const swatch = currentColor || '#9c5a2b';
+    const swatch = currentColor || (wallId === WallId.EAST ? '#a8d5ee' : '#9c5a2b');
 
     this.appendHeader(container, WALL_LABELS[wallId]);
     this.appendItem(container, {

@@ -87,7 +87,7 @@ export const FeatureId = Object.freeze({
   ENTRY_DOOR: 'entry_door',
   CLOSET_DOOR: 'closet_door',
   GLASS_BLOCK: 'glass_block',
-  NORTH_WINDOW: 'north_window',
+  WEST_WINDOW: 'west_window',
   BOOKCASE: 'bookcase',
   RADIATOR: 'radiator',
   WALL_NORTH: 'wall_north',

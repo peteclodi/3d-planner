@@ -30,9 +30,10 @@ export class WallCutawayController {
       wallMeshes.west.visible = true;
       return;
     }
-    wallMeshes.south.visible = camera.position.z < roomConfig.length + 10;
-    wallMeshes.north.visible = camera.position.z > -10;
-    wallMeshes.east.visible = camera.position.x < roomConfig.width + 10;
-    wallMeshes.west.visible = camera.position.x > -10;
+    // West wall at Z=0, East wall at Z=length, North wall at X=width, South knee wall at X=0
+    wallMeshes.east.visible = camera.position.z < roomConfig.length + 10;
+    wallMeshes.west.visible = camera.position.z > -10;
+    wallMeshes.north.visible = camera.position.x < roomConfig.width + 10;
+    wallMeshes.south.visible = camera.position.x > -10;
   }
 }

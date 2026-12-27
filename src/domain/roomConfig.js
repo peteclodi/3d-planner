@@ -117,9 +117,13 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   bookcaseHeight: 48,
   bookcaseSill: 8,
   bookcaseDepth: 10,
-  // Wall Finishes (empty string = natural knotty pine texture)
+  // Wall Finishes (empty string = natural knotty pine paneling)
+  // West Wall (Z=0, gable exterior window + radiator): paneled pine
+  // East Wall (Z=length, opposite window): light blue painted drywall
+  // North Wall (X=width, Entry Door): paneled pine
+  // South Knee Wall (X=0, Glass Block / Closet Door / Bookcase): paneled pine
   northWallColor: '',
-  southWallColor: '#f1ede6',
+  southWallColor: '',
   eastWallColor: '#a8d5ee',
   westWallColor: '',
 });
@@ -161,10 +165,10 @@ export const ROOM_CONFIG_BOUNDS = Object.freeze({
 
 /** @type {ReadonlyArray<SliderSpec>} */
 export const ROOM_SLIDER_SPECS = Object.freeze([
-  { key: 'width', label: 'Room Width (X, East-West)', ...ROOM_CONFIG_BOUNDS.width, step: 1 },
+  { key: 'width', label: 'Room Width (X, North-South)', ...ROOM_CONFIG_BOUNDS.width, step: 1 },
   {
     key: 'length',
-    label: 'Room Length (Z, North-South)',
+    label: 'Room Length (Z, East-West)',
     ...ROOM_CONFIG_BOUNDS.length,
     step: 1,
   },
@@ -180,19 +184,19 @@ export const ROOM_SLIDER_SPECS = Object.freeze([
 
 /** @type {ReadonlyArray<SliderSpec>} */
 export const FEATURE_SLIDER_SPECS = Object.freeze([
-  { key: 'winWidth', label: 'North Window Width', ...ROOM_CONFIG_BOUNDS.winWidth, step: 1 },
-  { key: 'winHeight', label: 'North Window Height', ...ROOM_CONFIG_BOUNDS.winHeight, step: 1 },
-  { key: 'winSill', label: 'North Window Sill Height', ...ROOM_CONFIG_BOUNDS.winSill, step: 1 },
+  { key: 'winWidth', label: 'West Window Width', ...ROOM_CONFIG_BOUNDS.winWidth, step: 1 },
+  { key: 'winHeight', label: 'West Window Height', ...ROOM_CONFIG_BOUNDS.winHeight, step: 1 },
+  { key: 'winSill', label: 'West Window Sill Height', ...ROOM_CONFIG_BOUNDS.winSill, step: 1 },
   {
     key: 'winFromEast',
-    label: 'North Window from East',
+    label: 'West Window from North',
     ...ROOM_CONFIG_BOUNDS.winFromEast,
     step: 1,
   },
   { key: 'doorWidth', label: 'Entry Door Width', ...ROOM_CONFIG_BOUNDS.doorWidth, step: 1 },
   {
     key: 'doorFromSouth',
-    label: 'Entry Door from South',
+    label: 'Entry Door from East',
     ...ROOM_CONFIG_BOUNDS.doorFromSouth,
     step: 1,
   },
@@ -254,7 +258,7 @@ export const FEATURE_SLIDER_SPECS = Object.freeze([
   },
   {
     key: 'gbFromSouth',
-    label: 'Glass Block from South',
+    label: 'Glass Block from East',
     ...ROOM_CONFIG_BOUNDS.gbFromSouth,
     step: 1,
     unit: '"',
@@ -301,25 +305,25 @@ export const ALL_SLIDER_SPECS_BY_KEY = Object.freeze(
     },
     winWidth: {
       key: 'winWidth',
-      label: 'North Window Width',
+      label: 'West Window Width',
       ...ROOM_CONFIG_BOUNDS.winWidth,
       step: 1,
     },
     winHeight: {
       key: 'winHeight',
-      label: 'North Window Height',
+      label: 'West Window Height',
       ...ROOM_CONFIG_BOUNDS.winHeight,
       step: 1,
     },
     winSill: {
       key: 'winSill',
-      label: 'North Window Sill Height',
+      label: 'West Window Sill Height',
       ...ROOM_CONFIG_BOUNDS.winSill,
       step: 1,
     },
     winFromEast: {
       key: 'winFromEast',
-      label: 'North Window from East',
+      label: 'West Window from North',
       ...ROOM_CONFIG_BOUNDS.winFromEast,
       step: 1,
     },
@@ -349,7 +353,7 @@ export const ALL_SLIDER_SPECS_BY_KEY = Object.freeze(
     },
     doorFromSouth: {
       key: 'doorFromSouth',
-      label: 'Entry Door from South',
+      label: 'Entry Door from East',
       ...ROOM_CONFIG_BOUNDS.doorFromSouth,
       step: 1,
     },
@@ -419,7 +423,7 @@ export const ALL_SLIDER_SPECS_BY_KEY = Object.freeze(
     },
     gbFromSouth: {
       key: 'gbFromSouth',
-      label: 'Distance from South',
+      label: 'Distance from East',
       ...ROOM_CONFIG_BOUNDS.gbFromSouth,
       step: 1,
       unit: '"',

@@ -26,13 +26,13 @@ const DOOR_SELECT_BINDINGS = Object.freeze([
  * @type {ReadonlyArray<{ wallId: import('../domain/enums.js').WallIdValue, key: 'northWallColor' | 'southWallColor' | 'eastWallColor' | 'westWallColor', label: string, defaultSwatch: string }>}
  */
 const WALL_COLOR_SPECS = Object.freeze([
+  { wallId: WallId.WEST, key: 'westWallColor', label: 'West Wall', defaultSwatch: '#9c5a2b' },
+  { wallId: WallId.EAST, key: 'eastWallColor', label: 'East Wall', defaultSwatch: '#a8d5ee' },
   { wallId: WallId.NORTH, key: 'northWallColor', label: 'North Wall', defaultSwatch: '#9c5a2b' },
-  { wallId: WallId.SOUTH, key: 'southWallColor', label: 'South Wall', defaultSwatch: '#f1ede6' },
-  { wallId: WallId.EAST, key: 'eastWallColor', label: 'East Wall', defaultSwatch: '#9c5a2b' },
   {
-    wallId: WallId.WEST,
-    key: 'westWallColor',
-    label: 'West Knee Wall',
+    wallId: WallId.SOUTH,
+    key: 'southWallColor',
+    label: 'South Knee Wall',
     defaultSwatch: '#9c5a2b',
   },
 ]);

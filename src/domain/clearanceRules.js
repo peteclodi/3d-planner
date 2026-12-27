@@ -1,4 +1,4 @@
-import { ClearanceRuleId, DoorSwingDirection, FurnitureType } from './enums.js';
+import { ClearanceRuleId, DoorSwingDirection, FurnitureType, WallId } from './enums.js';
 import {
   computeCeilingHeightAtX,
   computeDoorSwingGeometry,
@@ -59,7 +59,7 @@ export const EntryDoorSwingClearanceRule = Object.freeze({
     const zSouth = roomConfig.length - roomConfig.doorFromSouth;
     const zNorth = zSouth - roomConfig.doorWidth;
     const swing = computeDoorSwingGeometry({
-      wallSide: 'east',
+      wallSide: WallId.NORTH,
       zSouth,
       zNorth,
       hinge: roomConfig.doorHinge,
@@ -92,7 +92,7 @@ export const ClosetDoorSwingClearanceRule = Object.freeze({
       roomConfig.length - roomConfig.gbFromSouth - roomConfig.gbWidth - roomConfig.closetGapFromGB;
     const zNorth = zSouth - roomConfig.closetWidth;
     const swing = computeDoorSwingGeometry({
-      wallSide: 'west',
+      wallSide: WallId.SOUTH,
       zSouth,
       zNorth,
       hinge: roomConfig.closetHinge,

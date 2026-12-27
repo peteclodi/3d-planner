@@ -178,6 +178,26 @@ describe('geometryMath', () => {
     });
     expect(westLO.startAngle).toBe(Math.PI);
     expect(westLO.endAngle).toBe(Math.PI * 1.5);
+
+    // True compass names: North (X=width, Entry Door) & South (X=0, Closet Door)
+    const northRI = computeDoorSwingGeometry({
+      wallSide: WallId.NORTH,
+      zSouth: 164,
+      zNorth: 134,
+      hinge: DoorHinge.RIGHT,
+      swing: DoorSwingDirection.INWARD,
+    });
+    expect(northRI).toEqual(eastRI);
+
+    const southRI = computeDoorSwingGeometry({
+      wallSide: WallId.SOUTH,
+      zSouth: 138,
+      zNorth: 108,
+      hinge: DoorHinge.RIGHT,
+      swing: DoorSwingDirection.INWARD,
+      knobInset: 3,
+    });
+    expect(southRI).toEqual(westRI);
   });
 
   it('clamps rotated item footprints inside walls, north radiator, and south baseboard', () => {
