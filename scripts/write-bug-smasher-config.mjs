@@ -5,7 +5,40 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 const ENV_LOCAL_PATH = path.join(REPO_ROOT, '.env.local');
-const CONFIG_OUTPUT_PATH = path.join(REPO_ROOT, 'public', 'bug-smasher-config.json');
+const DEFAULT_OUTPUT_PATH = path.join(REPO_ROOT, 'public', 'bug-smasher-config.json');
+
+/**
+ * Resolves the optional output path CLI argument, restricting writes to inside REPO_ROOT.
+ * Supports either a positional path or `--out <path>`.
+ * @param {string[]} argv
+ * @returns {string}
+ */
+function resolveOutputPath(argv) {
+  let rawArg = '';
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--out' && argv[i + 1]) {
+      rawArg = argv[i + 1];
+      break;
+    }
+    if (!argv[i].startsWith('-')) {
+      rawArg = argv[i];
+      break;
+    }
+  }
+  if (!rawArg) {
+    return DEFAULT_OUTPUT_PATH;
+  }
+  const resolved = path.resolve(REPO_ROOT, rawArg);
+  const rel = path.relative(REPO_ROOT, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    console.error(`Refusing to write config outside repository root: ${rawArg}`);
+    process.exit(1);
+  }
+  return resolved;
+}
+
+const CONFIG_OUTPUT_PATH = resolveOutputPath(process.argv.slice(2));
+const DISPLAY_OUTPUT_PATH = path.relative(REPO_ROOT, CONFIG_OUTPUT_PATH);
 
 /**
  * Parses a simple KEY=VALUE .env file without external dependencies.
@@ -64,7 +97,7 @@ const enabledRaw = readEnv('BUG_SMASHER_ENABLED');
 if (enabledRaw === 'false') {
   if (fs.existsSync(CONFIG_OUTPUT_PATH)) {
     fs.unlinkSync(CONFIG_OUTPUT_PATH);
-    console.log('Removed public/bug-smasher-config.json (BUG_SMASHER_ENABLED=false).');
+    console.log(`Removed ${DISPLAY_OUTPUT_PATH} (BUG_SMASHER_ENABLED=false).`);
   } else {
     console.log('Bug Smasher config disabled (BUG_SMASHER_ENABLED=false).');
   }
@@ -76,7 +109,7 @@ const ingestKey = readEnv('BUG_SMASHER_INGEST_KEY');
 
 if (!endpoint || !ingestKey) {
   if (fs.existsSync(CONFIG_OUTPUT_PATH)) {
-    console.log('Using existing public/bug-smasher-config.json.');
+    console.log(`Using existing ${DISPLAY_OUTPUT_PATH}.`);
   } else {
     console.log('Bug Smasher env vars not set and no config file present; leaving widget dormant.');
   }
@@ -125,5 +158,5 @@ fs.writeFileSync(CONFIG_OUTPUT_PATH, `${JSON.stringify(config, null, 2)}\n`, {
 fs.chmodSync(CONFIG_OUTPUT_PATH, 0o600);
 
 console.log(
-  `Wrote public/bug-smasher-config.json (endpoint=${config.endpoint}, environment=${config.environment}).`
+  `Wrote ${DISPLAY_OUTPUT_PATH} (endpoint=${config.endpoint}, environment=${config.environment}).`
 );

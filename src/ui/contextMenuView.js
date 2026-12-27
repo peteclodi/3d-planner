@@ -22,8 +22,10 @@ const DOOR_LABELS = Object.freeze({
 
 /**
  * Safely invokes `showPopover({ source })` when supported, falling back to `showPopover()`.
+ * Returns `true` when the implicit `source` anchor call succeeded.
  * @param {HTMLElement} popover
  * @param {HTMLElement} anchor
+ * @returns {boolean}
  */
 function openPopoverAnchored(popover, anchor) {
   const api =
@@ -32,12 +34,14 @@ function openPopoverAnchored(popover, anchor) {
     );
   if (typeof api.showPopover !== 'function') {
     popover.hidden = false;
-    return;
+    return false;
   }
   try {
     api.showPopover({ source: anchor });
+    return true;
   } catch {
     api.showPopover();
+    return false;
   }
 }
 
@@ -77,6 +81,10 @@ export class ContextMenuView {
     this.colorPickerEl = null;
     /** @type {((color: string) => void) | null} */
     this.activeColorHandler = null;
+    /** @type {HTMLElement | null} */
+    this.lastFocusedElement = null;
+    /** @type {boolean} */
+    this.skipFocusRestore = false;
     /** @type {Array<() => void>} */
     this.cleanups = [];
   }
@@ -122,12 +130,21 @@ export class ContextMenuView {
       }
     };
 
+    const onToggle = (/** @type {Event} */ event) => {
+      const toggleEvent = /** @type {Event & { newState?: string }} */ (event);
+      if (toggleEvent.newState === 'closed') {
+        this.restoreFocus();
+      }
+    };
+
     this.colorPickerEl.addEventListener('input', onColorInput);
     this.popoverEl.addEventListener('keydown', onKeyDown);
+    this.popoverEl.addEventListener('toggle', onToggle);
 
     this.cleanups.push(
       () => this.colorPickerEl?.removeEventListener('input', onColorInput),
-      () => this.popoverEl?.removeEventListener('keydown', onKeyDown)
+      () => this.popoverEl?.removeEventListener('keydown', onKeyDown),
+      () => this.popoverEl?.removeEventListener('toggle', onToggle)
     );
   }
 
@@ -149,22 +166,38 @@ export class ContextMenuView {
       return;
     }
 
+    this.lastFocusedElement =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.skipFocusRestore = false;
+
     const supportsAnchor =
       typeof CSS !== 'undefined' &&
       typeof CSS.supports === 'function' &&
-      CSS.supports('anchor-name: --a');
+      CSS.supports('position-area: block-end span-inline-end');
 
+    this.popoverEl.classList.remove('context-menu-manual');
+    this.popoverEl.style.left = '';
+    this.popoverEl.style.top = '';
+
+    let positionedManually = false;
     if (supportsAnchor) {
       this.anchorEl.style.left = `${clientX}px`;
       this.anchorEl.style.top = `${clientY}px`;
-      openPopoverAnchored(this.popoverEl, this.anchorEl);
+      const anchoredOk = openPopoverAnchored(this.popoverEl, this.anchorEl);
+      const rect = this.popoverEl.getBoundingClientRect();
+      const stuckAtOrigin = rect.left === 0 && rect.top === 0 && (clientX > 16 || clientY > 16);
+      if (!anchoredOk || stuckAtOrigin) {
+        this.applyManualPosition(this.popoverEl, clientX, clientY);
+        positionedManually = true;
+      }
     } else {
       openPopoverAnchored(this.popoverEl, this.anchorEl);
-      const rect = this.popoverEl.getBoundingClientRect();
-      const left = Math.min(Math.max(8, clientX), Math.max(8, window.innerWidth - rect.width - 8));
-      const top = Math.min(Math.max(8, clientY), Math.max(8, window.innerHeight - rect.height - 8));
-      this.popoverEl.style.left = `${left}px`;
-      this.popoverEl.style.top = `${top}px`;
+      this.applyManualPosition(this.popoverEl, clientX, clientY);
+      positionedManually = true;
+    }
+
+    if (positionedManually) {
+      this.popoverEl.classList.add('context-menu-manual');
     }
 
     const firstButton = /** @type {HTMLButtonElement | null} */ (
@@ -173,10 +206,45 @@ export class ContextMenuView {
     firstButton?.focus();
   }
 
+  /**
+   * Positions the context menu manually clamped within the viewport bounds.
+   * @private
+   * @param {HTMLElement} popoverEl
+   * @param {number} clientX
+   * @param {number} clientY
+   */
+  applyManualPosition(popoverEl, clientX, clientY) {
+    popoverEl.classList.add('context-menu-manual');
+    const rect = popoverEl.getBoundingClientRect();
+    const width = rect.width || 220;
+    const height = rect.height || 180;
+    const left = Math.min(Math.max(8, clientX), Math.max(8, window.innerWidth - width - 8));
+    const top = Math.min(Math.max(8, clientY), Math.max(8, window.innerHeight - height - 8));
+    popoverEl.style.left = `${left}px`;
+    popoverEl.style.top = `${top}px`;
+  }
+
+  /**
+   * @private
+   */
+  restoreFocus() {
+    if (this.skipFocusRestore) {
+      this.skipFocusRestore = false;
+      this.lastFocusedElement = null;
+      return;
+    }
+    const target = this.lastFocusedElement;
+    this.lastFocusedElement = null;
+    if (target && target.isConnected) {
+      target.focus();
+    }
+  }
+
   close() {
     if (this.popoverEl) {
       closePopoverElement(this.popoverEl);
     }
+    this.restoreFocus();
   }
 
   /**
@@ -190,6 +258,7 @@ export class ContextMenuView {
     }
     this.activeColorHandler = onChange;
     this.colorPickerEl.value = initialColor;
+    this.skipFocusRestore = true;
     // Call click() synchronously inside the user gesture before closing the popover
     this.colorPickerEl.click();
     this.close();

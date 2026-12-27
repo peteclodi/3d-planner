@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>3D Bedroom Layout Planner (9' × 14')</title>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
   <body>
@@ -38,6 +39,12 @@
             accept=".json,application/json"
             class="visually-hidden"
           />
+          <span class="toolbar-divider" aria-hidden="true"></span>
+          <select id="theme-select" class="select-input theme-select" aria-label="Color theme">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
         </div>
         <button
           type="button"

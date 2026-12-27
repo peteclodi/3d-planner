@@ -67,4 +67,32 @@ describe('ClearanceEvaluator', () => {
     expect(warnings[0].ruleId).toBe('max_height');
     expect(warnings[0].message).toBe('Lamp is too tall');
   });
+
+  it('does not false-positive at the far corner outside the entry door quarter-circle arc', () => {
+    const evaluator = new ClearanceEvaluator();
+    // Pivot at (108, 164), radius 30; corner cube at (78..84, 134..140) is distance > 30
+    const cube = createFurnitureItem(
+      { type: FurnitureType.TOY_CHEST, name: 'Corner Cube', w: 6, d: 6, h: 20, color: '#a7f3d0' },
+      { x: 81, z: 137, angle: 0 }
+    );
+    const warnings = evaluator.evaluateAll([cube], DEFAULT_ROOM_CONFIG);
+    expect(warnings.some((w) => w.ruleId === ClearanceRuleId.ENTRY_DOOR_SWING)).toBe(false);
+  });
+
+  it('flags furniture blocking the west closet door swing when swinging inward only', () => {
+    const evaluator = new ClearanceEvaluator();
+    // Closet pivot on west wall (x=0), inward swing covers x <= 30 near z=108..138
+    const bin = createFurnitureItem(
+      { type: FurnitureType.TOY_CHEST, name: 'Closet Bin', w: 16, d: 16, h: 20, color: '#a7f3d0' },
+      { x: 12, z: 122, angle: 0 }
+    );
+    const inwardWarnings = evaluator.evaluateAll([bin], DEFAULT_ROOM_CONFIG);
+    expect(inwardWarnings.some((w) => w.ruleId === ClearanceRuleId.CLOSET_DOOR_SWING)).toBe(true);
+
+    const outwardWarnings = evaluator.evaluateAll([bin], {
+      ...DEFAULT_ROOM_CONFIG,
+      closetSwing: DoorSwingDirection.OUTWARD,
+    });
+    expect(outwardWarnings.some((w) => w.ruleId === ClearanceRuleId.CLOSET_DOOR_SWING)).toBe(false);
+  });
 });

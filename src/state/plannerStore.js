@@ -15,6 +15,7 @@ import {
   createRoomConfig,
   DEFAULT_ROOM_CONFIG,
   isRoomConfigKey,
+  normalizeRoomConfigInvariants,
   sanitizeRoomConfigValue,
   wallColorKeyFor,
 } from '../domain/roomConfig.js';
@@ -180,10 +181,10 @@ export class PlannerStore {
     if (!isRoomConfigKey(key)) {
       return;
     }
-    this.roomConfig = {
+    this.roomConfig = normalizeRoomConfigInvariants({
       ...this.roomConfig,
       [key]: sanitizeRoomConfigValue(key, value),
-    };
+    });
     this.emit(StoreEvent.ROOM_CHANGED);
     this.recomputeWarnings();
   }

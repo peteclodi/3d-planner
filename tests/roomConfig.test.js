@@ -57,4 +57,21 @@ describe('roomConfig', () => {
     expect(cfg.eastWallColor).toBe('');
     expect(sanitizeWallColor('not-a-color', '#112233')).toBe('#112233');
   });
+
+  it('enforces cross-field geometric invariants on createRoomConfig', () => {
+    const cfg = createRoomConfig({
+      ceilingH: 80,
+      kneeWallH: 84,
+      width: 84,
+      slopeRun: 96,
+      closetHeight: 84,
+      winSill: 48,
+      winHeight: 60,
+    });
+    expect(cfg.kneeWallH).toBe(80);
+    expect(cfg.slopeRun).toBe(80);
+    expect(cfg.closetHeight).toBe(78);
+    expect(cfg.winSill + cfg.winHeight).toBeLessThanOrEqual(cfg.ceilingH);
+    expect(cfg.winHeight).toBe(32);
+  });
 });
