@@ -88,7 +88,7 @@ deploy-preview: ## Build and deploy a temporary Firebase Hosting preview channel
 	npm run deploy:preview
 
 smoke: ## Probe live Firebase Hosting URL for status and required security headers
-	@set -euo pipefail; \
+	@bash -euo pipefail -c '\
 	url="https://three-d-planner-c9d93.web.app/"; \
 	headers="$$(curl -sSI "$$url")"; \
 	echo "$$headers" | head -n 1 | grep -q " 200"; \
@@ -97,7 +97,7 @@ smoke: ## Probe live Firebase Hosting URL for status and required security heade
 	echo "$$headers" | grep -iq "^content-security-policy:"; \
 	echo "$$headers" | grep -iq "^strict-transport-security:"; \
 	echo "$$headers" | grep -iq "^x-frame-options:.*DENY"; \
-	echo "Smoke check passed for $$url"
+	echo "Smoke check passed for $$url"'
 
 ##@ Testing
 

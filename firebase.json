@@ -83,6 +83,15 @@
             "value": "application/json; charset=utf-8"
           }
         ]
+      },
+      {
+        "source": "/theme-init.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
       }
     ]
   }
