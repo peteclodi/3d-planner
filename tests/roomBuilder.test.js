@@ -146,4 +146,32 @@ describe('RoomBuilder', () => {
     expect(closetPivotClosed?.rotation.y).toBe(0);
     expect(entryPivotClosed?.rotation.y).toBe(0);
   });
+
+  it('mounts the analog wall clock on the West wall near the South corner and updates hand rotations', () => {
+    const roomGroup = new THREE.Group();
+    const helpersGroup = new THREE.Group();
+    const textures = createStubTextureProvider();
+    const builder = new RoomBuilder(
+      roomGroup,
+      helpersGroup,
+      /** @type {import('../src/scene/textureProvider.js').TextureProvider} */ (
+        /** @type {unknown} */ (textures)
+      )
+    );
+
+    const result = builder.build(createRoomConfig());
+    const westClock = result.wallMeshes.west?.getObjectByName('west-wall-clock');
+    expect(westClock).toBeDefined();
+    expect(westClock?.position.x).toBeGreaterThan(0);
+    expect(westClock?.position.x).toBeLessThan(24);
+    expect(westClock?.position.z).toBeGreaterThanOrEqual(0);
+    expect(westClock?.position.z).toBeLessThan(2);
+    expect(westClock?.position.y).toBeLessThan(60);
+
+    result.wallClock?.setTime(new Date(2026, 11, 27, 3, 0, 0));
+    const hourPivot = westClock?.getObjectByName('clock-hour-pivot');
+    const minutePivot = westClock?.getObjectByName('clock-minute-pivot');
+    expect(hourPivot?.rotation.z).toBeCloseTo(-Math.PI / 2);
+    expect(minutePivot?.rotation.z).toBeCloseTo(0);
+  });
 });

@@ -1,9 +1,10 @@
 /**
- * Pure domain clock advancing at 10× real time from the device's local clock.
+ * Pure domain clock advancing at 20× real time (1 in-app hour per 3 real minutes)
+ * from the device's local clock.
  * Nighttime runs from 8:00 PM (20:00) inclusive through 7:00 AM (07:00) exclusive.
  */
 
-export const DEFAULT_CLOCK_SPEED_MULTIPLIER = 10;
+export const DEFAULT_CLOCK_SPEED_MULTIPLIER = 20;
 export const NIGHT_START_HOUR = 20;
 export const NIGHT_END_HOUR = 7;
 
@@ -37,6 +38,23 @@ export function formatClockTime(date) {
   const hours12 = rawHours % 12 === 0 ? 12 : rawHours % 12;
   const minutes = String(date.getMinutes()).padStart(2, '0');
   return `${hours12}:${minutes} ${suffix}`;
+}
+
+/**
+ * Computes clockwise Z-axis rotation angles (radians) for an analog clock facing +Z,
+ * where +Y is 12 o'clock and +X is 3 o'clock.
+ * @param {Date} date
+ * @returns {{ hourZ: number, minuteZ: number, secondZ: number }}
+ */
+export function computeClockHandAngles(date) {
+  const seconds = date.getSeconds() + date.getMilliseconds() / 1000;
+  const minutes = date.getMinutes() + seconds / 60;
+  const hours = (date.getHours() % 12) + minutes / 60;
+  return {
+    hourZ: -(hours / 12) * Math.PI * 2,
+    minuteZ: -(minutes / 60) * Math.PI * 2,
+    secondZ: -(seconds / 60) * Math.PI * 2,
+  };
 }
 
 /**

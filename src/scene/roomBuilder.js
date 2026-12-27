@@ -26,6 +26,8 @@ import {
  * @property {Map<string, THREE.Object3D>} featureGroups
  * @property {THREE.Group | null} closetEasterEggGroup
  * @property {import('./closetEasterEggBuilder.js').ClosetPortalController | null} closetPortal
+ * @property {THREE.Group} wallClockGroup
+ * @property {import('./wallClockBuilder.js').WallClockController | null} wallClock
  */
 
 /**
@@ -101,6 +103,7 @@ export class RoomBuilder {
       wallT,
       wallMat: westWallMat,
       trimMat,
+      textureProvider: this.textureProvider,
     });
     this.roomGroup.add(westResult.wall);
 
@@ -234,6 +237,8 @@ export class RoomBuilder {
       featureGroups,
       closetEasterEggGroup: southResult.closetEasterEggGroup,
       closetPortal: southResult.closetPortal,
+      wallClockGroup: westResult.wallClockGroup,
+      wallClock: westResult.wallClock,
     };
   }
 

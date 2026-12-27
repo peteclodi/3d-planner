@@ -40,6 +40,8 @@ export class TextureProvider {
     this.mikeIrisTexture = null;
     /** @type {THREE.CanvasTexture | null} */
     this.monsterPortalTexture = null;
+    /** @type {THREE.CanvasTexture | null} */
+    this.wallClockFaceTexture = null;
     /** @type {Map<string, THREE.CanvasTexture>} */
     this.glassBlockTextures = new Map();
   }
@@ -170,6 +172,21 @@ export class TextureProvider {
   }
 
   /**
+   * Returns a cached analog wall clock dial texture.
+   * Returns null when running outside a browser DOM (e.g., headless unit tests).
+   * @returns {THREE.CanvasTexture | null}
+   */
+  getWallClockFaceTexture() {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    if (!this.wallClockFaceTexture) {
+      this.wallClockFaceTexture = this.createWallClockFaceTexture();
+    }
+    return this.wallClockFaceTexture;
+  }
+
+  /**
    * Returns the set of shared textures owned by this provider so callers can
    * avoid disposing them when rebuilding room or furniture meshes.
    * @returns {Set<THREE.Texture>}
@@ -185,6 +202,7 @@ export class TextureProvider {
       this.mikeSkinTexture,
       this.mikeIrisTexture,
       this.monsterPortalTexture,
+      this.wallClockFaceTexture,
     ];
     for (const tex of singles) {
       if (tex) {
@@ -208,6 +226,7 @@ export class TextureProvider {
     this.mikeSkinTexture?.dispose();
     this.mikeIrisTexture?.dispose();
     this.monsterPortalTexture?.dispose();
+    this.wallClockFaceTexture?.dispose();
     for (const texture of this.glassBlockTextures.values()) {
       texture.dispose();
     }
@@ -218,6 +237,7 @@ export class TextureProvider {
     this.mikeSkinTexture = null;
     this.mikeIrisTexture = null;
     this.monsterPortalTexture = null;
+    this.wallClockFaceTexture = null;
     this.glassBlockTextures.clear();
   }
 
@@ -653,6 +673,72 @@ export class TextureProvider {
       ctx.beginPath();
       ctx.arc(sx, sy, sr, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }
+
+  /**
+   * Creates a crisp 512×512 ivory analog clock dial face with tick marks and numerals.
+   * @private
+   * @returns {THREE.CanvasTexture}
+   */
+  createWallClockFaceTexture() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to create 2D context for wall clock face texture.');
+    }
+
+    const cx = 256;
+    const cy = 256;
+    const outerR = 248;
+
+    const bg = ctx.createRadialGradient(cx, cy - 30, 12, cx, cy, outerR);
+    bg.addColorStop(0, '#fffdf9');
+    bg.addColorStop(0.82, '#fdfbf7');
+    bg.addColorStop(1, '#ede5d5');
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle inner decorative ring
+    ctx.strokeStyle = 'rgba(92, 52, 21, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 162, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 60 minute ticks and 12 bold hour ticks
+    for (let i = 0; i < 60; i++) {
+      const isHour = i % 5 === 0;
+      const angle = (i / 60) * Math.PI * 2 - Math.PI / 2;
+      const innerR = isHour ? 212 : 226;
+      const tickOuterR = 238;
+      ctx.strokeStyle = isHour ? '#1f2937' : '#6b7280';
+      ctx.lineWidth = isHour ? 7 : 3;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR);
+      ctx.lineTo(cx + Math.cos(angle) * tickOuterR, cy + Math.sin(angle) * tickOuterR);
+      ctx.stroke();
+    }
+
+    // Crisp hour numerals 12, 1..11
+    ctx.fillStyle = '#1f2937';
+    ctx.font = '700 44px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const numR = 182;
+    for (let n = 1; n <= 12; n++) {
+      const angle = (n / 12) * Math.PI * 2 - Math.PI / 2;
+      const nx = cx + Math.cos(angle) * numR;
+      const ny = cy + Math.sin(angle) * numR;
+      ctx.fillText(String(n), nx, ny);
     }
 
     const texture = new THREE.CanvasTexture(canvas);
