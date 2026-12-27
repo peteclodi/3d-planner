@@ -311,10 +311,16 @@ _None identified (0 production CVEs, 0 open Bug Smasher defects, strict live CSP
 
 ## 4. How to Act on This Report
 
-Open an agent session inside `3d-planner` and paste:
+Open an agent session inside `3d-planner` and paste the prompt below to execute **all** `P1`–`P3` backlog items (`AUD-001` through `AUD-024`) in sequenced PR waves targeting `main`:
 
 ```text
-Read docs/reports/PERSONA_AUDIT.md and execute all P1 items (AUD-001 through AUD-008) on a topic branch targeting main (since this is a single-branch repo). Follow the repo's verification sequence before committing:
+Read docs/reports/PERSONA_AUDIT.md and execute ALL P* backlog items (AUD-001 through AUD-024) across three sequenced PR waves targeting main (single-branch repo):
+
+- Wave 1 (P1): AUD-001 through AUD-008 — start with AUD-002 (firebase.json root Cache-Control), AUD-003 (vitest/tinypool upgrade after scan_dependencies), and AUD-001 (.github/workflows/ci.yml with keyless OIDC/WIF deploy), then execute AUD-004 through AUD-008 (WCAG 2.2 AA SC 2.5.7/1.4.3/2.4.3 fixes, lazy @bug-smasher/web-sdk + three manualChunks, WebGL context-loss/ResizeObserver/disposal).
+- Wave 2 (P2): AUD-009 through AUD-019 (COOP header, Bug Smasher allowedOrigins + captureWasm: false on both envs, headless Playwright + axe E2E on AGENT=1 port 4601, UI/scene Vitest + coverage/JSON reporter, desktop top-bar/sidebar overlap, range slider >= 24px target size, dual Light/Dark/System theme, cross-field room invariants + closet door swing clearance, split roomBuilder.js + Set disposal, read ports.json in vite.config.js + popover fallback/focus, deploy config output path + Makefile aliases).
+- Wave 3 (P3): AUD-020 through AUD-024 (Bug Smasher widget overlap fix, vendored SDK SHA-256 provenance, README.md + docs/ ADRs/runbook + sceneManager JSDoc, tokenize hardcoded colors + dynamic filename + Help popover, WallIdValue JSDoc cleanup).
+
+Follow the repo's verification sequence before committing each wave:
 1. node scripts/verify-ports.mjs
 2. npm run lint
 3. npm run typecheck
@@ -322,5 +328,5 @@ Read docs/reports/PERSONA_AUDIT.md and execute all P1 items (AUD-001 through AUD
 5. npm run format:check
 6. npm run build
 
-Start with AUD-002 (firebase.json root Cache-Control), AUD-003 (vitest/tinypool upgrade after scan_dependencies), and AUD-001 (.github/workflows/ci.yml with keyless OIDC/WIF deploy), then execute the frontend/WCAG 2.2 AA & bundle fixes (AUD-004 through AUD-008). Do NOT commit or print .env.local or public/bug-smasher-config.json keys. After PR checks pass and deploy completes, verify live headers on https://three-d-planner-c9d93.web.app/.
+Load each item's owning specialist persona skill before editing, run scan_dependencies before any package upgrade (AUD-003, AUD-011), and do NOT commit or print .env.local or public/bug-smasher-config.json keys. After each wave's PR checks pass and deploy completes, verify live headers and HTTP/2 200 on https://three-d-planner-c9d93.web.app/.
 ```

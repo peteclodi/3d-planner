@@ -4,6 +4,7 @@ import { WidgetCorner, WidgetTheme } from '@bug-smasher/web-sdk';
 import { FurnitureType } from '../src/domain/enums.js';
 import { createFurnitureItem } from '../src/domain/furnitureCatalog.js';
 import {
+  BugSmasherIntegration,
   createThreeFurnitureObjectProvider,
   normalizeBugSmasherConfig,
   projectObject3DToCanvasBox,
@@ -219,4 +220,27 @@ describe('bugSmasherBridge', () => {
       expect(all).toHaveLength(2);
     });
   });
+
+  describe('BugSmasherIntegration', () => {
+    it('stays dormant and returns false when config is disabled or null', async () => {
+      const { camera } = makeSceneFixtureForIntegration();
+      const integration = new BugSmasherIntegration({
+        canvas: /** @type {HTMLCanvasElement} */ ({}),
+        camera,
+        getFurnitureEntries: () => [],
+      });
+
+      expect(await integration.initialize({ enabled: false })).toBe(false);
+      expect(integration.isActive()).toBe(false);
+      expect(await integration.initialize(null)).toBe(false);
+      expect(integration.isActive()).toBe(false);
+      integration.destroy();
+    });
+  });
 });
+
+function makeSceneFixtureForIntegration() {
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 100);
+  camera.updateMatrixWorld(true);
+  return { camera };
+}
