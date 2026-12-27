@@ -304,4 +304,20 @@ describe('PlannerStore', () => {
     store.updateRoomConfig('closetOpen', 'invalid');
     expect(store.getRoomConfig().closetOpen).toBe(true);
   });
+
+  it('tracks simulated clock state and emits CLOCK_CHANGED only on change', () => {
+    const store = createStore();
+    const onClock = vi.fn();
+    store.subscribe(StoreEvent.CLOCK_CHANGED, onClock);
+
+    expect(store.isNighttime()).toBe(false);
+    store.setClockState(true, '8:05 PM');
+    expect(store.isNighttime()).toBe(true);
+    expect(store.getClockTimeLabel()).toBe('8:05 PM');
+    expect(onClock).toHaveBeenCalledTimes(1);
+
+    // Identical state does not re-emit
+    store.setClockState(true, '8:05 PM');
+    expect(onClock).toHaveBeenCalledTimes(1);
+  });
 });

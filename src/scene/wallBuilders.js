@@ -356,7 +356,8 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
  * @param {THREE.MeshStandardMaterial} params.trimMat
  * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
  * @param {import('../domain/enums.js').ClosetVisitorValue} [params.closetVisitor]
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null }}
+ * @param {boolean} [params.isNighttime]
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null, closetPortal: import('./closetEasterEggBuilder.js').ClosetPortalController | null }}
  */
 export function buildSouthWall({
   cfg,
@@ -367,6 +368,7 @@ export function buildSouthWall({
   trimMat,
   textureProvider,
   closetVisitor = ClosetVisitor.SULLEY,
+  isNighttime = false,
 }) {
   const southWall = new THREE.Group();
   const closetSouthZ = clamp(
@@ -468,13 +470,17 @@ export function buildSouthWall({
   tagFeatureTarget(closetDoorGroup, closetFeatureTarget);
   southWall.add(closetDoorGroup);
 
-  const closetEasterEggGroup = cfg.closetOpen
+  const peekDirZ = cfg.closetHinge === DoorHinge.LEFT ? -1 : 1;
+  const easterEggResult = cfg.closetOpen
     ? addClosetEasterEgg(southWall, {
         closetNorthZ,
         closetSouthZ,
         closetHeight: clH,
         wallT,
         visitor: closetVisitor,
+        isNighttime,
+        peekDirZ,
+        textureProvider,
       })
     : null;
 
@@ -485,7 +491,8 @@ export function buildSouthWall({
     closetDoorGroup,
     glassBlockGroup,
     bookcaseGroup,
-    closetEasterEggGroup,
+    closetEasterEggGroup: easterEggResult?.group ?? null,
+    closetPortal: easterEggResult?.controller ?? null,
   };
 }
 

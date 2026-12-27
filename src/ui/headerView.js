@@ -149,7 +149,9 @@ export class HeaderView {
       const knee = Math.min(cfg.kneeWallH, cfg.ceilingH);
       const widthLabel = formatDecimalFeet(cfg.width);
       const lengthLabel = formatDecimalFeet(cfg.length);
-      summaryEl.textContent = `${widthLabel} × ${lengthLabel} • Knee ${formatDecimalFeet(knee)} / Ceil ${formatDecimalFeet(cfg.ceilingH)}`;
+      const clockLabel = this.store.getClockTimeLabel();
+      const timeSuffix = clockLabel ? ` • ${clockLabel}` : '';
+      summaryEl.textContent = `${widthLabel} × ${lengthLabel} • Knee ${formatDecimalFeet(knee)} / Ceil ${formatDecimalFeet(cfg.ceilingH)}${timeSuffix}`;
       document.title = `3D Bedroom Layout Planner (${widthLabel} × ${lengthLabel})`;
     };
 
@@ -208,7 +210,8 @@ export class HeaderView {
       () => backdropEl.removeEventListener('click', onCloseSidebar),
       () => document.removeEventListener('keydown', onKeyDown),
       () => compactMedia?.removeEventListener('change', onMediaChange),
-      this.store.subscribe(StoreEvent.ROOM_CHANGED, updateSummary)
+      this.store.subscribe(StoreEvent.ROOM_CHANGED, updateSummary),
+      this.store.subscribe(StoreEvent.CLOCK_CHANGED, updateSummary)
     );
 
     applySidebarState();

@@ -19,7 +19,8 @@ export function disposeObject3D(root, sharedTextures = new Set()) {
     if (
       child instanceof THREE.Mesh ||
       child instanceof THREE.Line ||
-      child instanceof THREE.LineSegments
+      child instanceof THREE.LineSegments ||
+      child instanceof THREE.Points
     ) {
       if (!disposedGeometries.has(child.geometry)) {
         disposedGeometries.add(child.geometry);

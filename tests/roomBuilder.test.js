@@ -77,7 +77,7 @@ describe('RoomBuilder', () => {
     expect(northMat.map).toBe(textures.getPineTexture());
   });
 
-  it('mounts Sulley or Mike W. inside the closet alcove when open and closes door leaves flush when shut', () => {
+  it('uses a stencil portal without an exterior alcove box and hides monsters in daytime', () => {
     const roomGroup = new THREE.Group();
     const helpersGroup = new THREE.Group();
     const textures = createStubTextureProvider();
@@ -90,30 +90,60 @@ describe('RoomBuilder', () => {
     );
 
     const openCfg = createRoomConfig({ doorOpen: true, closetOpen: true });
-    const sulleyRes = builder.build(openCfg, ClosetVisitor.SULLEY);
-    expect(sulleyRes.closetEasterEggGroup).not.toBeNull();
+    const dayRes = builder.build(openCfg, ClosetVisitor.SULLEY, false);
+    const egg = dayRes.closetEasterEggGroup;
+    expect(egg).not.toBeNull();
+    expect(egg?.getObjectByName('closet-alcove')).toBeUndefined();
+    const dayMask = /** @type {THREE.Mesh} */ (egg?.getObjectByName('closet-portal-mask'));
+    const dayMaskMat = /** @type {THREE.MeshBasicMaterial} */ (dayMask.material);
+    expect(dayMaskMat.side).toBe(THREE.FrontSide);
+    expect(dayMaskMat.colorWrite).toBe(false);
+    expect(dayMaskMat.stencilWrite).toBe(true);
+    expect(egg?.getObjectByName('closet-visitor-group')?.visible).toBe(false);
+
+    // Switching to nighttime reveals visitor without rebuilding
+    dayRes.closetPortal?.setNighttime(true);
+    expect(egg?.getObjectByName('closet-visitor-group')?.visible).toBe(true);
+  });
+
+  it('shows Sulley or Mike W. at night and closes door leaves flush when shut', () => {
+    const roomGroup = new THREE.Group();
+    const helpersGroup = new THREE.Group();
+    const textures = createStubTextureProvider();
+    const builder = new RoomBuilder(
+      roomGroup,
+      helpersGroup,
+      /** @type {import('../src/scene/textureProvider.js').TextureProvider} */ (
+        /** @type {unknown} */ (textures)
+      )
+    );
+
+    const openCfg = createRoomConfig({ doorOpen: true, closetOpen: true });
+    const sulleyRes = builder.build(openCfg, ClosetVisitor.SULLEY, true);
     expect(sulleyRes.closetEasterEggGroup?.userData.closetVisitor).toBe(ClosetVisitor.SULLEY);
     expect(sulleyRes.closetEasterEggGroup?.getObjectByName('easter-egg-sulley')).toBeDefined();
-    expect(sulleyRes.closetEasterEggGroup?.getObjectByName('closet-alcove')).toBeDefined();
-
+    expect(sulleyRes.closetEasterEggGroup?.getObjectByName('closet-visitor-group')?.visible).toBe(
+      true
+    );
     const closetDoorOpen = sulleyRes.featureGroups.get(FeatureId.CLOSET_DOOR);
     const closetPivotOpen = closetDoorOpen?.children.find((c) => c instanceof THREE.Group);
     expect(Math.abs(closetPivotOpen?.rotation.y ?? 0)).toBeCloseTo(0.32);
 
-    const mikeRes = builder.build(openCfg, ClosetVisitor.MIKE);
+    const mikeRes = builder.build(openCfg, ClosetVisitor.MIKE, true);
     expect(mikeRes.closetEasterEggGroup?.userData.closetVisitor).toBe(ClosetVisitor.MIKE);
     expect(mikeRes.closetEasterEggGroup?.getObjectByName('easter-egg-mike')).toBeDefined();
 
     const closedCfg = createRoomConfig({ doorOpen: false, closetOpen: false });
-    const closedRes = builder.build(closedCfg, ClosetVisitor.SULLEY);
+    const closedRes = builder.build(closedCfg, ClosetVisitor.SULLEY, true);
     expect(closedRes.closetEasterEggGroup).toBeNull();
-
-    const closetDoorClosed = closedRes.featureGroups.get(FeatureId.CLOSET_DOOR);
-    const closetPivotClosed = closetDoorClosed?.children.find((c) => c instanceof THREE.Group);
+    expect(closedRes.closetPortal).toBeNull();
+    const closetPivotClosed = closedRes.featureGroups
+      .get(FeatureId.CLOSET_DOOR)
+      ?.children.find((c) => c instanceof THREE.Group);
+    const entryPivotClosed = closedRes.featureGroups
+      .get(FeatureId.ENTRY_DOOR)
+      ?.children.find((c) => c instanceof THREE.Group);
     expect(closetPivotClosed?.rotation.y).toBe(0);
-
-    const entryDoorClosed = closedRes.featureGroups.get(FeatureId.ENTRY_DOOR);
-    const entryPivotClosed = entryDoorClosed?.children.find((c) => c instanceof THREE.Group);
     expect(entryPivotClosed?.rotation.y).toBe(0);
   });
 });

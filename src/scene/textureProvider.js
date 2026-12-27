@@ -30,6 +30,16 @@ export class TextureProvider {
     this.pineTexture = null;
     /** @type {THREE.CanvasTexture | null} */
     this.carpetTexture = null;
+    /** @type {THREE.CanvasTexture | null} */
+    this.sulleyFurTexture = null;
+    /** @type {THREE.CanvasTexture | null} */
+    this.sulleyIrisTexture = null;
+    /** @type {THREE.CanvasTexture | null} */
+    this.mikeSkinTexture = null;
+    /** @type {THREE.CanvasTexture | null} */
+    this.mikeIrisTexture = null;
+    /** @type {THREE.CanvasTexture | null} */
+    this.monsterPortalTexture = null;
     /** @type {Map<string, THREE.CanvasTexture>} */
     this.glassBlockTextures = new Map();
   }
@@ -77,6 +87,89 @@ export class TextureProvider {
   }
 
   /**
+   * Returns a cached painterly teal fur texture with organic purple spots for Sulley.
+   * Returns null when running outside a browser DOM (e.g., headless unit tests).
+   * @returns {THREE.CanvasTexture | null}
+   */
+  getSulleyFurTexture() {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    if (!this.sulleyFurTexture) {
+      this.sulleyFurTexture = this.createSulleyFurTexture();
+    }
+    return this.sulleyFurTexture;
+  }
+
+  /**
+   * Returns a cached sapphire-blue iris texture for Sulley's eyes.
+   * @returns {THREE.CanvasTexture | null}
+   */
+  getSulleyIrisTexture() {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    if (!this.sulleyIrisTexture) {
+      this.sulleyIrisTexture = this.createRadialIrisTexture(
+        '#1d4ed8',
+        '#3b82f6',
+        '#93c5fd',
+        '#172554',
+        505
+      );
+    }
+    return this.sulleyIrisTexture;
+  }
+
+  /**
+   * Returns a cached mottled lime-green skin texture for Mike Wazowski.
+   * @returns {THREE.CanvasTexture | null}
+   */
+  getMikeSkinTexture() {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    if (!this.mikeSkinTexture) {
+      this.mikeSkinTexture = this.createMikeSkinTexture();
+    }
+    return this.mikeSkinTexture;
+  }
+
+  /**
+   * Returns a cached detailed emerald/teal cyclops iris texture for Mike Wazowski.
+   * @returns {THREE.CanvasTexture | null}
+   */
+  getMikeIrisTexture() {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    if (!this.mikeIrisTexture) {
+      this.mikeIrisTexture = this.createRadialIrisTexture(
+        '#0f766e',
+        '#14b8a6',
+        '#5eead4',
+        '#042f2e',
+        606
+      );
+    }
+    return this.mikeIrisTexture;
+  }
+
+  /**
+   * Returns a cached deep Monstropolis portal backdrop texture.
+   * @returns {THREE.CanvasTexture | null}
+   */
+  getMonsterPortalTexture() {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+    if (!this.monsterPortalTexture) {
+      this.monsterPortalTexture = this.createMonsterPortalTexture();
+    }
+    return this.monsterPortalTexture;
+  }
+
+  /**
    * Returns the set of shared textures owned by this provider so callers can
    * avoid disposing them when rebuilding room or furniture meshes.
    * @returns {Set<THREE.Texture>}
@@ -84,11 +177,19 @@ export class TextureProvider {
   getSharedTextures() {
     /** @type {Set<THREE.Texture>} */
     const set = new Set();
-    if (this.pineTexture) {
-      set.add(this.pineTexture);
-    }
-    if (this.carpetTexture) {
-      set.add(this.carpetTexture);
+    const singles = [
+      this.pineTexture,
+      this.carpetTexture,
+      this.sulleyFurTexture,
+      this.sulleyIrisTexture,
+      this.mikeSkinTexture,
+      this.mikeIrisTexture,
+      this.monsterPortalTexture,
+    ];
+    for (const tex of singles) {
+      if (tex) {
+        set.add(tex);
+      }
     }
     for (const texture of this.glassBlockTextures.values()) {
       set.add(texture);
@@ -102,11 +203,21 @@ export class TextureProvider {
   dispose() {
     this.pineTexture?.dispose();
     this.carpetTexture?.dispose();
+    this.sulleyFurTexture?.dispose();
+    this.sulleyIrisTexture?.dispose();
+    this.mikeSkinTexture?.dispose();
+    this.mikeIrisTexture?.dispose();
+    this.monsterPortalTexture?.dispose();
     for (const texture of this.glassBlockTextures.values()) {
       texture.dispose();
     }
     this.pineTexture = null;
     this.carpetTexture = null;
+    this.sulleyFurTexture = null;
+    this.sulleyIrisTexture = null;
+    this.mikeSkinTexture = null;
+    this.mikeIrisTexture = null;
+    this.monsterPortalTexture = null;
     this.glassBlockTextures.clear();
   }
 
@@ -297,6 +408,251 @@ export class TextureProvider {
         const isInnerBordered = layout === GlassBlockLayout.BORDERED && !isEdge;
         this.drawGlassBlockCell(ctx, col * bw, y, bw, bh, pad, isInnerBordered);
       }
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }
+
+  /**
+   * @private
+   * @returns {THREE.CanvasTexture}
+   */
+  createSulleyFurTexture() {
+    const rand = createSeededRandom(404);
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to create 2D context for Sulley fur texture.');
+    }
+
+    const baseGrad = ctx.createLinearGradient(0, 0, 0, 512);
+    baseGrad.addColorStop(0, '#1ab5cc');
+    baseGrad.addColorStop(0.5, '#25c4cf');
+    baseGrad.addColorStop(1, '#199cb0');
+    ctx.fillStyle = baseGrad;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Organic violet/purple fur spots with soft blended edges
+    const spotCount = 26;
+    for (let i = 0; i < spotCount; i++) {
+      const sx = rand() * 512;
+      const sy = rand() * 512;
+      const rx = 18 + rand() * 34;
+      const ry = 14 + rand() * 28;
+      const rot = rand() * Math.PI;
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(rot);
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, Math.max(rx, ry));
+      grad.addColorStop(0, i % 2 === 0 ? 'rgba(116, 46, 204, 0.92)' : 'rgba(139, 58, 224, 0.88)');
+      grad.addColorStop(0.65, 'rgba(124, 58, 237, 0.65)');
+      grad.addColorStop(1, 'rgba(37, 196, 207, 0)');
+      ctx.fillStyle = grad;
+      ctx.scale(1, ry / rx);
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Layered vertical fur strand strokes for soft tactile texture
+    for (let s = 0; s < 3800; s++) {
+      const fx = rand() * 512;
+      const fy = rand() * 512;
+      const len = 6 + rand() * 14;
+      ctx.strokeStyle = rand() > 0.45 ? 'rgba(122, 240, 245, 0.24)' : 'rgba(11, 88, 108, 0.2)';
+      ctx.lineWidth = 0.8 + rand() * 1.1;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.quadraticCurveTo(
+        fx + (rand() - 0.5) * 4,
+        fy + len * 0.5,
+        fx + (rand() - 0.5) * 5,
+        fy + len
+      );
+      ctx.stroke();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    return texture;
+  }
+
+  /**
+   * @private
+   * @returns {THREE.CanvasTexture}
+   */
+  createMikeSkinTexture() {
+    const rand = createSeededRandom(515);
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to create 2D context for Mike skin texture.');
+    }
+
+    const grad = ctx.createRadialGradient(128, 104, 16, 128, 128, 152);
+    grad.addColorStop(0, '#a3e635');
+    grad.addColorStop(0.55, '#84cc16');
+    grad.addColorStop(1, '#5d9b12');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    for (let i = 0; i < 1800; i++) {
+      const x = rand() * 256;
+      const y = rand() * 256;
+      const r = 0.6 + rand() * 1.4;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(217, 249, 157, 0.14)' : 'rgba(63, 98, 18, 0.16)';
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }
+
+  /**
+   * @private
+   * @param {string} outerColor
+   * @param {string} midColor
+   * @param {string} innerColor
+   * @param {string} limbalColor
+   * @param {number} seed
+   * @returns {THREE.CanvasTexture}
+   */
+  createRadialIrisTexture(outerColor, midColor, innerColor, limbalColor, seed) {
+    const rand = createSeededRandom(seed);
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to create 2D context for iris texture.');
+    }
+
+    const cx = 128;
+    const cy = 128;
+    const r = 120;
+    const irisGrad = ctx.createRadialGradient(cx, cy, 34, cx, cy, r);
+    irisGrad.addColorStop(0, innerColor);
+    irisGrad.addColorStop(0.55, midColor);
+    irisGrad.addColorStop(0.88, outerColor);
+    irisGrad.addColorStop(1, limbalColor);
+    ctx.fillStyle = irisGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Radial iris fibers
+    for (let i = 0; i < 160; i++) {
+      const angle = (i / 160) * Math.PI * 2 + (rand() - 0.5) * 0.03;
+      const start = 40 + rand() * 14;
+      const end = 98 + rand() * 18;
+      ctx.strokeStyle = rand() > 0.5 ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.2)';
+      ctx.lineWidth = 1.2 + rand() * 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * start, cy + Math.sin(angle) * start);
+      ctx.lineTo(cx + Math.cos(angle) * end, cy + Math.sin(angle) * end);
+      ctx.stroke();
+    }
+
+    // Crisp pupil
+    ctx.fillStyle = '#090d16';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 46, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dual specular catchlights
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.beginPath();
+    ctx.ellipse(cx - 30, cy - 34, 16, 12, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.beginPath();
+    ctx.arc(cx + 22, cy + 28, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }
+
+  /**
+   * @private
+   * @returns {THREE.CanvasTexture}
+   */
+  createMonsterPortalTexture() {
+    const rand = createSeededRandom(707);
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Failed to create 2D context for monster portal texture.');
+    }
+
+    const bg = ctx.createRadialGradient(256, 230, 18, 256, 256, 330);
+    bg.addColorStop(0, '#2a1f5e');
+    bg.addColorStop(0.45, '#14264a');
+    bg.addColorStop(0.8, '#0b1126');
+    bg.addColorStop(1, '#050712');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle dimensional nebula wisps (teal + violet)
+    for (let i = 0; i < 8; i++) {
+      const nx = 90 + rand() * 332;
+      const ny = 80 + rand() * 340;
+      const nr = 70 + rand() * 90;
+      const nGrad = ctx.createRadialGradient(nx, ny, 4, nx, ny, nr);
+      nGrad.addColorStop(0, i % 2 === 0 ? 'rgba(56, 189, 248, 0.16)' : 'rgba(167, 139, 250, 0.18)');
+      nGrad.addColorStop(1, 'rgba(10, 14, 34, 0)');
+      ctx.fillStyle = nGrad;
+      ctx.beginPath();
+      ctx.arc(nx, ny, nr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Distant floating scare-door silhouettes on the horizon
+    const doorColors = [
+      'rgba(251, 191, 36, 0.25)',
+      'rgba(94, 234, 212, 0.22)',
+      'rgba(192, 132, 252, 0.22)',
+    ];
+    for (let d = 0; d < 6; d++) {
+      const dx = 68 + d * 68 + (rand() - 0.5) * 18;
+      const dy = 210 + (rand() - 0.5) * 100;
+      const dw = 14 + rand() * 10;
+      const dh = 26 + rand() * 16;
+      ctx.fillStyle = doorColors[d % doorColors.length];
+      ctx.fillRect(dx, dy, dw, dh);
+      ctx.fillStyle = 'rgba(254, 243, 199, 0.45)';
+      ctx.fillRect(dx + dw * 0.22, dy + dh * 0.18, dw * 0.56, dh * 0.24);
+    }
+
+    // Starfield / glowing dust motes
+    for (let s = 0; s < 190; s++) {
+      const sx = rand() * 512;
+      const sy = rand() * 512;
+      const sr = 0.7 + rand() * 1.9;
+      ctx.fillStyle =
+        s % 5 === 0
+          ? 'rgba(125, 211, 252, 0.85)'
+          : s % 7 === 0
+            ? 'rgba(216, 180, 254, 0.8)'
+            : 'rgba(248, 250, 252, 0.65)';
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     const texture = new THREE.CanvasTexture(canvas);

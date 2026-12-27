@@ -1,5 +1,6 @@
 import { ClearanceEvaluator } from './domain/clearanceRules.js';
 import { CameraPreset, StatusTone, StoreEvent } from './domain/enums.js';
+import { AppClock } from './domain/roomClock.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
 import { CameraController } from './scene/cameraController.js';
 import { disposeObject3D } from './scene/disposeUtils.js';
@@ -44,6 +45,7 @@ function bootstrap() {
   // Domain & State
   const clearanceEvaluator = new ClearanceEvaluator();
   const store = new PlannerStore(clearanceEvaluator);
+  const appClock = new AppClock();
 
   // Scene & Rendering
   const textureProvider = new TextureProvider();
@@ -190,10 +192,20 @@ function bootstrap() {
   };
 
   const rebuildRoom = () => {
-    currentRoom = roomBuilder.build(store.getRoomConfig(), store.getClosetVisitor());
+    currentRoom = roomBuilder.build(
+      store.getRoomConfig(),
+      store.getClosetVisitor(),
+      store.isNighttime()
+    );
     dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
     applyHelperVisibility();
     syncSelectionBox();
+  };
+
+  const applyClockState = () => {
+    const isNight = store.isNighttime();
+    sceneManager.setNighttime(isNight);
+    currentRoom?.closetPortal?.setNighttime(isNight);
   };
 
   const reconcileFurnitureMeshes = () => {
@@ -235,6 +247,7 @@ function bootstrap() {
   // Wire Store Subscriptions
   const unsubscribes = [
     store.subscribe(StoreEvent.ROOM_CHANGED, rebuildRoom),
+    store.subscribe(StoreEvent.CLOCK_CHANGED, applyClockState),
     store.subscribe(StoreEvent.HELPERS_CHANGED, applyHelperVisibility),
     store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes),
     store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox),
@@ -251,10 +264,16 @@ function bootstrap() {
   themeSwitcherView.mount();
   warningBannerView.mount();
 
-  // Initialize Room, Default Photo Layout, and Camera
+  // Initialize Clock, Room, Default Photo Layout, and Camera
+  store.setClockState(appClock.isNighttime(), appClock.getFormattedTime());
+  applyClockState();
   rebuildRoom();
   store.resetToPhotoLayout();
   cameraController.applyPreset(CameraPreset.PERSPECTIVE, store.getRoomConfig());
+
+  const clockTimerId = window.setInterval(() => {
+    store.setClockState(appClock.isNighttime(), appClock.getFormattedTime());
+  }, 1000);
 
   // Optional Bug Smasher live capture integration (dormant when unconfigured)
   const bugSmasher = new BugSmasherIntegration({
@@ -275,7 +294,7 @@ function bootstrap() {
   void bugSmasher.initialize();
 
   // Per-frame updates
-  sceneManager.registerFrameCallback(() => {
+  sceneManager.registerFrameCallback((elapsedSeconds) => {
     if (currentRoom) {
       cutawayController.update(
         sceneManager.camera,
@@ -283,6 +302,7 @@ function bootstrap() {
         store.getRoomConfig(),
         store.getHelpers().autoCutaway
       );
+      currentRoom.closetPortal?.update(elapsedSeconds);
     }
     dimensionLabelsView.updatePositions();
   });
@@ -295,6 +315,7 @@ function bootstrap() {
       return;
     }
     destroyed = true;
+    window.clearInterval(clockTimerId);
     for (const unsubscribe of unsubscribes) {
       unsubscribe();
     }
