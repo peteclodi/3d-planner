@@ -3,8 +3,31 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
+/**
+ * Loads frontend port configuration dynamically from `ports.json`.
+ * @returns {{ port: number, aiPort: number }}
+ */
+function loadFrontendPorts() {
+  const portsPath = fileURLToPath(new URL('./ports.json', import.meta.url));
+  const raw = fs.readFileSync(portsPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  const fe = parsed?.apps?.frontend;
+  if (
+    !fe ||
+    typeof fe.port !== 'number' ||
+    !Number.isInteger(fe.port) ||
+    typeof fe.aiPort !== 'number' ||
+    !Number.isInteger(fe.aiPort)
+  ) {
+    throw new Error('ports.json must define integer apps.frontend.port and apps.frontend.aiPort.');
+  }
+  return { port: fe.port, aiPort: fe.aiPort };
+}
+
+const FRONTEND_PORTS = loadFrontendPorts();
 const USE_AI_PORT = Boolean(process.env.AI_PORT_MODE || process.env.AGENT);
-const FE_PORT = Number(process.env.PORT) || (USE_AI_PORT ? 4601 : 4301);
+const FE_PORT =
+  Number(process.env.PORT) || (USE_AI_PORT ? FRONTEND_PORTS.aiPort : FRONTEND_PORTS.port);
 const BE_PORT = process.env.BE_PORT ? Number(process.env.BE_PORT) : undefined;
 const HAS_BE_PORT = typeof BE_PORT === 'number' && Number.isInteger(BE_PORT) && BE_PORT > 0;
 
@@ -55,6 +78,7 @@ const COMMON_SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Cross-Origin-Opener-Policy': 'same-origin',
 };
 
 /**

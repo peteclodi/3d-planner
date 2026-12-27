@@ -2,13 +2,13 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help list-targets completion check-ports install-hooks \
+.PHONY: help list-targets completion check-ports verify-ports install-hooks \
 	install cert-setup config-bug-smasher \
 	dev preview \
 	build \
-	deploy deploy-preview \
-	test test-watch \
-	lint lint-js lint-css typecheck format format-check check \
+	deploy deploy-preview smoke \
+	test test-watch test-coverage test-json test-e2e \
+	lint lint-js lint-css typecheck format format-check audit check \
 	clean
 
 ##@ General
@@ -58,6 +58,8 @@ install-hooks: ## Configure native Git hooks (.githooks/pre-commit)
 check-ports: ## Verify ports.json has no collisions or range violations
 	node scripts/verify-ports.mjs
 
+verify-ports: check-ports ## Alias for check-ports
+
 cert-setup: ## Generate local mkcert TLS certificates (.certs/localhost.pem)
 	npm run cert:setup
 
@@ -85,6 +87,18 @@ deploy: ## Build and deploy live site to Firebase Hosting (three-d-planner-c9d93
 deploy-preview: ## Build and deploy a temporary Firebase Hosting preview channel
 	npm run deploy:preview
 
+smoke: ## Probe live Firebase Hosting URL for status and required security headers
+	@set -euo pipefail; \
+	url="https://three-d-planner-c9d93.web.app/"; \
+	headers="$$(curl -sSI "$$url")"; \
+	echo "$$headers" | head -n 1 | grep -q " 200"; \
+	echo "$$headers" | grep -iq "^cache-control:.*no-store"; \
+	echo "$$headers" | grep -iq "^cross-origin-opener-policy:.*same-origin"; \
+	echo "$$headers" | grep -iq "^content-security-policy:"; \
+	echo "$$headers" | grep -iq "^strict-transport-security:"; \
+	echo "$$headers" | grep -iq "^x-frame-options:.*DENY"; \
+	echo "Smoke check passed for $$url"
+
 ##@ Testing
 
 test: ## Run Vitest unit tests
@@ -92,6 +106,15 @@ test: ## Run Vitest unit tests
 
 test-watch: ## Run Vitest in watch mode
 	npm run test:watch
+
+test-coverage: ## Run Vitest unit tests with coverage report
+	npm run test:coverage
+
+test-json: ## Run Vitest unit tests with JSON reporter
+	npm run test:json
+
+test-e2e: ## Run headless Playwright E2E + axe suite on AI port
+	npm run test:e2e
 
 ##@ Quality
 
@@ -113,7 +136,10 @@ format: ## Format files with Prettier
 format-check: ## Check formatting with Prettier
 	npm run format:check
 
-check: lint typecheck test format-check build ## Run lint, typecheck, test, format-check, and build
+audit: ## Audit production dependencies for known vulnerabilities
+	npm audit --omit=dev
+
+check: verify-ports lint typecheck test format-check audit build ## Run ports, lint, typecheck, test, format-check, audit, and build
 
 ##@ Cleanup
 

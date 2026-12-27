@@ -7,3 +7,5 @@ vendor/
 public/bug-smasher-config.json
 .env.local
 .firebase/
+playwright-report/
+test-results/

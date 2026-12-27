@@ -1,0 +1,78 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
+import { PlannerStore } from '../src/state/plannerStore.js';
+import { SelectionBarView } from '../src/ui/selectionBarView.js';
+import { createStubEvent, installStubDom } from './helpers/domStub.js';
+
+/**
+ * @param {import('./helpers/domStub.js').StubDocument} doc
+ */
+function setupSelectionBarDom(doc) {
+  return {
+    bar: doc.registerElement('selected-floating', 'section'),
+    nameEl: doc.registerElement('sel-name', 'h2'),
+    dimsTextEl: doc.registerElement('sel-dims-text', 'p'),
+    wInput: doc.registerElement('sel-w', 'input'),
+    dInput: doc.registerElement('sel-d', 'input'),
+    hInput: doc.registerElement('sel-h', 'input'),
+    xInput: doc.registerElement('sel-x', 'input'),
+    zInput: doc.registerElement('sel-z', 'input'),
+    nudgeStepEl: doc.registerElement('sel-nudge-step', 'span'),
+    nudgeLeftBtn: doc.registerElement('btn-nudge-left', 'button'),
+    nudgeUpBtn: doc.registerElement('btn-nudge-up', 'button'),
+    nudgeDownBtn: doc.registerElement('btn-nudge-down', 'button'),
+    nudgeRightBtn: doc.registerElement('btn-nudge-right', 'button'),
+    angleInput: doc.registerElement('sel-angle', 'input'),
+    angleValEl: doc.registerElement('sel-angle-val', 'span'),
+    colorInput: doc.registerElement('sel-color', 'input'),
+    rotateBtn: doc.registerElement('btn-rotate-selected', 'button'),
+    duplicateBtn: doc.registerElement('btn-duplicate-selected', 'button'),
+    deleteBtn: doc.registerElement('btn-delete-selected', 'button'),
+  };
+}
+
+describe('SelectionBarView', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('syncs selected item properties and supports keyboard-only nudge, position, rotate, and delete', () => {
+    const { doc } = installStubDom(vi);
+    const dom = setupSelectionBarDom(doc);
+    const store = new PlannerStore(new ClearanceEvaluator());
+    const view = new SelectionBarView({ store });
+
+    view.mount();
+    expect(dom.bar.hidden).toBe(true);
+
+    store.resetToPhotoLayout();
+    const first = store.getFurnitureItems()[0];
+    store.selectItem(first.id);
+
+    expect(dom.bar.hidden).toBe(false);
+    expect(dom.nameEl.textContent).toBe(first.name);
+
+    const startX = first.x;
+    dom.nudgeRightBtn.click();
+    expect(store.getSelectedItem()?.x).toBe(startX + 1);
+
+    dom.xInput.value = '50';
+    dom.zInput.value = '70';
+    dom.xInput.dispatchEvent(createStubEvent('change'));
+    expect(store.getSelectedItem()?.x).toBe(50);
+    expect(store.getSelectedItem()?.z).toBe(70);
+
+    dom.rotateBtn.click();
+    expect(store.getSelectedItem()?.angle).toBe(90);
+
+    store.setSnapInches(6);
+    expect(dom.nudgeStepEl.textContent).toBe('6"');
+    expect(dom.nudgeLeftBtn.getAttribute('aria-label')).toContain('6 inches');
+
+    dom.deleteBtn.click();
+    expect(store.getSelectedItem()).toBeNull();
+    expect(dom.bar.hidden).toBe(true);
+
+    view.destroy();
+  });
+});

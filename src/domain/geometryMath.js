@@ -124,6 +124,48 @@ export function formatDecimalFeet(inches) {
  */
 
 /**
+ * Tests whether an axis-aligned floor rectangle intersects the interior of a
+ * quadrant-aligned quarter-circle arc (used for door swing clearance checks).
+ * @param {Pick<ItemBounds, 'minX' | 'maxX' | 'minZ' | 'maxZ'>} bounds
+ * @param {number} pivotX
+ * @param {number} pivotZ
+ * @param {number} radius
+ * @param {number} startAngle
+ * @param {number} endAngle
+ * @returns {boolean}
+ */
+export function doesRectIntersectQuarterCircle(
+  bounds,
+  pivotX,
+  pivotZ,
+  radius,
+  startAngle,
+  endAngle
+) {
+  if (radius <= 0) {
+    return false;
+  }
+  const midAngle = (startAngle + endAngle) / 2;
+  const signX = Math.cos(midAngle) >= 0 ? 1 : -1;
+  const signZ = Math.sin(midAngle) >= 0 ? 1 : -1;
+
+  const qMinX = signX > 0 ? Math.max(bounds.minX, pivotX) : bounds.minX;
+  const qMaxX = signX > 0 ? bounds.maxX : Math.min(bounds.maxX, pivotX);
+  const qMinZ = signZ > 0 ? Math.max(bounds.minZ, pivotZ) : bounds.minZ;
+  const qMaxZ = signZ > 0 ? bounds.maxZ : Math.min(bounds.maxZ, pivotZ);
+
+  if (qMaxX <= qMinX || qMaxZ <= qMinZ) {
+    return false;
+  }
+
+  const closestX = clamp(pivotX, qMinX, qMaxX);
+  const closestZ = clamp(pivotZ, qMinZ, qMaxZ);
+  const dx = closestX - pivotX;
+  const dz = closestZ - pivotZ;
+  return dx * dx + dz * dz < radius * radius;
+}
+
+/**
  * Computes hinge pivot, knob position, and floor swing arc angles for a door
  * mounted on either the East or West wall.
  * @param {Object} options

@@ -63,10 +63,14 @@ function compositeRgb(top, alpha, bottom) {
  */
 function parseHex(hex) {
   const clean = hex.trim().replace('#', '');
+  const expanded =
+    clean.length === 3
+      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+      : clean;
   return [
-    Number.parseInt(clean.slice(0, 2), 16),
-    Number.parseInt(clean.slice(2, 4), 16),
-    Number.parseInt(clean.slice(4, 6), 16),
+    Number.parseInt(expanded.slice(0, 2), 16),
+    Number.parseInt(expanded.slice(2, 4), 16),
+    Number.parseInt(expanded.slice(4, 6), 16),
   ];
 }
 
@@ -86,21 +90,49 @@ function parseRgbaToken(value) {
 }
 
 /**
- * @param {string} css
+ * @param {string} block
  * @returns {Map<string, string>}
  */
-function readTokens(css) {
+function readTokens(block) {
   /** @type {Map<string, string>} */
   const map = new Map();
-  for (const match of css.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+  for (const match of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
     map.set(match[1], match[2].trim());
   }
   return map;
 }
 
+/**
+ * Extracts the CSS declaration block matching the start marker.
+ * @param {string} css
+ * @param {string} selectorHeader
+ * @returns {string}
+ */
+function extractBlock(css, selectorHeader) {
+  const start = css.indexOf(selectorHeader);
+  if (start === -1) {
+    throw new Error(`Missing selector block: ${selectorHeader}`);
+  }
+  const openBrace = css.indexOf('{', start);
+  const closeBrace = css.indexOf('}', openBrace);
+  return css.slice(openBrace + 1, closeBrace);
+}
+
+const TEXT_TOKEN_NAMES = [
+  '--color-text',
+  '--color-text-strong',
+  '--color-text-muted',
+  '--color-text-subtle',
+  '--color-accent-text',
+  '--color-warning-text',
+  '--color-danger-text',
+  '--color-info-text',
+];
+
 describe('tokens.css WCAG 2.2 AA contrast (SC 1.4.3)', () => {
-  it('maintains >= 4.5:1 contrast for all glass text tokens over the bright south wall (#f1ede6)', async () => {
-    const tokens = readTokens(await readUtf8(TOKENS_URL));
+  it('maintains >= 4.5:1 contrast for dark glass text tokens over the bright south wall (#f1ede6)', async () => {
+    const css = await readUtf8(TOKENS_URL);
+    const tokens = readTokens(extractBlock(css, ':root {'));
     const southWall = parseHex('#f1ede6');
     const glass = parseRgbaToken(tokens.get('--color-glass') ?? '');
     const glassLight = parseRgbaToken(tokens.get('--color-glass-light') ?? '');
@@ -110,22 +142,12 @@ describe('tokens.css WCAG 2.2 AA contrast (SC 1.4.3)', () => {
     const lightOverGlass = compositeRgb(glassLight.rgb, glassLight.alpha, glassOverWall);
     const hoverOverGlass = compositeRgb(glassHover.rgb, glassHover.alpha, glassOverWall);
 
-    const textTokenNames = [
-      '--color-text',
-      '--color-text-muted',
-      '--color-text-subtle',
-      '--color-accent-text',
-      '--color-warning-text',
-      '--color-danger-text',
-      '--color-info-text',
-    ];
-
-    for (const name of textTokenNames) {
+    for (const name of TEXT_TOKEN_NAMES) {
       const hex = tokens.get(name);
-      expect(hex, `Missing token ${name}`).toBeDefined();
+      expect(hex, `Missing dark token ${name}`).toBeDefined();
       expect(
         contrastRatio(parseHex(hex ?? ''), glassOverWall),
-        `${name} on glass`
+        `dark ${name} on glass`
       ).toBeGreaterThanOrEqual(4.5);
     }
 
@@ -135,5 +157,36 @@ describe('tokens.css WCAG 2.2 AA contrast (SC 1.4.3)', () => {
     expect(
       contrastRatio(subtleRgb, compositeRgb(glass.rgb, glass.alpha, [255, 255, 255]))
     ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('maintains >= 4.5:1 contrast for light glass text tokens over dark backgrounds (#14161a and #000)', async () => {
+    const css = await readUtf8(TOKENS_URL);
+    const tokens = readTokens(extractBlock(css, ":root[data-theme='light'] {"));
+    const darkBg = parseHex('#14161a');
+    const glass = parseRgbaToken(tokens.get('--color-glass') ?? '');
+    const glassLight = parseRgbaToken(tokens.get('--color-glass-light') ?? '');
+    const glassHover = parseRgbaToken(tokens.get('--color-glass-hover') ?? '');
+
+    const glassOverDark = compositeRgb(glass.rgb, glass.alpha, darkBg);
+    const glassOverBlack = compositeRgb(glass.rgb, glass.alpha, [0, 0, 0]);
+    const lightOverGlass = compositeRgb(glassLight.rgb, glassLight.alpha, glassOverBlack);
+    const hoverOverGlass = compositeRgb(glassHover.rgb, glassHover.alpha, glassOverBlack);
+
+    for (const name of TEXT_TOKEN_NAMES) {
+      const hex = tokens.get(name);
+      expect(hex, `Missing light token ${name}`).toBeDefined();
+      expect(
+        contrastRatio(parseHex(hex ?? ''), glassOverDark),
+        `light ${name} on glass over #14161a`
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(parseHex(hex ?? ''), glassOverBlack),
+        `light ${name} on glass over #000`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    const subtleRgb = parseHex(tokens.get('--color-text-subtle') ?? '');
+    expect(contrastRatio(subtleRgb, lightOverGlass)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(subtleRgb, hoverOverGlass)).toBeGreaterThanOrEqual(4.5);
   });
 });

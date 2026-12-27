@@ -4,11 +4,18 @@ import eslintConfigPrettier from 'eslint-config-prettier';
 
 export default [
   {
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'vendor/**'],
+    ignores: [
+      'dist/**',
+      'node_modules/**',
+      'coverage/**',
+      'vendor/**',
+      'playwright-report/**',
+      'test-results/**',
+    ],
   },
   js.configs.recommended,
   {
-    files: ['src/**/*.js'],
+    files: ['src/**/*.js', 'public/**/*.js'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',
@@ -18,7 +25,7 @@ export default [
     },
   },
   {
-    files: ['tests/**/*.js', '*.config.js', 'scripts/**/*.mjs'],
+    files: ['tests/**/*.js', 'tests/**/*.mjs', '*.config.js', '*.config.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',
@@ -28,7 +35,18 @@ export default [
     },
   },
   {
-    files: ['**/*.js'],
+    files: ['tests/e2e/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+        ...globals.browser,
+      },
+    },
+  },
+  {
+    files: ['**/*.js', '**/*.mjs'],
     rules: {
       eqeqeq: ['error', 'always'],
       'no-var': 'error',

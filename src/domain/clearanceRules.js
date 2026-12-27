@@ -1,5 +1,10 @@
 import { ClearanceRuleId, DoorSwingDirection, FurnitureType } from './enums.js';
-import { computeCeilingHeightAtX, computeItemBounds } from './geometryMath.js';
+import {
+  computeCeilingHeightAtX,
+  computeDoorSwingGeometry,
+  computeItemBounds,
+  doesRectIntersectQuarterCircle,
+} from './geometryMath.js';
 
 /**
  * @typedef {Object} ClearanceWarning
@@ -53,10 +58,57 @@ export const EntryDoorSwingClearanceRule = Object.freeze({
     }
     const zSouth = roomConfig.length - roomConfig.doorFromSouth;
     const zNorth = zSouth - roomConfig.doorWidth;
-    const inDoorX = bounds.maxX > roomConfig.width - roomConfig.doorWidth;
-    const inDoorZ = bounds.maxZ > zNorth && bounds.minZ < zSouth;
-    if (inDoorX && inDoorZ) {
+    const swing = computeDoorSwingGeometry({
+      wallSide: 'east',
+      zSouth,
+      zNorth,
+      hinge: roomConfig.doorHinge,
+      swing: roomConfig.doorSwing,
+    });
+    if (
+      doesRectIntersectQuarterCircle(
+        bounds,
+        roomConfig.width,
+        swing.pivotZ,
+        roomConfig.doorWidth,
+        swing.startAngle,
+        swing.endAngle
+      )
+    ) {
       return `${item.name} blocks entry door swing`;
+    }
+    return null;
+  },
+});
+
+/** @type {ClearanceRule} */
+export const ClosetDoorSwingClearanceRule = Object.freeze({
+  id: ClearanceRuleId.CLOSET_DOOR_SWING,
+  evaluate(item, bounds, roomConfig) {
+    if (roomConfig.closetSwing === DoorSwingDirection.OUTWARD) {
+      return null;
+    }
+    const zSouth =
+      roomConfig.length - roomConfig.gbFromSouth - roomConfig.gbWidth - roomConfig.closetGapFromGB;
+    const zNorth = zSouth - roomConfig.closetWidth;
+    const swing = computeDoorSwingGeometry({
+      wallSide: 'west',
+      zSouth,
+      zNorth,
+      hinge: roomConfig.closetHinge,
+      swing: roomConfig.closetSwing,
+    });
+    if (
+      doesRectIntersectQuarterCircle(
+        bounds,
+        0,
+        swing.pivotZ,
+        roomConfig.closetWidth,
+        swing.startAngle,
+        swing.endAngle
+      )
+    ) {
+      return `${item.name} blocks closet door swing`;
     }
     return null;
   },
@@ -67,6 +119,7 @@ export const DEFAULT_CLEARANCE_RULES = Object.freeze([
   RadiatorClearanceRule,
   SlopedCeilingClearanceRule,
   EntryDoorSwingClearanceRule,
+  ClosetDoorSwingClearanceRule,
 ]);
 
 /**

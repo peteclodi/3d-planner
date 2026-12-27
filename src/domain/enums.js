@@ -34,6 +34,7 @@ export const ClearanceRuleId = Object.freeze({
   RADIATOR: 'radiator',
   SLOPED_CEILING: 'sloped_ceiling',
   ENTRY_DOOR_SWING: 'entry_door_swing',
+  CLOSET_DOOR_SWING: 'closet_door_swing',
 });
 
 export const StoreEvent = Object.freeze({

@@ -16,6 +16,7 @@ import { mustGetElement } from './ui/domUtils.js';
 import { HeaderView } from './ui/headerView.js';
 import { SelectionBarView } from './ui/selectionBarView.js';
 import { SidebarView } from './ui/sidebarView.js';
+import { ThemeSwitcherView } from './ui/themeManager.js';
 import { WarningBannerView } from './ui/warningBannerView.js';
 
 /**
@@ -83,6 +84,7 @@ function bootstrap() {
     },
   });
   const selectionBarView = new SelectionBarView({ store });
+  const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
 
   const dragController = new DragInteractionController({
@@ -183,6 +185,7 @@ function bootstrap() {
   headerView.mount();
   sidebarView.mount();
   selectionBarView.mount();
+  themeSwitcherView.mount();
   warningBannerView.mount();
 
   // Initialize Room, Default Photo Layout, and Camera
@@ -239,6 +242,7 @@ function bootstrap() {
     headerView.destroy();
     sidebarView.destroy();
     selectionBarView.destroy();
+    themeSwitcherView.destroy();
     warningBannerView.destroy();
 
     const sharedTextures = textureProvider.getSharedTextures();

@@ -305,8 +305,25 @@ export function sanitizeRoomConfigValue(key, value) {
 }
 
 /**
+ * Enforces cross-field geometric invariants on a RoomConfig in place.
+ * Ensures knee wall, slope run, closet door, and north window remain valid
+ * relative to overall room dimensions.
+ * @param {RoomConfig} config
+ * @returns {RoomConfig}
+ */
+export function normalizeRoomConfigInvariants(config) {
+  config.kneeWallH = Math.min(config.kneeWallH, config.ceilingH);
+  config.slopeRun = Math.min(config.slopeRun, Math.max(1, config.width - 4));
+  config.closetHeight = Math.min(config.closetHeight, Math.max(1, config.kneeWallH - 2));
+  if (config.winSill + config.winHeight > config.ceilingH) {
+    config.winHeight = Math.max(1, config.ceilingH - config.winSill);
+  }
+  return config;
+}
+
+/**
  * Creates a sanitized RoomConfig object from optional overrides.
- * Ignores unknown or prototype-polluting keys.
+ * Ignores unknown or prototype-polluting keys and enforces cross-field invariants.
  * @param {Record<string, unknown>} [overrides]
  * @returns {RoomConfig}
  */
@@ -314,7 +331,7 @@ export function createRoomConfig(overrides) {
   /** @type {RoomConfig} */
   const config = { ...DEFAULT_ROOM_CONFIG };
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
-    return config;
+    return normalizeRoomConfigInvariants(config);
   }
 
   /** @type {Record<string, unknown>} */
@@ -324,5 +341,5 @@ export function createRoomConfig(overrides) {
       mutableConfig[key] = sanitizeRoomConfigValue(key, overrides[key]);
     }
   }
-  return config;
+  return normalizeRoomConfigInvariants(config);
 }
