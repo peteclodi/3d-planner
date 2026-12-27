@@ -40,7 +40,8 @@ src/
 │   ├── sidebarView.js               # ARIA tablist, catalog, snap, toggles, sliders
 │   ├── selectionBarView.js          # Selected furniture inspector controls
 │   ├── warningBannerView.js         # Non-blocking clearance & status announcements
-│   └── dimensionLabelsView.js       # Pooled 3D-to-2D projected dimension badges
+│   ├── dimensionLabelsView.js       # Pooled 3D-to-2D projected dimension badges
+│   └── contextMenuView.js           # Cursor-anchored right-click / long-press popover menu
 ├── integrations/
 │   └── bugSmasherBridge.js          # Bug Smasher widget & 3D furniture object picker provider
 └── styles/                          # Modular vanilla CSS
@@ -63,7 +64,7 @@ src/
 ```bash
 npm install
 npm run cert:setup    # Generate local mkcert TLS certs in .certs/ (gitignored)
-npm run dev           # Starts https://127.0.0.1:5173 when .certs/ exists
+npm run dev           # Starts https://127.0.0.1:4301 when .certs/ exists (4601 in AI mode)
 ```
 
 Once generated, both `npm run dev` and `npm run preview` automatically serve over HTTPS using `.certs/localhost.pem` and `.certs/localhost-key.pem`.
