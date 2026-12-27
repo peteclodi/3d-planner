@@ -422,6 +422,7 @@ export class StubDocument {
     this.listeners = new Map();
     /** @type {StubElement | null} */
     this.activeElement = null;
+    this.title = '';
     this.body = new StubElement('body', this);
     this.documentElement = new StubElement('html', this);
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DoorHinge, DoorSwingDirection } from '../src/domain/enums.js';
+import { DoorHinge, DoorSwingDirection, WallId } from '../src/domain/enums.js';
 import {
   clamp,
   clampPositionToRoom,
@@ -74,7 +74,7 @@ describe('geometryMath', () => {
 
   it('computes door swing geometry for all east/west hinge and swing combinations', () => {
     const eastRI = computeDoorSwingGeometry({
-      wallSide: 'east',
+      wallSide: WallId.EAST,
       zSouth: 164,
       zNorth: 134,
       hinge: DoorHinge.RIGHT,
@@ -88,7 +88,7 @@ describe('geometryMath', () => {
     });
 
     const eastRO = computeDoorSwingGeometry({
-      wallSide: 'east',
+      wallSide: WallId.EAST,
       zSouth: 164,
       zNorth: 134,
       hinge: DoorHinge.RIGHT,
@@ -99,7 +99,7 @@ describe('geometryMath', () => {
     expect(eastRO.endAngle).toBe(Math.PI * 2);
 
     const eastLI = computeDoorSwingGeometry({
-      wallSide: 'east',
+      wallSide: WallId.EAST,
       zSouth: 164,
       zNorth: 134,
       hinge: DoorHinge.LEFT,
@@ -113,7 +113,7 @@ describe('geometryMath', () => {
     });
 
     const eastLO = computeDoorSwingGeometry({
-      wallSide: 'east',
+      wallSide: WallId.EAST,
       zSouth: 164,
       zNorth: 134,
       hinge: DoorHinge.LEFT,
@@ -123,7 +123,7 @@ describe('geometryMath', () => {
     expect(eastLO.endAngle).toBe(Math.PI * 0.5);
 
     const westRI = computeDoorSwingGeometry({
-      wallSide: 'west',
+      wallSide: WallId.WEST,
       zSouth: 138,
       zNorth: 108,
       hinge: DoorHinge.RIGHT,
@@ -138,7 +138,7 @@ describe('geometryMath', () => {
     });
 
     const westRO = computeDoorSwingGeometry({
-      wallSide: 'west',
+      wallSide: WallId.WEST,
       zSouth: 138,
       zNorth: 108,
       hinge: DoorHinge.RIGHT,
@@ -149,7 +149,7 @@ describe('geometryMath', () => {
     expect(westRO.endAngle).toBe(Math.PI);
 
     const westLI = computeDoorSwingGeometry({
-      wallSide: 'west',
+      wallSide: WallId.WEST,
       zSouth: 138,
       zNorth: 108,
       hinge: DoorHinge.LEFT,
@@ -164,7 +164,7 @@ describe('geometryMath', () => {
     });
 
     const westLO = computeDoorSwingGeometry({
-      wallSide: 'west',
+      wallSide: WallId.WEST,
       zSouth: 138,
       zNorth: 108,
       hinge: DoorHinge.LEFT,
