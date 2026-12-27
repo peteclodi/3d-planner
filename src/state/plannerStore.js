@@ -473,6 +473,53 @@ export class PlannerStore {
   }
 
   /**
+   * Returns the current grid snapping increment in inches (0 when smooth/disabled).
+   * @returns {number}
+   */
+  getSnapInches() {
+    return this.snapInches;
+  }
+
+  /**
+   * Returns the nudge step size in inches matching the active snap increment
+   * (defaults to 1 inch when smooth/free movement is active).
+   * @returns {number}
+   */
+  getNudgeStepInches() {
+    return this.snapInches > 0 ? this.snapInches : 1;
+  }
+
+  /**
+   * Moves a furniture item by one nudge step in the given X/Z direction.
+   * Respects the active grid snap increment and room boundary clamping.
+   * @param {string} itemId
+   * @param {number} dirX
+   * @param {number} dirZ
+   */
+  nudgeFurnitureById(itemId, dirX, dirZ) {
+    if (!Number.isFinite(dirX) || !Number.isFinite(dirZ)) {
+      return;
+    }
+    const current = this.furnitureItems.find((item) => item.id === itemId);
+    if (!current) {
+      return;
+    }
+    const step = this.getNudgeStepInches();
+    this.updateFurniturePosition(itemId, current.x + dirX * step, current.z + dirZ * step);
+  }
+
+  /**
+   * Moves the currently selected furniture item by one nudge step in the given X/Z direction.
+   * @param {number} dirX
+   * @param {number} dirZ
+   */
+  nudgeSelected(dirX, dirZ) {
+    if (this.selectedItemId) {
+      this.nudgeFurnitureById(this.selectedItemId, dirX, dirZ);
+    }
+  }
+
+  /**
    * Sets the grid snapping increment in inches (0 disables snapping).
    * @param {number} inches
    */

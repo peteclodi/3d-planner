@@ -112,6 +112,59 @@
         </label>
       </div>
 
+      <div class="position-row">
+        <div class="position-inputs">
+          <label class="field-label" for="sel-x">
+            X (in)
+            <input id="sel-x" type="number" min="4" max="104" step="1" class="number-input" />
+          </label>
+          <label class="field-label" for="sel-z">
+            Z (in)
+            <input id="sel-z" type="number" min="4" max="164" step="1" class="number-input" />
+          </label>
+        </div>
+        <div class="nudge-controls" role="group" aria-label="Move selected item">
+          <div class="nudge-header">
+            <span class="nudge-label">Nudge</span>
+            <span id="sel-nudge-step" class="nudge-step">1"</span>
+          </div>
+          <div class="nudge-buttons">
+            <button
+              type="button"
+              id="btn-nudge-left"
+              class="btn btn-compact glass-light"
+              aria-label="Move selected item left 1 inch"
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              id="btn-nudge-up"
+              class="btn btn-compact glass-light"
+              aria-label="Move selected item up 1 inch"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              id="btn-nudge-down"
+              class="btn btn-compact glass-light"
+              aria-label="Move selected item down 1 inch"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              id="btn-nudge-right"
+              class="btn btn-compact glass-light"
+              aria-label="Move selected item right 1 inch"
+            >
+              →
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="selection-bottom">
         <label class="field-label selection-angle" for="sel-angle">
           <span>Angle: <span id="sel-angle-val">0°</span></span>
@@ -203,6 +256,16 @@
           </div>
 
           <div id="catalog-grid" class="catalog-grid"></div>
+
+          <div class="section-divider">
+            <h2 id="placed-items-heading" class="section-heading">Placed Items</h2>
+            <div
+              id="placed-items-list"
+              class="placed-items-list"
+              role="list"
+              aria-labelledby="placed-items-heading"
+            ></div>
+          </div>
 
           <div class="section-divider">
             <h2 class="section-heading">View Helpers</h2>

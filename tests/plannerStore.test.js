@@ -139,4 +139,43 @@ describe('PlannerStore', () => {
     store.deleteFurnitureById(lamp.id);
     expect(store.getFurnitureItems()).toHaveLength(1);
   });
+
+  it('nudges furniture items respecting snap increment and room bounds', () => {
+    const store = createStore();
+    const dresserDef = getCatalogItemByType(FurnitureType.DRESSER_3);
+    if (!dresserDef) {
+      return;
+    }
+
+    const item = store.addFurniture(dresserDef, { x: 20, z: 30, angle: 0 });
+    expect(store.getSnapInches()).toBe(1);
+    expect(store.getNudgeStepInches()).toBe(1);
+
+    store.nudgeSelected(1, 0);
+    expect(store.getSelectedItem()?.x).toBe(21);
+    expect(store.getSelectedItem()?.z).toBe(30);
+
+    store.setSnapInches(6);
+    expect(store.getNudgeStepInches()).toBe(6);
+    store.nudgeSelected(0, -1);
+    // x=21 snaps to 24 under 6" grid snap; z=30-6=24
+    expect(store.getSelectedItem()?.x).toBe(24);
+    expect(store.getSelectedItem()?.z).toBe(24);
+
+    // Smooth mode (snap=0) still nudges cleanly in 1" steps
+    store.setSnapInches(0);
+    expect(store.getNudgeStepInches()).toBe(1);
+    store.nudgeFurnitureById(item.id, -1, 1);
+    expect(store.getSelectedItem()?.x).toBe(23);
+    expect(store.getSelectedItem()?.z).toBe(25);
+
+    // Clamps to wall margin (4") and ignores invalid deltas/missing ids
+    store.updateFurniturePosition(item.id, 4, 4);
+    store.nudgeSelected(-1, -1);
+    expect(store.getSelectedItem()?.x).toBe(4);
+    expect(store.getSelectedItem()?.z).toBe(4);
+    store.nudgeFurnitureById('missing', 1, 0);
+    store.nudgeFurnitureById(item.id, Number.NaN, 0);
+    expect(store.getSelectedItem()?.x).toBe(4);
+  });
 });

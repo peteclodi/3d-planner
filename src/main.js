@@ -1,5 +1,5 @@
 import { ClearanceEvaluator } from './domain/clearanceRules.js';
-import { CameraPreset, StoreEvent } from './domain/enums.js';
+import { CameraPreset, StatusTone, StoreEvent } from './domain/enums.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
 import { CameraController } from './scene/cameraController.js';
 import { disposeObject3D } from './scene/disposeUtils.js';
@@ -41,7 +41,17 @@ function bootstrap() {
 
   // Scene & Rendering
   const textureProvider = new TextureProvider();
-  const sceneManager = new SceneManager(canvasContainer, store.getRoomConfig());
+  const sceneManager = new SceneManager(canvasContainer, store.getRoomConfig(), {
+    onContextLost: () => {
+      store.setStatusMessage(
+        'WebGL graphics context lost. Attempting to restore…',
+        StatusTone.WARNING
+      );
+    },
+    onContextRestored: () => {
+      store.setStatusMessage('WebGL graphics context restored.', StatusTone.INFO);
+    },
+  });
   const cameraController = new CameraController(sceneManager.camera, sceneManager.controls);
   const roomBuilder = new RoomBuilder(
     sceneManager.roomGroup,
@@ -160,10 +170,12 @@ function bootstrap() {
   };
 
   // Wire Store Subscriptions
-  store.subscribe(StoreEvent.ROOM_CHANGED, rebuildRoom);
-  store.subscribe(StoreEvent.HELPERS_CHANGED, applyHelperVisibility);
-  store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes);
-  store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox);
+  const unsubscribes = [
+    store.subscribe(StoreEvent.ROOM_CHANGED, rebuildRoom),
+    store.subscribe(StoreEvent.HELPERS_CHANGED, applyHelperVisibility),
+    store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes),
+    store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox),
+  ];
 
   // Mount UI Views
   contextMenuView.mount();
@@ -210,10 +222,62 @@ function bootstrap() {
   });
 
   sceneManager.start();
+
+  let destroyed = false;
+  const destroy = () => {
+    if (destroyed) {
+      return;
+    }
+    destroyed = true;
+    for (const unsubscribe of unsubscribes) {
+      unsubscribe();
+    }
+    dragController.destroy();
+    bugSmasher.destroy();
+    contextMenuView.destroy();
+    dimensionLabelsView.destroy();
+    headerView.destroy();
+    sidebarView.destroy();
+    selectionBarView.destroy();
+    warningBannerView.destroy();
+
+    const sharedTextures = textureProvider.getSharedTextures();
+    for (const entry of meshEntries.values()) {
+      sceneManager.furnitureGroup.remove(entry.group);
+      disposeObject3D(entry.group, sharedTextures);
+    }
+    meshEntries.clear();
+    disposeObject3D(sceneManager.roomGroup, sharedTextures);
+    disposeObject3D(sceneManager.helpersGroup, sharedTextures);
+    textureProvider.dispose();
+    sceneManager.destroy();
+  };
+
+  return destroy;
 }
 
+const initPlanner = () => {
+  const destroyPlanner = bootstrap();
+  const onPageHide = (/** @type {PageTransitionEvent} */ event) => {
+    if (event.persisted) {
+      return;
+    }
+    destroyPlanner();
+    window.removeEventListener('pagehide', onPageHide);
+  };
+  window.addEventListener('pagehide', onPageHide);
+
+  const viteMeta = /** @type {ImportMeta & { hot?: { dispose: (cb: () => void) => void } }} */ (
+    import.meta
+  );
+  viteMeta.hot?.dispose(() => {
+    window.removeEventListener('pagehide', onPageHide);
+    destroyPlanner();
+  });
+};
+
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+  document.addEventListener('DOMContentLoaded', initPlanner, { once: true });
 } else {
-  bootstrap();
+  initPlanner();
 }
