@@ -26,17 +26,17 @@ describe('WallCutawayController', () => {
     camera.position.set(DEFAULT_ROOM_CONFIG.width + 40, 60, DEFAULT_ROOM_CONFIG.length + 40);
     controller.update(camera, walls, DEFAULT_ROOM_CONFIG, true);
 
-    expect(walls.south?.visible).toBe(false);
+    expect(walls.north?.visible).toBe(false);
     expect(walls.east?.visible).toBe(false);
-    expect(walls.north?.visible).toBe(true);
     expect(walls.west?.visible).toBe(true);
+    expect(walls.south?.visible).toBe(true);
 
     camera.position.set(-40, 60, -40);
     controller.update(camera, walls, DEFAULT_ROOM_CONFIG, true);
 
-    expect(walls.north?.visible).toBe(false);
     expect(walls.west?.visible).toBe(false);
-    expect(walls.south?.visible).toBe(true);
+    expect(walls.south?.visible).toBe(false);
+    expect(walls.north?.visible).toBe(true);
     expect(walls.east?.visible).toBe(true);
   });
 

@@ -78,6 +78,8 @@ describe('roomConfig', () => {
   });
 
   it('synchronizes glass block columns, rows, block size, width, and height', () => {
+    expect(DEFAULT_ROOM_CONFIG.northWallColor).toBe('');
+    expect(DEFAULT_ROOM_CONFIG.southWallColor).toBe('');
     expect(DEFAULT_ROOM_CONFIG.eastWallColor).toBe('#a8d5ee');
     expect(DEFAULT_ROOM_CONFIG.westWallColor).toBe('');
     expect(DEFAULT_ROOM_CONFIG.gbLayout).toBe(GlassBlockLayout.GRID);

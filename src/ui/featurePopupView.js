@@ -78,8 +78,8 @@ export const FEATURE_SCHEMAS = Object.freeze({
       'gbFromSouth',
     ],
   },
-  [FeatureId.NORTH_WINDOW]: {
-    title: 'North Window',
+  [FeatureId.WEST_WINDOW]: {
+    title: 'West Window',
     sliderKeys: ['winWidth', 'winHeight', 'winSill', 'winFromEast'],
   },
   [FeatureId.BOOKCASE]: {
@@ -97,9 +97,9 @@ export const FEATURE_SCHEMAS = Object.freeze({
     sliderKeys: ['radHeight', 'radDepth'],
   },
   [FeatureId.WALL_NORTH]: { title: 'North Wall', wallId: WallId.NORTH },
-  [FeatureId.WALL_SOUTH]: { title: 'South Wall', wallId: WallId.SOUTH },
+  [FeatureId.WALL_SOUTH]: { title: 'South Knee Wall', wallId: WallId.SOUTH },
   [FeatureId.WALL_EAST]: { title: 'East Wall', wallId: WallId.EAST },
-  [FeatureId.WALL_WEST]: { title: 'West Knee Wall', wallId: WallId.WEST },
+  [FeatureId.WALL_WEST]: { title: 'West Wall', wallId: WallId.WEST },
 });
 
 /**
@@ -286,7 +286,7 @@ export class FeaturePopupView {
    */
   mountWallFinish(container, wallId) {
     const colorKey = wallColorKeyFor(wallId);
-    const defaultSwatch = wallId === WallId.SOUTH ? '#f1ede6' : '#9c5a2b';
+    const defaultSwatch = wallId === WallId.EAST ? '#a8d5ee' : '#9c5a2b';
     const pickerId = `feat-wall-color-${wallId}`;
 
     const picker = /** @type {HTMLInputElement} */ (

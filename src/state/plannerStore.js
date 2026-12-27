@@ -249,8 +249,8 @@ export class PlannerStore {
     const pineFallback = '#9c5a2b';
     const wallColors = [
       this.roomConfig.northWallColor || pineFallback,
-      this.roomConfig.southWallColor || '#f1ede6',
-      this.roomConfig.eastWallColor || pineFallback,
+      this.roomConfig.southWallColor || pineFallback,
+      this.roomConfig.eastWallColor || '#a8d5ee',
       this.roomConfig.westWallColor || pineFallback,
     ];
     for (const color of wallColors) {

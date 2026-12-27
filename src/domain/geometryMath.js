@@ -496,7 +496,8 @@ export function doesRectIntersectQuarterCircle(
 
 /**
  * Computes hinge pivot, knob position, and floor swing arc angles for a door
- * mounted on either the East or West wall.
+ * mounted on either the North (X=width, Entry Door) or South (X=0, Closet Door) wall.
+ * Legacy WallId.EAST / WallId.WEST aliases are also accepted.
  * @param {Object} options
  * @param {import('./enums.js').WallIdValue} options.wallSide
  * @param {number} options.zSouth
@@ -516,8 +517,9 @@ export function computeDoorSwingGeometry({
 }) {
   const isInward = swing === DoorSwingDirection.INWARD;
   const isRight = hinge === DoorHinge.RIGHT;
+  const isXMaxWall = wallSide === WallId.NORTH || wallSide === WallId.EAST;
 
-  if (wallSide === WallId.EAST) {
+  if (isXMaxWall) {
     if (isRight) {
       return {
         pivotZ: zSouth,
@@ -534,7 +536,7 @@ export function computeDoorSwingGeometry({
     };
   }
 
-  // West wall (facing West from inside room: South = Left, North = Right)
+  // South knee wall at X=0 (facing South from inside room: East = Left, West = Right)
   if (isRight) {
     return {
       pivotZ: zNorth,

@@ -66,8 +66,8 @@ export class RoomBuilder {
       side: THREE.DoubleSide,
     });
     const northWallMat = createWallMaterial(cfg.northWallColor, pineMat, false);
-    const southWallMat = createWallMaterial(cfg.southWallColor, pineMat, true);
-    const eastWallMat = createWallMaterial(cfg.eastWallColor, pineMat, false);
+    const southWallMat = createWallMaterial(cfg.southWallColor, pineMat, false);
+    const eastWallMat = createWallMaterial(cfg.eastWallColor, pineMat, true);
     const westWallMat = createWallMaterial(cfg.westWallColor, pineMat, false);
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x7c441c, roughness: 0.65 });
     const whiteTrimMat = new THREE.MeshStandardMaterial({ color: 0xf3f4f6, roughness: 0.55 });
@@ -86,7 +86,7 @@ export class RoomBuilder {
     const gridHelper = buildFloorGrid(width, length);
     this.helpersGroup.add(gridHelper);
 
-    const northResult = buildNorthWall({
+    const westResult = buildWestWall({
       cfg,
       width,
       ceilingH,
@@ -95,62 +95,62 @@ export class RoomBuilder {
       slopeLen,
       slopeAng,
       wallT,
-      wallMat: northWallMat,
+      wallMat: westWallMat,
       trimMat,
     });
-    this.roomGroup.add(northResult.wall);
+    this.roomGroup.add(westResult.wall);
 
-    const southWall = buildSouthWall({
+    const eastWall = buildEastWall({
       width,
       length,
       ceilingH,
       kneeWallH,
       slopeRun,
       wallT,
-      drywallMat: southWallMat,
+      drywallMat: eastWallMat,
       whiteTrimMat,
     });
-    this.roomGroup.add(southWall);
+    this.roomGroup.add(eastWall);
 
-    const eastResult = buildEastWall({
+    const northResult = buildNorthWall({
       cfg,
       width,
       length,
       ceilingH,
       wallT,
-      wallMat: eastWallMat,
+      wallMat: northWallMat,
       trimMat,
     });
-    this.roomGroup.add(eastResult.group);
+    this.roomGroup.add(northResult.group);
 
-    const westResult = buildWestWall({
+    const southResult = buildSouthWall({
       cfg,
       length,
       kneeWallH,
       wallT,
-      wallMat: westWallMat,
+      wallMat: southWallMat,
       trimMat,
       textureProvider: this.textureProvider,
     });
-    this.roomGroup.add(westResult.group);
+    this.roomGroup.add(southResult.group);
 
     const swingObjects = [
       addSwingArc(
         this.helpersGroup,
         width,
-        eastResult.swing.pivotZ,
+        northResult.swing.pivotZ,
         cfg.doorWidth,
-        eastResult.swing.startAngle,
-        eastResult.swing.endAngle,
+        northResult.swing.startAngle,
+        northResult.swing.endAngle,
         0x38bdf8
       ),
       addSwingArc(
         this.helpersGroup,
         0,
-        westResult.swing.pivotZ,
+        southResult.swing.pivotZ,
         cfg.closetWidth,
-        westResult.swing.startAngle,
-        westResult.swing.endAngle,
+        southResult.swing.startAngle,
+        southResult.swing.endAngle,
         0xfbbf24
       ),
     ];
@@ -174,16 +174,16 @@ export class RoomBuilder {
 
     /** @type {Map<string, THREE.Object3D>} */
     const featureGroups = new Map();
-    featureGroups.set(FeatureId.ENTRY_DOOR, eastResult.entryDoorGroup);
-    featureGroups.set(FeatureId.CLOSET_DOOR, westResult.closetDoorGroup);
-    featureGroups.set(FeatureId.GLASS_BLOCK, westResult.glassBlockGroup);
-    featureGroups.set(FeatureId.NORTH_WINDOW, northResult.northWindowGroup);
-    featureGroups.set(FeatureId.BOOKCASE, westResult.bookcaseGroup);
-    featureGroups.set(FeatureId.RADIATOR, northResult.radiatorGroup);
-    featureGroups.set(FeatureId.WALL_NORTH, northResult.wall);
-    featureGroups.set(FeatureId.WALL_SOUTH, southWall);
-    featureGroups.set(FeatureId.WALL_EAST, eastResult.group);
-    featureGroups.set(FeatureId.WALL_WEST, westResult.group);
+    featureGroups.set(FeatureId.ENTRY_DOOR, northResult.entryDoorGroup);
+    featureGroups.set(FeatureId.CLOSET_DOOR, southResult.closetDoorGroup);
+    featureGroups.set(FeatureId.GLASS_BLOCK, southResult.glassBlockGroup);
+    featureGroups.set(FeatureId.WEST_WINDOW, westResult.westWindowGroup);
+    featureGroups.set(FeatureId.BOOKCASE, southResult.bookcaseGroup);
+    featureGroups.set(FeatureId.RADIATOR, westResult.radiatorGroup);
+    featureGroups.set(FeatureId.WALL_NORTH, northResult.group);
+    featureGroups.set(FeatureId.WALL_SOUTH, southResult.group);
+    featureGroups.set(FeatureId.WALL_EAST, eastWall);
+    featureGroups.set(FeatureId.WALL_WEST, westResult.wall);
 
     /** @type {DimensionAnchor[]} */
     const dimensionAnchors = [
@@ -215,10 +215,10 @@ export class RoomBuilder {
 
     return {
       wallMeshes: {
-        north: northResult.wall,
-        south: southWall,
-        east: eastResult.group,
-        west: westResult.group,
+        north: northResult.group,
+        south: southResult.group,
+        east: eastWall,
+        west: westResult.wall,
         ceiling: flatCeil,
         slope: slopeCeil,
       },

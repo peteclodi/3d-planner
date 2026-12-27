@@ -90,11 +90,11 @@ function addHingedDoorLeaf({
   knobY,
 }) {
   const isInward = swing === DoorSwingDirection.INWARD;
-  const isEast = wallSide === WallId.EAST;
-  // On East wall right hinge is South; on West wall left hinge is South.
-  const hingeAtSouth = isEast ? hinge === DoorHinge.RIGHT : hinge === DoorHinge.LEFT;
+  const isXMaxWall = wallSide === WallId.NORTH || wallSide === WallId.EAST;
+  // On North (X=width) wall right hinge is East/zSouth; on South (X=0) wall left hinge is East/zSouth.
+  const hingeAtSouth = isXMaxWall ? hinge === DoorHinge.RIGHT : hinge === DoorHinge.LEFT;
   const leafDir = hingeAtSouth ? -1 : 1;
-  const targetSignX = isEast ? (isInward ? -1 : 1) : isInward ? 1 : -1;
+  const targetSignX = isXMaxWall ? (isInward ? -1 : 1) : isInward ? 1 : -1;
 
   const pivot = new THREE.Group();
   pivot.position.set(hingeX, 0, pivotZ);
@@ -115,19 +115,19 @@ function addHingedDoorLeaf({
   });
   const knobZ = leafDir * Math.max(3, doorWidth - 3.5);
   const knobInner = new THREE.Mesh(new THREE.SphereGeometry(1.25, 12, 12), knobMat);
-  knobInner.position.set(isEast ? -1.4 : 1.4, knobY, knobZ);
+  knobInner.position.set(isXMaxWall ? -1.4 : 1.4, knobY, knobZ);
   pivot.add(knobInner);
 
   const knobOuter = new THREE.Mesh(new THREE.SphereGeometry(1.25, 12, 12), knobMat);
-  knobOuter.position.set(isEast ? 1.4 : -1.4, knobY, knobZ);
+  knobOuter.position.set(isXMaxWall ? 1.4 : -1.4, knobY, knobZ);
   pivot.add(knobOuter);
 
   doorGroup.add(pivot);
 }
 
 /**
- * Builds the North exterior wall with a true punched window hole, scalloped trim,
- * radiator, and hollow window assembly.
+ * Builds the West exterior gable wall (Z=0) with a true punched window hole,
+ * scalloped trim, radiator, and hollow window assembly (paneled pine).
  * @param {Object} params
  * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
  * @param {number} params.width
@@ -139,9 +139,9 @@ function addHingedDoorLeaf({
  * @param {number} params.wallT
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
- * @returns {{ wall: THREE.Mesh, radiatorGroup: THREE.Group, northWindowGroup: THREE.Group }}
+ * @returns {{ wall: THREE.Mesh, radiatorGroup: THREE.Group, westWindowGroup: THREE.Group }}
  */
-export function buildNorthWall({
+export function buildWestWall({
   cfg,
   width,
   ceilingH,
@@ -194,7 +194,7 @@ export function buildNorthWall({
   }
 
   const radiatorGroup = addRadiator(wall, cfg, width);
-  const northWindowGroup = addNorthWindow(
+  const westWindowGroup = addNorthWindow(
     wall,
     cfg,
     width,
@@ -202,17 +202,17 @@ export function buildNorthWall({
     { minX, maxX, minY, maxY },
     trimMat
   );
-  tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.NORTH });
+  tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.WEST });
   tagFeatureTarget(wall, {
     kind: ContextTargetKind.FEATURE,
-    featureId: FeatureId.WALL_NORTH,
-    label: 'North Wall',
+    featureId: FeatureId.WALL_WEST,
+    label: 'West Wall',
   });
-  return { wall, radiatorGroup, northWindowGroup };
+  return { wall, radiatorGroup, westWindowGroup };
 }
 
 /**
- * Builds the South drywall gable wall and baseboard trim.
+ * Builds the East drywall gable wall (Z=length, light blue) and white baseboard trim.
  * @param {Object} params
  * @param {number} params.width
  * @param {number} params.length
@@ -224,7 +224,7 @@ export function buildNorthWall({
  * @param {THREE.MeshStandardMaterial} params.whiteTrimMat
  * @returns {THREE.Mesh}
  */
-export function buildSouthWall({
+export function buildEastWall({
   width,
   length,
   ceilingH,
@@ -244,17 +244,18 @@ export function buildSouthWall({
   const base = new THREE.Mesh(new THREE.BoxGeometry(width, 3.5, 0.8), whiteTrimMat);
   base.position.set(width / 2, 1.75, length - 0.4);
   wall.add(base);
-  tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.SOUTH });
+  tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.EAST });
   tagFeatureTarget(wall, {
     kind: ContextTargetKind.FEATURE,
-    featureId: FeatureId.WALL_SOUTH,
-    label: 'South Wall',
+    featureId: FeatureId.WALL_EAST,
+    label: 'East Wall',
   });
   return wall;
 }
 
 /**
- * Builds the East wall with a real Entry Door cutout, hollow jamb frame, and hinged door leaf.
+ * Builds the North full-height wall (X=width) with a real Entry Door cutout,
+ * hollow jamb frame, and hinged door leaf (paneled pine).
  * @param {Object} params
  * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
  * @param {number} params.width
@@ -265,8 +266,8 @@ export function buildSouthWall({
  * @param {THREE.MeshStandardMaterial} params.trimMat
  * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, entryDoorGroup: THREE.Group }}
  */
-export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, trimMat }) {
-  const eastWall = new THREE.Group();
+export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, trimMat }) {
+  const northWall = new THREE.Group();
   const doorSouthZ = clamp(length - cfg.doorFromSouth, 2, length - 0.5);
   const doorNorthZ = clamp(doorSouthZ - cfg.doorWidth, 0.5, doorSouthZ - 1);
   const doorH = clamp(cfg.doorHeight, 12, ceilingH - 1);
@@ -279,18 +280,18 @@ export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, tr
 
   const panel = new THREE.Mesh(wallGeo, wallMat);
   panel.receiveShadow = true;
-  tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.EAST });
+  tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.NORTH });
   tagFeatureTarget(panel, {
     kind: ContextTargetKind.FEATURE,
-    featureId: FeatureId.WALL_EAST,
-    label: 'East Wall',
+    featureId: FeatureId.WALL_NORTH,
+    label: 'North Wall',
   });
-  eastWall.add(panel);
+  northWall.add(panel);
 
-  addScallopedTrim(eastWall, length, 4, 1, width - 0.5, ceilingH - 2, length / 2, Math.PI / 2, 0);
+  addScallopedTrim(northWall, length, 4, 1, width - 0.5, ceilingH - 2, length / 2, Math.PI / 2, 0);
 
   const swing = computeDoorSwingGeometry({
-    wallSide: 'east',
+    wallSide: WallId.NORTH,
     zSouth: doorSouthZ,
     zNorth: doorNorthZ,
     hinge: cfg.doorHinge,
@@ -310,7 +311,7 @@ export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, tr
   );
   addHingedDoorLeaf({
     doorGroup: entryDoorGroup,
-    wallSide: WallId.EAST,
+    wallSide: WallId.NORTH,
     hingeX: width + 0.9,
     pivotZ: swing.pivotZ,
     doorWidth: doorSouthZ - doorNorthZ,
@@ -333,13 +334,13 @@ export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, tr
   });
   tagContextTarget(entryDoorGroup, entryDoorTarget);
   tagFeatureTarget(entryDoorGroup, entryFeatureTarget);
-  eastWall.add(entryDoorGroup);
+  northWall.add(entryDoorGroup);
 
-  return { group: eastWall, swing, entryDoorGroup };
+  return { group: northWall, swing, entryDoorGroup };
 }
 
 /**
- * Builds the West knee wall with real glass block window hole and closet doorway cutout,
+ * Builds the South knee wall (X=0) with real glass block window hole and closet doorway cutout,
  * normalized pine paneling UVs, hinged closet door, and built-in bookcase.
  * @param {Object} params
  * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
@@ -351,7 +352,7 @@ export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, tr
  * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
  * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group }}
  */
-export function buildWestWall({
+export function buildSouthWall({
   cfg,
   length,
   kneeWallH,
@@ -360,7 +361,7 @@ export function buildWestWall({
   trimMat,
   textureProvider,
 }) {
-  const westWall = new THREE.Group();
+  const southWall = new THREE.Group();
   const closetSouthZ = clamp(
     length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB,
     2,
@@ -395,17 +396,17 @@ export function buildWestWall({
 
   const panel = new THREE.Mesh(wallGeo, wallMat);
   panel.receiveShadow = true;
-  tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.WEST });
+  tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.SOUTH });
   tagFeatureTarget(panel, {
     kind: ContextTargetKind.FEATURE,
-    featureId: FeatureId.WALL_WEST,
-    label: 'West Knee Wall',
+    featureId: FeatureId.WALL_SOUTH,
+    label: 'South Knee Wall',
   });
-  westWall.add(panel);
+  southWall.add(panel);
 
-  addScallopedTrim(westWall, length, 4, 1, 0.5, kneeWallH - 2, length / 2, -Math.PI / 2, 0);
+  addScallopedTrim(southWall, length, 4, 1, 0.5, kneeWallH - 2, length / 2, -Math.PI / 2, 0);
   const glassBlockGroup = addGlassBlockWindow(
-    westWall,
+    southWall,
     cfg,
     wallT,
     { minZ: gbMinZ, maxZ: gbMaxZ, minY: gbMinY, maxY: gbMaxY },
@@ -414,7 +415,7 @@ export function buildWestWall({
   );
 
   const swing = computeDoorSwingGeometry({
-    wallSide: 'west',
+    wallSide: WallId.SOUTH,
     zSouth: closetSouthZ,
     zNorth: closetNorthZ,
     hinge: cfg.closetHinge,
@@ -434,7 +435,7 @@ export function buildWestWall({
   );
   addHingedDoorLeaf({
     doorGroup: closetDoorGroup,
-    wallSide: WallId.WEST,
+    wallSide: WallId.SOUTH,
     hingeX: -0.9,
     pivotZ: swing.pivotZ,
     doorWidth: closetSouthZ - closetNorthZ,
@@ -457,10 +458,10 @@ export function buildWestWall({
   });
   tagContextTarget(closetDoorGroup, closetDoorTarget);
   tagFeatureTarget(closetDoorGroup, closetFeatureTarget);
-  westWall.add(closetDoorGroup);
+  southWall.add(closetDoorGroup);
 
-  const bookcaseGroup = addBookcase(westWall, cfg, closetSouthZ);
-  return { group: westWall, swing, closetDoorGroup, glassBlockGroup, bookcaseGroup };
+  const bookcaseGroup = addBookcase(southWall, cfg, closetSouthZ);
+  return { group: southWall, swing, closetDoorGroup, glassBlockGroup, bookcaseGroup };
 }
 
 /**
