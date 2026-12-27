@@ -1,4 +1,4 @@
-import { SidebarTab, StoreEvent, WallId } from '../domain/enums.js';
+import { DoorId, SidebarTab, StoreEvent, WallId } from '../domain/enums.js';
 import { FURNITURE_CATALOG } from '../domain/furnitureCatalog.js';
 import {
   DEFAULT_ROOM_CONFIG,
@@ -10,6 +10,21 @@ import { clearElement, createElement, mustGetElement } from './domUtils.js';
 import { createInlineSliderControl } from './sliderControl.js';
 
 const TAB_ORDER = Object.freeze([SidebarTab.FURNITURE, SidebarTab.ROOM, SidebarTab.FEATURES]);
+
+const DOOR_OPEN_BINDINGS = Object.freeze([
+  {
+    id: 'btn-toggle-entry-open',
+    doorId: DoorId.ENTRY,
+    key: /** @type {'doorOpen'} */ ('doorOpen'),
+    label: 'Entry Door',
+  },
+  {
+    id: 'btn-toggle-closet-open',
+    doorId: DoorId.CLOSET,
+    key: /** @type {'closetOpen'} */ ('closetOpen'),
+    label: 'Closet Door',
+  },
+]);
 
 /**
  * @type {ReadonlyArray<{ id: string, key: 'doorHinge' | 'doorSwing' | 'closetHinge' | 'closetSwing' | 'gbLayout' }>}
@@ -472,6 +487,12 @@ export class SidebarView {
       select.addEventListener('change', onChange);
       this.cleanups.push(() => select.removeEventListener('change', onChange));
     }
+    for (const binding of DOOR_OPEN_BINDINGS) {
+      const button = /** @type {HTMLButtonElement} */ (mustGetElement(binding.id));
+      const onClick = () => this.store.toggleDoorOpen(binding.doorId);
+      button.addEventListener('click', onClick);
+      this.cleanups.push(() => button.removeEventListener('click', onClick));
+    }
   }
 
   /**
@@ -482,6 +503,12 @@ export class SidebarView {
     for (const binding of DOOR_SELECT_BINDINGS) {
       const select = /** @type {HTMLSelectElement} */ (mustGetElement(binding.id));
       select.value = cfg[binding.key];
+    }
+    for (const binding of DOOR_OPEN_BINDINGS) {
+      const button = /** @type {HTMLButtonElement} */ (mustGetElement(binding.id));
+      const isOpen = cfg[binding.key];
+      button.setAttribute('aria-pressed', String(isOpen));
+      button.textContent = `${binding.label}: ${isOpen ? 'Open' : 'Closed'}`;
     }
   }
 

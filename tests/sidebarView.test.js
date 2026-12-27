@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
-import { SidebarTab } from '../src/domain/enums.js';
+import { ClosetVisitor, SidebarTab } from '../src/domain/enums.js';
 import { FURNITURE_CATALOG } from '../src/domain/furnitureCatalog.js';
 import { PlannerStore } from '../src/state/plannerStore.js';
 import { SidebarView } from '../src/ui/sidebarView.js';
@@ -34,6 +34,8 @@ function setupSidebarDom(doc) {
   ]) {
     doc.registerElement(id, 'select');
   }
+  const btnEntryOpen = doc.registerElement('btn-toggle-entry-open', 'button');
+  const btnClosetOpen = doc.registerElement('btn-toggle-closet-open', 'button');
   const wallColors = doc.registerElement('wall-color-controls', 'div');
   doc.registerElement('room-color-presets', 'div');
   const roomSliders = doc.registerElement('room-sliders', 'div');
@@ -46,6 +48,8 @@ function setupSidebarDom(doc) {
     placedHeading,
     placedList,
     snapSelect,
+    btnEntryOpen,
+    btnClosetOpen,
     wallColors,
     roomSliders,
     featureSliders,
@@ -164,6 +168,22 @@ describe('SidebarView', () => {
     gbWidthInput.dispatchEvent(createStubEvent('input'));
     expect(store.getRoomConfig().gbCols).toBe(4);
     expect(gbColsInput.value).toBe('4');
+
+    // Door open/close buttons stay synced and alternate closet visitor on reopen
+    expect(dom.btnEntryOpen.textContent).toBe('Entry Door: Open');
+    expect(dom.btnClosetOpen.textContent).toBe('Closet Door: Open');
+    dom.btnClosetOpen.click();
+    expect(store.getRoomConfig().closetOpen).toBe(false);
+    expect(dom.btnClosetOpen.textContent).toBe('Closet Door: Closed');
+    expect(dom.btnClosetOpen.getAttribute('aria-pressed')).toBe('false');
+    dom.btnClosetOpen.click();
+    expect(store.getRoomConfig().closetOpen).toBe(true);
+    expect(store.getClosetVisitor()).toBe(ClosetVisitor.MIKE);
+    expect(dom.btnClosetOpen.textContent).toBe('Closet Door: Open');
+
+    dom.btnEntryOpen.click();
+    expect(store.getRoomConfig().doorOpen).toBe(false);
+    expect(dom.btnEntryOpen.textContent).toBe('Entry Door: Closed');
 
     view.destroy();
   });

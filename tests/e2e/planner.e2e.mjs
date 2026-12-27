@@ -331,3 +331,42 @@ test('labels Closet/Entry doors, configures glass block layout & block sizes, dr
 
   expect(errors).toEqual([]);
 });
+
+test('toggles entry and closet doors open/closed for the closet easter egg', async ({ page }) => {
+  const errors = attachErrorCollector(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+  await page.click('#tab-features');
+  const entryBtn = page.locator('#btn-toggle-entry-open');
+  const closetBtn = page.locator('#btn-toggle-closet-open');
+  await expect(entryBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(closetBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(closetBtn).toContainText('Closet Door: Open');
+
+  await closetBtn.click();
+  await expect(closetBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(closetBtn).toContainText('Closet Door: Closed');
+
+  await closetBtn.click();
+  await expect(closetBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(closetBtn).toContainText('Closet Door: Open');
+
+  await entryBtn.click();
+  await expect(entryBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(entryBtn).toContainText('Entry Door: Closed');
+
+  for (const theme of THEMES) {
+    await page.selectOption('#theme-select', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axe.violations, `door toggle axe (${theme})`).toEqual([]);
+  }
+
+  expect(errors).toEqual([]);
+});

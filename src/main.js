@@ -190,7 +190,7 @@ function bootstrap() {
   };
 
   const rebuildRoom = () => {
-    currentRoom = roomBuilder.build(store.getRoomConfig());
+    currentRoom = roomBuilder.build(store.getRoomConfig(), store.getClosetVisitor());
     dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
     applyHelperVisibility();
     syncSelectionBox();

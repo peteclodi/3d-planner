@@ -22,11 +22,25 @@ describe('FeaturePopupView', () => {
     const view = new FeaturePopupView({ store, onActiveFeatureChange });
     view.mount();
 
-    // Open Closet Door
+    // Open Closet Door and toggle open/closed to alternate Monsters Inc visitor
     view.open(FeatureId.CLOSET_DOOR);
     expect(popupEl.hidden).toBe(false);
     expect(titleEl.textContent).toBe('Closet Door');
     expect(onActiveFeatureChange).toHaveBeenCalledWith(FeatureId.CLOSET_DOOR);
+
+    const doorOpenBtn = bodyEl.querySelector('button[id="feat-popup-door-open-closet"]');
+    const closetNote = bodyEl.querySelector('p[id="feat-popup-closet-note"]');
+    expect(doorOpenBtn?.textContent).toBe('Door: Open');
+    expect(closetNote?.textContent).toBe('Peeking inside: Sulley');
+
+    doorOpenBtn?.click();
+    expect(doorOpenBtn?.textContent).toBe('Door: Closed');
+    expect(doorOpenBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(closetNote?.textContent).toBe('Open door to peek inside');
+
+    doorOpenBtn?.click();
+    expect(doorOpenBtn?.textContent).toBe('Door: Open');
+    expect(closetNote?.textContent).toBe('Peeking inside: Mike W.');
 
     // Open Glass Block Window and switch block layout
     view.open(FeatureId.GLASS_BLOCK);
