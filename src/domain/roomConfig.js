@@ -19,6 +19,7 @@ import { clamp } from './geometryMath.js';
  * @property {number} doorFromSouth
  * @property {import('./enums.js').DoorHingeValue} doorHinge
  * @property {import('./enums.js').DoorSwingDirectionValue} doorSwing
+ * @property {boolean} doorOpen
  * @property {import('./enums.js').GlassBlockLayoutValue} gbLayout
  * @property {number} gbCols
  * @property {number} gbRows
@@ -34,6 +35,7 @@ import { clamp } from './geometryMath.js';
  * @property {number} closetHeight
  * @property {import('./enums.js').DoorHingeValue} closetHinge
  * @property {import('./enums.js').DoorSwingDirectionValue} closetSwing
+ * @property {boolean} closetOpen
  * @property {number} bookcaseGapFromCloset
  * @property {number} bookcaseWidth
  * @property {number} bookcaseHeight
@@ -96,6 +98,7 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   doorFromSouth: 4,
   doorHinge: DoorHinge.RIGHT,
   doorSwing: DoorSwingDirection.INWARD,
+  doorOpen: true,
   // West Bookcase/Closet Wall (X=0)
   gbLayout: GlassBlockLayout.GRID,
   gbCols: 2,
@@ -112,6 +115,7 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   closetHeight: 56,
   closetHinge: DoorHinge.RIGHT,
   closetSwing: DoorSwingDirection.INWARD,
+  closetOpen: true,
   bookcaseGapFromCloset: 12,
   bookcaseWidth: 48,
   bookcaseHeight: 48,
@@ -485,6 +489,7 @@ const CONFIG_KEYS = /** @type {RoomConfigKey[]} */ (Object.keys(DEFAULT_ROOM_CON
 
 const HINGE_KEYS = new Set(['doorHinge', 'closetHinge']);
 const SWING_KEYS = new Set(['doorSwing', 'closetSwing']);
+const BOOLEAN_CONFIG_KEYS = new Set(['doorOpen', 'closetOpen']);
 const WALL_COLOR_KEYS = new Set([
   'northWallColor',
   'southWallColor',
@@ -586,6 +591,10 @@ export function sanitizeRoomConfigValue(key, value) {
       VALID_SWINGS.has(/** @type {import('./enums.js').DoorSwingDirectionValue} */ (value))
         ? value
         : DEFAULT_ROOM_CONFIG[key];
+    return /** @type {RoomConfig[K]} */ (candidate);
+  }
+  if (BOOLEAN_CONFIG_KEYS.has(key)) {
+    const candidate = typeof value === 'boolean' ? value : DEFAULT_ROOM_CONFIG[key];
     return /** @type {RoomConfig[K]} */ (candidate);
   }
   if (key === 'gbLayout') {

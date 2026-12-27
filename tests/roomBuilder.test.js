@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { FeatureId } from '../src/domain/enums.js';
+import { ClosetVisitor, FeatureId } from '../src/domain/enums.js';
 import { createRoomConfig, DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 import { RoomBuilder } from '../src/scene/roomBuilder.js';
 
@@ -75,5 +75,45 @@ describe('RoomBuilder', () => {
     const northPanel = /** @type {THREE.Mesh} */ (northGroup.children[0]);
     const northMat = /** @type {THREE.MeshStandardMaterial} */ (northPanel.material);
     expect(northMat.map).toBe(textures.getPineTexture());
+  });
+
+  it('mounts Sulley or Mike W. inside the closet alcove when open and closes door leaves flush when shut', () => {
+    const roomGroup = new THREE.Group();
+    const helpersGroup = new THREE.Group();
+    const textures = createStubTextureProvider();
+    const builder = new RoomBuilder(
+      roomGroup,
+      helpersGroup,
+      /** @type {import('../src/scene/textureProvider.js').TextureProvider} */ (
+        /** @type {unknown} */ (textures)
+      )
+    );
+
+    const openCfg = createRoomConfig({ doorOpen: true, closetOpen: true });
+    const sulleyRes = builder.build(openCfg, ClosetVisitor.SULLEY);
+    expect(sulleyRes.closetEasterEggGroup).not.toBeNull();
+    expect(sulleyRes.closetEasterEggGroup?.userData.closetVisitor).toBe(ClosetVisitor.SULLEY);
+    expect(sulleyRes.closetEasterEggGroup?.getObjectByName('easter-egg-sulley')).toBeDefined();
+    expect(sulleyRes.closetEasterEggGroup?.getObjectByName('closet-alcove')).toBeDefined();
+
+    const closetDoorOpen = sulleyRes.featureGroups.get(FeatureId.CLOSET_DOOR);
+    const closetPivotOpen = closetDoorOpen?.children.find((c) => c instanceof THREE.Group);
+    expect(Math.abs(closetPivotOpen?.rotation.y ?? 0)).toBeCloseTo(0.32);
+
+    const mikeRes = builder.build(openCfg, ClosetVisitor.MIKE);
+    expect(mikeRes.closetEasterEggGroup?.userData.closetVisitor).toBe(ClosetVisitor.MIKE);
+    expect(mikeRes.closetEasterEggGroup?.getObjectByName('easter-egg-mike')).toBeDefined();
+
+    const closedCfg = createRoomConfig({ doorOpen: false, closetOpen: false });
+    const closedRes = builder.build(closedCfg, ClosetVisitor.SULLEY);
+    expect(closedRes.closetEasterEggGroup).toBeNull();
+
+    const closetDoorClosed = closedRes.featureGroups.get(FeatureId.CLOSET_DOOR);
+    const closetPivotClosed = closetDoorClosed?.children.find((c) => c instanceof THREE.Group);
+    expect(closetPivotClosed?.rotation.y).toBe(0);
+
+    const entryDoorClosed = closedRes.featureGroups.get(FeatureId.ENTRY_DOOR);
+    const entryPivotClosed = entryDoorClosed?.children.find((c) => c instanceof THREE.Group);
+    expect(entryPivotClosed?.rotation.y).toBe(0);
   });
 });

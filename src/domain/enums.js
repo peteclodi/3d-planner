@@ -115,6 +115,11 @@ export const DrawerSizeProfile = Object.freeze({
   DEEP_BOTTOM: 'deep_bottom',
 });
 
+export const ClosetVisitor = Object.freeze({
+  SULLEY: 'sulley',
+  MIKE: 'mike',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
@@ -130,3 +135,4 @@ export const DrawerSizeProfile = Object.freeze({
 /** @typedef {typeof GlassBlockLayout[keyof typeof GlassBlockLayout]} GlassBlockLayoutValue */
 /** @typedef {typeof DrawerLayoutPreset[keyof typeof DrawerLayoutPreset]} DrawerLayoutPresetValue */
 /** @typedef {typeof DrawerSizeProfile[keyof typeof DrawerSizeProfile]} DrawerSizeProfileValue */
+/** @typedef {typeof ClosetVisitor[keyof typeof ClosetVisitor]} ClosetVisitorValue */

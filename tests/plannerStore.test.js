@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
 import {
+  ClosetVisitor,
   DoorHinge,
   DoorId,
   DoorSwingDirection,
@@ -271,5 +272,36 @@ describe('PlannerStore', () => {
       rows: 4,
       cols: 2,
     });
+  });
+
+  it('toggles door open/closed states and alternates closet visitor on reopen', () => {
+    const store = createStore();
+    expect(store.getRoomConfig().doorOpen).toBe(true);
+    expect(store.getRoomConfig().closetOpen).toBe(true);
+    expect(store.getClosetVisitor()).toBe(ClosetVisitor.SULLEY);
+
+    // Entry door toggles independently without affecting closet visitor
+    store.toggleDoorOpen(DoorId.ENTRY);
+    expect(store.getRoomConfig().doorOpen).toBe(false);
+    store.toggleDoorOpen(DoorId.ENTRY);
+    expect(store.getRoomConfig().doorOpen).toBe(true);
+    expect(store.getClosetVisitor()).toBe(ClosetVisitor.SULLEY);
+
+    // Closing closet keeps current visitor; reopening alternates Sulley -> Mike -> Sulley
+    store.toggleDoorOpen(DoorId.CLOSET);
+    expect(store.getRoomConfig().closetOpen).toBe(false);
+    expect(store.getClosetVisitor()).toBe(ClosetVisitor.SULLEY);
+
+    store.toggleDoorOpen(DoorId.CLOSET);
+    expect(store.getRoomConfig().closetOpen).toBe(true);
+    expect(store.getClosetVisitor()).toBe(ClosetVisitor.MIKE);
+
+    store.toggleDoorOpen(DoorId.CLOSET);
+    store.toggleDoorOpen(DoorId.CLOSET);
+    expect(store.getClosetVisitor()).toBe(ClosetVisitor.SULLEY);
+
+    // Non-boolean input safely falls back to default (true)
+    store.updateRoomConfig('closetOpen', 'invalid');
+    expect(store.getRoomConfig().closetOpen).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FeatureId } from '../domain/enums.js';
+import { ClosetVisitor, FeatureId } from '../domain/enums.js';
 import { formatDecimalFeet } from '../domain/geometryMath.js';
 import { disposeObject3D } from './disposeUtils.js';
 import { addSwingArc, buildFloorGrid, createWallMaterial } from './roomHelpersBuilder.js';
@@ -24,6 +24,7 @@ import {
  * @property {THREE.Line[]} swingObjects
  * @property {DimensionAnchor[]} dimensionAnchors
  * @property {Map<string, THREE.Object3D>} featureGroups
+ * @property {THREE.Group | null} closetEasterEggGroup
  */
 
 /**
@@ -45,9 +46,10 @@ export class RoomBuilder {
   /**
    * Clears previous room geometry and builds a new room matching `cfg`.
    * @param {import('../domain/roomConfig.js').RoomConfig} cfg
+   * @param {import('../domain/enums.js').ClosetVisitorValue} [closetVisitor]
    * @returns {RoomBuildResult}
    */
-  build(cfg) {
+  build(cfg, closetVisitor = ClosetVisitor.SULLEY) {
     this.clearGroups();
 
     const width = cfg.width;
@@ -131,6 +133,7 @@ export class RoomBuilder {
       wallMat: southWallMat,
       trimMat,
       textureProvider: this.textureProvider,
+      closetVisitor,
     });
     this.roomGroup.add(southResult.group);
 
@@ -226,6 +229,7 @@ export class RoomBuilder {
       swingObjects,
       dimensionAnchors,
       featureGroups,
+      closetEasterEggGroup: southResult.closetEasterEggGroup,
     };
   }
 

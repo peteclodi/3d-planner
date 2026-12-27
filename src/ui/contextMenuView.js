@@ -478,11 +478,20 @@ export class ContextMenuView {
   buildDoorMenu(container, doorId) {
     const cfg = this.store.getRoomConfig();
     const isCloset = doorId === DoorId.CLOSET;
+    const isOpen = isCloset ? cfg.closetOpen : cfg.doorOpen;
     const hinge = isCloset ? cfg.closetHinge : cfg.doorHinge;
     const swing = isCloset ? cfg.closetSwing : cfg.doorSwing;
     const helpers = this.store.getHelpers();
 
     this.appendHeader(container, DOOR_LABELS[doorId]);
+    this.appendItem(container, {
+      label: 'Door State',
+      meta: isOpen ? 'Open' : 'Closed',
+      onSelect: () => {
+        this.store.toggleDoorOpen(doorId);
+        this.close();
+      },
+    });
     this.appendItem(container, {
       label: 'Hinge Side',
       meta: hinge === DoorHinge.LEFT ? 'Left' : 'Right',

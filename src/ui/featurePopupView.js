@@ -1,5 +1,7 @@
 import {
+  ClosetVisitor,
   DoorHinge,
+  DoorId,
   DoorSwingDirection,
   FeatureId,
   GlassBlockLayout,
@@ -25,6 +27,7 @@ import { createInlineSliderControl } from './sliderControl.js';
 /**
  * @typedef {Object} FeatureConfigSchema
  * @property {string} title
+ * @property {import('../domain/enums.js').DoorIdValue} [doorId]
  * @property {ReadonlyArray<FeatureSelectSpec>} [selects]
  * @property {ReadonlyArray<import('../domain/roomConfig.js').NumericRoomConfigKey>} [sliderKeys]
  * @property {import('../domain/enums.js').WallIdValue} [wallId]
@@ -50,6 +53,7 @@ const GB_LAYOUT_OPTIONS = Object.freeze([
 export const FEATURE_SCHEMAS = Object.freeze({
   [FeatureId.ENTRY_DOOR]: {
     title: 'Entry Door',
+    doorId: DoorId.ENTRY,
     selects: [
       { key: 'doorHinge', label: 'Hinge Side', options: HINGE_OPTIONS },
       { key: 'doorSwing', label: 'Swing Direction', options: SWING_OPTIONS },
@@ -58,6 +62,7 @@ export const FEATURE_SCHEMAS = Object.freeze({
   },
   [FeatureId.CLOSET_DOOR]: {
     title: 'Closet Door',
+    doorId: DoorId.CLOSET,
     selects: [
       { key: 'closetHinge', label: 'Hinge Side', options: HINGE_OPTIONS },
       { key: 'closetSwing', label: 'Swing Direction', options: SWING_OPTIONS },
@@ -186,6 +191,9 @@ export class FeaturePopupView {
     this.titleEl.textContent = schema.title;
     this.popupEl.hidden = false;
 
+    if (schema.doorId) {
+      this.mountDoorOpenToggle(this.bodyEl, schema.doorId);
+    }
     if (schema.selects && schema.selects.length > 0) {
       this.mountSelects(this.bodyEl, schema.selects);
     }
@@ -209,6 +217,52 @@ export class FeaturePopupView {
       this.popupEl.hidden = true;
     }
     this.onActiveFeatureChange?.(null);
+  }
+
+  /**
+   * @private
+   * @param {HTMLElement} container
+   * @param {import('../domain/enums.js').DoorIdValue} doorId
+   */
+  mountDoorOpenToggle(container, doorId) {
+    const isCloset = doorId === DoorId.CLOSET;
+    const toggleBtn = createElement('button', {
+      className: 'btn btn-compact glass-light feature-popup-door-btn',
+      attrs: { type: 'button', id: `feat-popup-door-open-${doorId}` },
+    });
+    const noteEl = isCloset
+      ? createElement('p', {
+          className: 'feature-popup-note',
+          attrs: { id: 'feat-popup-closet-note' },
+        })
+      : null;
+
+    const syncDoorState = () => {
+      const cfg = this.store.getRoomConfig();
+      const isOpen = isCloset ? cfg.closetOpen : cfg.doorOpen;
+      toggleBtn.setAttribute('aria-pressed', String(isOpen));
+      toggleBtn.textContent = isOpen ? 'Door: Open' : 'Door: Closed';
+      if (noteEl) {
+        if (!isOpen) {
+          noteEl.textContent = 'Open door to peek inside';
+        } else {
+          const visitorName =
+            this.store.getClosetVisitor() === ClosetVisitor.MIKE ? 'Mike W.' : 'Sulley';
+          noteEl.textContent = `Peeking inside: ${visitorName}`;
+        }
+      }
+    };
+
+    const onClick = () => this.store.toggleDoorOpen(doorId);
+    toggleBtn.addEventListener('click', onClick);
+    this.contentCleanups.push(() => toggleBtn.removeEventListener('click', onClick));
+    this.syncCallbacks.push(syncDoorState);
+    syncDoorState();
+
+    const rowChildren = noteEl ? [toggleBtn, noteEl] : [toggleBtn];
+    container.appendChild(
+      createElement('div', { className: 'feature-popup-door-row' }, rowChildren)
+    );
   }
 
   /**

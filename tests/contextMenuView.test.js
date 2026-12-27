@@ -69,6 +69,12 @@ describe('ContextMenuView', () => {
     colorPicker.dispatchEvent(createStubEvent('input'));
     expect(store.getRoomConfig().northWallColor).toBe('#123456');
 
+    view.open({ kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET }, 120, 120);
+    const doorStateBtn = popoverEl.querySelector('button');
+    expect(doorStateBtn?.textContent).toContain('Door State');
+    doorStateBtn?.click();
+    expect(store.getRoomConfig().closetOpen).toBe(false);
+
     view.destroy();
   });
 });

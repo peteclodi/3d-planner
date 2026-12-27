@@ -1,4 +1,11 @@
-import { DoorHinge, DoorId, DoorSwingDirection, StatusTone, StoreEvent } from '../domain/enums.js';
+import {
+  ClosetVisitor,
+  DoorHinge,
+  DoorId,
+  DoorSwingDirection,
+  StatusTone,
+  StoreEvent,
+} from '../domain/enums.js';
 import {
   createFurnitureItem,
   createPhotoLayoutItems,
@@ -82,6 +89,9 @@ export class PlannerStore {
 
     /** @type {string[]} */
     this.savedColors = [];
+
+    /** @type {import('../domain/enums.js').ClosetVisitorValue} */
+    this.closetVisitor = ClosetVisitor.SULLEY;
 
     /** @type {Map<string, Set<StoreListener>>} */
     this.listeners = new Map();
@@ -179,18 +189,31 @@ export class PlannerStore {
   }
 
   /**
+   * Returns the current Monsters Inc closet easter egg visitor.
+   * @returns {import('../domain/enums.js').ClosetVisitorValue}
+   */
+  getClosetVisitor() {
+    return this.closetVisitor;
+  }
+
+  /**
    * Updates a single allow-listed room configuration property.
    * @param {string} key
-   * @param {number | string} value
+   * @param {number | string | boolean} value
    */
   updateRoomConfig(key, value) {
     if (!isRoomConfigKey(key)) {
       return;
     }
+    const prevClosetOpen = this.roomConfig.closetOpen;
     const nextConfig = {
       ...this.roomConfig,
       [key]: sanitizeRoomConfigValue(key, value),
     };
+    if (key === 'closetOpen' && !prevClosetOpen && nextConfig.closetOpen) {
+      this.closetVisitor =
+        this.closetVisitor === ClosetVisitor.SULLEY ? ClosetVisitor.MIKE : ClosetVisitor.SULLEY;
+    }
     syncGlassBlockConfig(nextConfig, key);
     this.roomConfig = normalizeRoomConfigInvariants(nextConfig);
     const itemsMoved = this.reclampAllFurniture();
@@ -199,6 +222,15 @@ export class PlannerStore {
       this.emit(StoreEvent.FURNITURE_CHANGED);
     }
     this.recomputeWarnings();
+  }
+
+  /**
+   * Toggles a door's open/closed state.
+   * @param {import('../domain/enums.js').DoorIdValue} doorId
+   */
+  toggleDoorOpen(doorId) {
+    const key = doorId === DoorId.CLOSET ? 'closetOpen' : 'doorOpen';
+    this.updateRoomConfig(key, !this.roomConfig[key]);
   }
 
   /**

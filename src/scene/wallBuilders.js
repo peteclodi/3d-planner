@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  ClosetVisitor,
   ContextTargetKind,
   DoorHinge,
   DoorId,
@@ -18,6 +19,7 @@ import {
   addNorthWindow,
   addRadiator,
 } from './builtinBuilders.js';
+import { addClosetEasterEgg } from './closetEasterEggBuilder.js';
 import {
   addRectangularHole,
   addScallopedTrim,
@@ -76,6 +78,7 @@ function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wall
  * @param {import('../domain/enums.js').DoorSwingDirectionValue} params.swing
  * @param {number} params.leafColor
  * @param {number} params.knobY
+ * @param {boolean} [params.isOpen=true]
  */
 function addHingedDoorLeaf({
   doorGroup,
@@ -88,6 +91,7 @@ function addHingedDoorLeaf({
   swing,
   leafColor,
   knobY,
+  isOpen = true,
 }) {
   const isInward = swing === DoorSwingDirection.INWARD;
   const isXMaxWall = wallSide === WallId.NORTH || wallSide === WallId.EAST;
@@ -98,7 +102,7 @@ function addHingedDoorLeaf({
 
   const pivot = new THREE.Group();
   pivot.position.set(hingeX, 0, pivotZ);
-  pivot.rotation.y = leafDir * targetSignX * DOOR_AJAR_RAD;
+  pivot.rotation.y = isOpen ? leafDir * targetSignX * DOOR_AJAR_RAD : 0;
 
   const leaf = new THREE.Mesh(
     new THREE.BoxGeometry(1.8, doorHeight - 0.5, doorWidth - 0.4),
@@ -320,6 +324,7 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
     swing: cfg.doorSwing,
     leafColor: 0xa66434,
     knobY: 36,
+    isOpen: cfg.doorOpen,
   });
 
   const entryDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.ENTRY };
@@ -350,7 +355,8 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
  * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group }}
+ * @param {import('../domain/enums.js').ClosetVisitorValue} [params.closetVisitor]
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null }}
  */
 export function buildSouthWall({
   cfg,
@@ -360,6 +366,7 @@ export function buildSouthWall({
   wallMat,
   trimMat,
   textureProvider,
+  closetVisitor = ClosetVisitor.SULLEY,
 }) {
   const southWall = new THREE.Group();
   const closetSouthZ = clamp(
@@ -444,6 +451,7 @@ export function buildSouthWall({
     swing: cfg.closetSwing,
     leafColor: 0x9c5a2b,
     knobY: Math.min(34, clH * 0.55),
+    isOpen: cfg.closetOpen,
   });
 
   const closetDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET };
@@ -460,8 +468,25 @@ export function buildSouthWall({
   tagFeatureTarget(closetDoorGroup, closetFeatureTarget);
   southWall.add(closetDoorGroup);
 
+  const closetEasterEggGroup = cfg.closetOpen
+    ? addClosetEasterEgg(southWall, {
+        closetNorthZ,
+        closetSouthZ,
+        closetHeight: clH,
+        wallT,
+        visitor: closetVisitor,
+      })
+    : null;
+
   const bookcaseGroup = addBookcase(southWall, cfg, closetSouthZ);
-  return { group: southWall, swing, closetDoorGroup, glassBlockGroup, bookcaseGroup };
+  return {
+    group: southWall,
+    swing,
+    closetDoorGroup,
+    glassBlockGroup,
+    bookcaseGroup,
+    closetEasterEggGroup,
+  };
 }
 
 /**
