@@ -22,7 +22,7 @@ describe('FeaturePopupView', () => {
     const view = new FeaturePopupView({ store, onActiveFeatureChange });
     view.mount();
 
-    // Open Closet Door and toggle open/closed to alternate Monsters Inc visitor
+    // Open Closet Door during daytime first, then switch to nighttime (8 PM – 7 AM)
     view.open(FeatureId.CLOSET_DOOR);
     expect(popupEl.hidden).toBe(false);
     expect(titleEl.textContent).toBe('Closet Door');
@@ -31,6 +31,9 @@ describe('FeaturePopupView', () => {
     const doorOpenBtn = bodyEl.querySelector('button[id="feat-popup-door-open-closet"]');
     const closetNote = bodyEl.querySelector('p[id="feat-popup-closet-note"]');
     expect(doorOpenBtn?.textContent).toBe('Door: Open');
+    expect(closetNote?.textContent).toBe('Monsters visit 8:00 PM – 7:00 AM');
+
+    store.setClockState(true, '8:30 PM');
     expect(closetNote?.textContent).toBe('Peeking inside: Sulley');
 
     doorOpenBtn?.click();

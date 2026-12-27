@@ -45,6 +45,7 @@ export const StoreEvent = Object.freeze({
   SNAP_CHANGED: 'snap_changed',
   WARNINGS_CHANGED: 'warnings_changed',
   STATUS_MESSAGE: 'status_message',
+  CLOCK_CHANGED: 'clock_changed',
 });
 
 export const StatusTone = Object.freeze({

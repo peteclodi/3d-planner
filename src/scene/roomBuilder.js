@@ -25,6 +25,7 @@ import {
  * @property {DimensionAnchor[]} dimensionAnchors
  * @property {Map<string, THREE.Object3D>} featureGroups
  * @property {THREE.Group | null} closetEasterEggGroup
+ * @property {import('./closetEasterEggBuilder.js').ClosetPortalController | null} closetPortal
  */
 
 /**
@@ -47,9 +48,10 @@ export class RoomBuilder {
    * Clears previous room geometry and builds a new room matching `cfg`.
    * @param {import('../domain/roomConfig.js').RoomConfig} cfg
    * @param {import('../domain/enums.js').ClosetVisitorValue} [closetVisitor]
+   * @param {boolean} [isNighttime]
    * @returns {RoomBuildResult}
    */
-  build(cfg, closetVisitor = ClosetVisitor.SULLEY) {
+  build(cfg, closetVisitor = ClosetVisitor.SULLEY, isNighttime = false) {
     this.clearGroups();
 
     const width = cfg.width;
@@ -134,6 +136,7 @@ export class RoomBuilder {
       trimMat,
       textureProvider: this.textureProvider,
       closetVisitor,
+      isNighttime,
     });
     this.roomGroup.add(southResult.group);
 
@@ -230,6 +233,7 @@ export class RoomBuilder {
       dimensionAnchors,
       featureGroups,
       closetEasterEggGroup: southResult.closetEasterEggGroup,
+      closetPortal: southResult.closetPortal,
     };
   }
 

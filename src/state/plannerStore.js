@@ -93,6 +93,12 @@ export class PlannerStore {
     /** @type {import('../domain/enums.js').ClosetVisitorValue} */
     this.closetVisitor = ClosetVisitor.SULLEY;
 
+    /** @type {boolean} */
+    this.nighttime = false;
+
+    /** @type {string} */
+    this.clockTimeLabel = '';
+
     /** @type {Map<string, Set<StoreListener>>} */
     this.listeners = new Map();
   }
@@ -194,6 +200,38 @@ export class PlannerStore {
    */
   getClosetVisitor() {
     return this.closetVisitor;
+  }
+
+  /**
+   * Returns true when the app's accelerated clock is in nighttime (8:00 PM – 7:00 AM).
+   * @returns {boolean}
+   */
+  isNighttime() {
+    return this.nighttime;
+  }
+
+  /**
+   * Returns the current formatted internal clock label (empty when unset).
+   * @returns {string}
+   */
+  getClockTimeLabel() {
+    return this.clockTimeLabel;
+  }
+
+  /**
+   * Updates the store's simulated clock state and emits CLOCK_CHANGED when it changes.
+   * @param {boolean} isNighttime
+   * @param {string} [timeLabel='']
+   */
+  setClockState(isNighttime, timeLabel = '') {
+    const nextNight = Boolean(isNighttime);
+    const nextLabel = String(timeLabel);
+    if (this.nighttime === nextNight && this.clockTimeLabel === nextLabel) {
+      return;
+    }
+    this.nighttime = nextNight;
+    this.clockTimeLabel = nextLabel;
+    this.emit(StoreEvent.CLOCK_CHANGED);
   }
 
   /**

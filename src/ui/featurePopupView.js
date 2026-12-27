@@ -165,6 +165,7 @@ export class FeaturePopupView {
       () => this.closeBtn?.removeEventListener('click', onClose),
       () => document.removeEventListener('keydown', onKeyDown),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, syncActive),
+      this.store.subscribe(StoreEvent.CLOCK_CHANGED, syncActive),
       this.store.subscribe(StoreEvent.FURNITURE_CHANGED, syncActive)
     );
   }
@@ -245,6 +246,8 @@ export class FeaturePopupView {
       if (noteEl) {
         if (!isOpen) {
           noteEl.textContent = 'Open door to peek inside';
+        } else if (!this.store.isNighttime()) {
+          noteEl.textContent = 'Monsters visit 8:00 PM – 7:00 AM';
         } else {
           const visitorName =
             this.store.getClosetVisitor() === ClosetVisitor.MIKE ? 'Mike W.' : 'Sulley';
