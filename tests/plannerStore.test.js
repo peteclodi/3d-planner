@@ -4,6 +4,8 @@ import {
   DoorHinge,
   DoorId,
   DoorSwingDirection,
+  DrawerLayoutPreset,
+  DrawerSizeProfile,
   FurnitureType,
   StatusTone,
   StoreEvent,
@@ -240,5 +242,34 @@ describe('PlannerStore', () => {
     expect(store.getRoomConfig().gbHeight).toBe(32);
     store.updateRoomConfig('gbWidth', 40);
     expect(store.getRoomConfig().gbCols).toBe(5);
+  });
+
+  it('stores deduplicated room color presets and updates dresser drawer configuration', () => {
+    const store = createStore();
+    store.setWallColor(WallId.NORTH, '#112233');
+    const dresserDef = getCatalogItemByType(FurnitureType.DRESSER_3);
+    if (!dresserDef) {
+      return;
+    }
+    store.addFurniture(dresserDef, { x: 54, z: 84 });
+    store.updateSelectedColor('#445566');
+    const presets = store.getRoomColorPresets();
+    expect(presets).toContain('#112233');
+    expect(presets).toContain('#445566');
+    expect(presets).toContain('#a8d5ee');
+    expect(new Set(presets).size).toBe(presets.length);
+
+    store.updateSelectedDrawerConfig({
+      layout: DrawerLayoutPreset.SPLIT_TOP,
+      sizeProfile: DrawerSizeProfile.DEEP_BOTTOM,
+      rows: 4,
+      cols: 1,
+    });
+    expect(store.getSelectedItem()?.drawerConfig).toEqual({
+      layout: DrawerLayoutPreset.SPLIT_TOP,
+      sizeProfile: DrawerSizeProfile.DEEP_BOTTOM,
+      rows: 4,
+      cols: 2,
+    });
   });
 });

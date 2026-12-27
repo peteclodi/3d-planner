@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { DoorHinge, DoorSwingDirection, FurnitureType } from '../src/domain/enums.js';
+import {
+  DoorHinge,
+  DoorSwingDirection,
+  DrawerLayoutPreset,
+  DrawerSizeProfile,
+  FurnitureType,
+  GlassBlockLayout,
+} from '../src/domain/enums.js';
 import { createFurnitureItem } from '../src/domain/furnitureCatalog.js';
 import {
   MAX_FURNITURE_ITEMS,
@@ -44,14 +51,32 @@ describe('layoutSerializer', () => {
       doorSwing: DoorSwingDirection.OUTWARD,
       closetHinge: DoorHinge.LEFT,
       northWallColor: '#334455',
+      gbLayout: GlassBlockLayout.BORDERED,
       gbCols: 3,
       gbRows: 5,
+      gbBlockWidth: 8,
+      gbBlockHeight: 8,
       gbBlockSize: 8,
       gbWidth: 24,
       gbHeight: 40,
       gbSill: 20,
     };
-    const json = serializeLayout(customCfg, []);
+    const dresserDef = {
+      type: FurnitureType.DRESSER_3,
+      name: '3-Drawer Dresser',
+      w: 34,
+      d: 18,
+      h: 32,
+      color: '#f3f4f6',
+      drawerConfig: {
+        layout: DrawerLayoutPreset.SPLIT_TOP,
+        sizeProfile: DrawerSizeProfile.DEEP_BOTTOM,
+        rows: 4,
+        cols: 2,
+      },
+    };
+    const dresser = createFurnitureItem(dresserDef, { x: 40, z: 60, angle: 0 });
+    const json = serializeLayout(customCfg, [dresser], ['#a8d5ee', 'invalid', '#a8d5ee']);
     const parsed = parseAndValidateLayout(json);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) {
@@ -61,11 +86,15 @@ describe('layoutSerializer', () => {
     expect(parsed.data.cfg.doorSwing).toBe(DoorSwingDirection.OUTWARD);
     expect(parsed.data.cfg.closetHinge).toBe(DoorHinge.LEFT);
     expect(parsed.data.cfg.northWallColor).toBe('#334455');
+    expect(parsed.data.cfg.gbLayout).toBe(GlassBlockLayout.BORDERED);
     expect(parsed.data.cfg.gbCols).toBe(3);
     expect(parsed.data.cfg.gbRows).toBe(5);
-    expect(parsed.data.cfg.gbBlockSize).toBe(8);
+    expect(parsed.data.cfg.gbBlockWidth).toBe(8);
+    expect(parsed.data.cfg.gbBlockHeight).toBe(8);
     expect(parsed.data.cfg.gbWidth).toBe(24);
     expect(parsed.data.cfg.gbHeight).toBe(40);
+    expect(parsed.data.furniture[0].drawerConfig).toEqual(dresserDef.drawerConfig);
+    expect(parsed.data.savedColors).toEqual(['#a8d5ee']);
   });
 
   it('rejects empty and invalid JSON strings', () => {

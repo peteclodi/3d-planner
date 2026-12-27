@@ -1,16 +1,133 @@
 import * as THREE from 'three';
-import { ContextTargetKind, DoorId, WallId } from '../domain/enums.js';
-import { computeDoorSwingGeometry } from '../domain/geometryMath.js';
+import {
+  ContextTargetKind,
+  DoorHinge,
+  DoorId,
+  DoorSwingDirection,
+  FeatureId,
+  WallId,
+} from '../domain/enums.js';
+import {
+  clamp,
+  computeCeilingHeightAtX,
+  computeDoorSwingGeometry,
+} from '../domain/geometryMath.js';
 import {
   addBookcase,
   addGlassBlockWindow,
   addNorthWindow,
   addRadiator,
 } from './builtinBuilders.js';
-import { addScallopedTrim, createGableWallShape, tagContextTarget } from './roomHelpersBuilder.js';
+import {
+  addRectangularHole,
+  addScallopedTrim,
+  createGableWallShape,
+  createWallShapeWithDoorway,
+  normalizeExtrudeWallUVs,
+  tagContextTarget,
+  tagFeatureTarget,
+} from './roomHelpersBuilder.js';
+
+const DOOR_AJAR_RAD = 0.32;
 
 /**
- * Builds the North exterior wall including scalloped trim, radiator, and window.
+ * Adds a 3-piece hollow door jamb/casing frame spanning the wall thickness.
+ * @param {THREE.Group} doorGroup
+ * @param {number} centerX
+ * @param {number} zNorth
+ * @param {number} zSouth
+ * @param {number} doorHeight
+ * @param {number} wallT
+ * @param {THREE.MeshStandardMaterial} trimMat
+ */
+function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wallT, trimMat) {
+  const frameDepth = wallT + 1.4;
+  const casingW = 2.4;
+  const width = Math.max(1, zSouth - zNorth);
+  const centerZ = (zNorth + zSouth) / 2;
+
+  const header = new THREE.Mesh(
+    new THREE.BoxGeometry(frameDepth, casingW, width + casingW * 2),
+    trimMat
+  );
+  header.position.set(centerX, doorHeight + casingW / 2, centerZ);
+  doorGroup.add(header);
+
+  const northJamb = new THREE.Mesh(new THREE.BoxGeometry(frameDepth, doorHeight, casingW), trimMat);
+  northJamb.position.set(centerX, doorHeight / 2, zNorth - casingW / 2);
+  doorGroup.add(northJamb);
+
+  const southJamb = new THREE.Mesh(new THREE.BoxGeometry(frameDepth, doorHeight, casingW), trimMat);
+  southJamb.position.set(centerX, doorHeight / 2, zSouth + casingW / 2);
+  doorGroup.add(southJamb);
+}
+
+/**
+ * Builds a hinged door leaf angled slightly ajar toward its swing direction
+ * so the real doorway opening is clearly visible.
+ * @param {Object} params
+ * @param {THREE.Group} params.doorGroup
+ * @param {import('../domain/enums.js').WallIdValue} params.wallSide
+ * @param {number} params.hingeX
+ * @param {number} params.pivotZ
+ * @param {number} params.doorWidth
+ * @param {number} params.doorHeight
+ * @param {import('../domain/enums.js').DoorHingeValue} params.hinge
+ * @param {import('../domain/enums.js').DoorSwingDirectionValue} params.swing
+ * @param {number} params.leafColor
+ * @param {number} params.knobY
+ */
+function addHingedDoorLeaf({
+  doorGroup,
+  wallSide,
+  hingeX,
+  pivotZ,
+  doorWidth,
+  doorHeight,
+  hinge,
+  swing,
+  leafColor,
+  knobY,
+}) {
+  const isInward = swing === DoorSwingDirection.INWARD;
+  const isEast = wallSide === WallId.EAST;
+  // On East wall right hinge is South; on West wall left hinge is South.
+  const hingeAtSouth = isEast ? hinge === DoorHinge.RIGHT : hinge === DoorHinge.LEFT;
+  const leafDir = hingeAtSouth ? -1 : 1;
+  const targetSignX = isEast ? (isInward ? -1 : 1) : isInward ? 1 : -1;
+
+  const pivot = new THREE.Group();
+  pivot.position.set(hingeX, 0, pivotZ);
+  pivot.rotation.y = leafDir * targetSignX * DOOR_AJAR_RAD;
+
+  const leaf = new THREE.Mesh(
+    new THREE.BoxGeometry(1.8, doorHeight - 0.5, doorWidth - 0.4),
+    new THREE.MeshStandardMaterial({ color: leafColor, roughness: 0.65 })
+  );
+  leaf.position.set(0, (doorHeight - 0.5) / 2, leafDir * (doorWidth / 2));
+  leaf.castShadow = true;
+  pivot.add(leaf);
+
+  const knobMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    metalness: 0.7,
+    roughness: 0.3,
+  });
+  const knobZ = leafDir * Math.max(3, doorWidth - 3.5);
+  const knobInner = new THREE.Mesh(new THREE.SphereGeometry(1.25, 12, 12), knobMat);
+  knobInner.position.set(isEast ? -1.4 : 1.4, knobY, knobZ);
+  pivot.add(knobInner);
+
+  const knobOuter = new THREE.Mesh(new THREE.SphereGeometry(1.25, 12, 12), knobMat);
+  knobOuter.position.set(isEast ? 1.4 : -1.4, knobY, knobZ);
+  pivot.add(knobOuter);
+
+  doorGroup.add(pivot);
+}
+
+/**
+ * Builds the North exterior wall with a true punched window hole, scalloped trim,
+ * radiator, and hollow window assembly.
  * @param {Object} params
  * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
  * @param {number} params.width
@@ -22,7 +139,7 @@ import { addScallopedTrim, createGableWallShape, tagContextTarget } from './room
  * @param {number} params.wallT
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
- * @returns {THREE.Mesh}
+ * @returns {{ wall: THREE.Mesh, radiatorGroup: THREE.Group, northWindowGroup: THREE.Group }}
  */
 export function buildNorthWall({
   cfg,
@@ -37,7 +154,16 @@ export function buildNorthWall({
   trimMat,
 }) {
   const shape = createGableWallShape(width, ceilingH, kneeWallH, slopeRun);
+  const rawWinX = width - cfg.winFromEast - cfg.winWidth / 2;
+  const minX = clamp(rawWinX - cfg.winWidth / 2, 1, Math.max(2, width - 2));
+  const maxX = clamp(rawWinX + cfg.winWidth / 2, minX + 1, Math.max(minX + 1, width - 1));
+  const ceilAtLeft = computeCeilingHeightAtX(minX, cfg);
+  const minY = clamp(cfg.winSill, 1, Math.max(1, ceilAtLeft - 2));
+  const maxY = clamp(cfg.winSill + cfg.winHeight, minY + 1, Math.max(minY + 1, ceilAtLeft - 0.5));
+  addRectangularHole(shape, minX, minY, maxX, maxY);
+
   const geo = new THREE.ExtrudeGeometry(shape, { depth: wallT, bevelEnabled: false });
+  normalizeExtrudeWallUVs(geo, width, ceilingH);
   geo.translate(0, 0, -wallT);
   const wall = new THREE.Mesh(geo, wallMat);
   wall.receiveShadow = true;
@@ -67,10 +193,22 @@ export function buildNorthWall({
     );
   }
 
-  addRadiator(wall, cfg, width);
-  addNorthWindow(wall, cfg, width, trimMat);
+  const radiatorGroup = addRadiator(wall, cfg, width);
+  const northWindowGroup = addNorthWindow(
+    wall,
+    cfg,
+    width,
+    wallT,
+    { minX, maxX, minY, maxY },
+    trimMat
+  );
   tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.NORTH });
-  return wall;
+  tagFeatureTarget(wall, {
+    kind: ContextTargetKind.FEATURE,
+    featureId: FeatureId.WALL_NORTH,
+    label: 'North Wall',
+  });
+  return { wall, radiatorGroup, northWindowGroup };
 }
 
 /**
@@ -98,6 +236,7 @@ export function buildSouthWall({
 }) {
   const shape = createGableWallShape(width, ceilingH, kneeWallH, slopeRun);
   const geo = new THREE.ExtrudeGeometry(shape, { depth: wallT, bevelEnabled: false });
+  normalizeExtrudeWallUVs(geo, width, ceilingH);
   geo.translate(0, 0, length);
   const wall = new THREE.Mesh(geo, drywallMat);
   wall.receiveShadow = true;
@@ -106,11 +245,16 @@ export function buildSouthWall({
   base.position.set(width / 2, 1.75, length - 0.4);
   wall.add(base);
   tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.SOUTH });
+  tagFeatureTarget(wall, {
+    kind: ContextTargetKind.FEATURE,
+    featureId: FeatureId.WALL_SOUTH,
+    label: 'South Wall',
+  });
   return wall;
 }
 
 /**
- * Builds the East wall and entry door assembly with context menu tags.
+ * Builds the East wall with a real Entry Door cutout, hollow jamb frame, and hinged door leaf.
  * @param {Object} params
  * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
  * @param {number} params.width
@@ -119,21 +263,32 @@ export function buildSouthWall({
  * @param {number} params.wallT
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry }}
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, entryDoorGroup: THREE.Group }}
  */
 export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, trimMat }) {
   const eastWall = new THREE.Group();
-  const panel = new THREE.Mesh(new THREE.BoxGeometry(wallT, ceilingH, length), wallMat);
-  panel.position.set(width + wallT / 2, ceilingH / 2, length / 2);
+  const doorSouthZ = clamp(length - cfg.doorFromSouth, 2, length - 0.5);
+  const doorNorthZ = clamp(doorSouthZ - cfg.doorWidth, 0.5, doorSouthZ - 1);
+  const doorH = clamp(cfg.doorHeight, 12, ceilingH - 1);
+
+  const wallShape = createWallShapeWithDoorway(length, ceilingH, doorNorthZ, doorSouthZ, doorH);
+  const wallGeo = new THREE.ExtrudeGeometry(wallShape, { depth: wallT, bevelEnabled: false });
+  normalizeExtrudeWallUVs(wallGeo, length, ceilingH);
+  wallGeo.rotateY(-Math.PI / 2);
+  wallGeo.translate(width + wallT, 0, 0);
+
+  const panel = new THREE.Mesh(wallGeo, wallMat);
   panel.receiveShadow = true;
   tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.EAST });
+  tagFeatureTarget(panel, {
+    kind: ContextTargetKind.FEATURE,
+    featureId: FeatureId.WALL_EAST,
+    label: 'East Wall',
+  });
   eastWall.add(panel);
 
   addScallopedTrim(eastWall, length, 4, 1, width - 0.5, ceilingH - 2, length / 2, Math.PI / 2, 0);
 
-  const doorSouthZ = length - cfg.doorFromSouth;
-  const doorNorthZ = doorSouthZ - cfg.doorWidth;
-  const doorCenterZ = doorSouthZ - cfg.doorWidth / 2;
   const swing = computeDoorSwingGeometry({
     wallSide: 'east',
     zSouth: doorSouthZ,
@@ -142,37 +297,50 @@ export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, tr
     swing: cfg.doorSwing,
     knobInset: 3.5,
   });
-  const entryDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.ENTRY };
 
-  const doorFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(1.8, cfg.doorHeight + 3, cfg.doorWidth + 5),
+  const entryDoorGroup = new THREE.Group();
+  addHollowDoorFrame(
+    entryDoorGroup,
+    width + wallT / 2 - 0.1,
+    doorNorthZ,
+    doorSouthZ,
+    doorH,
+    wallT,
     trimMat
   );
-  doorFrame.position.set(width - 0.4, (cfg.doorHeight + 3) / 2, doorCenterZ);
-  tagContextTarget(doorFrame, entryDoorTarget);
-  eastWall.add(doorFrame);
+  addHingedDoorLeaf({
+    doorGroup: entryDoorGroup,
+    wallSide: WallId.EAST,
+    hingeX: width + 0.9,
+    pivotZ: swing.pivotZ,
+    doorWidth: doorSouthZ - doorNorthZ,
+    doorHeight: doorH,
+    hinge: cfg.doorHinge,
+    swing: cfg.doorSwing,
+    leafColor: 0xa66434,
+    knobY: 36,
+  });
 
-  const doorLeaf = new THREE.Mesh(
-    new THREE.BoxGeometry(2.1, cfg.doorHeight, cfg.doorWidth),
-    new THREE.MeshStandardMaterial({ color: 0xa66434, roughness: 0.65 })
-  );
-  doorLeaf.position.set(width - 0.6, cfg.doorHeight / 2, doorCenterZ);
-  tagContextTarget(doorLeaf, entryDoorTarget);
-  eastWall.add(doorLeaf);
+  const entryDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.ENTRY };
+  const entryFeatureTarget = {
+    kind: ContextTargetKind.FEATURE,
+    featureId: FeatureId.ENTRY_DOOR,
+    label: 'Entry Door',
+  };
+  entryDoorGroup.traverse((child) => {
+    tagContextTarget(child, entryDoorTarget);
+    tagFeatureTarget(child, entryFeatureTarget);
+  });
+  tagContextTarget(entryDoorGroup, entryDoorTarget);
+  tagFeatureTarget(entryDoorGroup, entryFeatureTarget);
+  eastWall.add(entryDoorGroup);
 
-  const knob = new THREE.Mesh(
-    new THREE.SphereGeometry(1.4, 12, 12),
-    new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.7, roughness: 0.3 })
-  );
-  knob.position.set(width - 2.0, 36, swing.knobZ);
-  tagContextTarget(knob, entryDoorTarget);
-  eastWall.add(knob);
-
-  return { group: eastWall, swing };
+  return { group: eastWall, swing, entryDoorGroup };
 }
 
 /**
- * Builds the West knee wall with glass block window, closet door, and built-in bookcase.
+ * Builds the West knee wall with real glass block window hole and closet doorway cutout,
+ * normalized pine paneling UVs, hinged closet door, and built-in bookcase.
  * @param {Object} params
  * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
  * @param {number} params.length
@@ -181,7 +349,7 @@ export function buildEastWall({ cfg, width, length, ceilingH, wallT, wallMat, tr
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
  * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry }}
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group }}
  */
 export function buildWestWall({
   cfg,
@@ -193,19 +361,58 @@ export function buildWestWall({
   textureProvider,
 }) {
   const westWall = new THREE.Group();
-  const panel = new THREE.Mesh(new THREE.BoxGeometry(wallT, kneeWallH, length), wallMat);
-  panel.position.set(-wallT / 2, kneeWallH / 2, length / 2);
+  const closetSouthZ = clamp(
+    length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB,
+    2,
+    length - 0.5
+  );
+  const closetNorthZ = clamp(closetSouthZ - cfg.closetWidth, 0.5, closetSouthZ - 1);
+  const clH = clamp(Math.min(cfg.closetHeight, kneeWallH - 2), 12, kneeWallH - 1);
+
+  const wallShape = createWallShapeWithDoorway(length, kneeWallH, closetNorthZ, closetSouthZ, clH);
+
+  // Punch glass block window hole strictly inside solid wall keeping >=0.25" web from closet doorway
+  const gbMaxZ = clamp(length - cfg.gbFromSouth, closetSouthZ + 1.5, length - 0.5);
+  const gbMinZ = clamp(
+    gbMaxZ - cfg.gbWidth,
+    closetSouthZ + 0.35,
+    Math.max(closetSouthZ + 0.35, gbMaxZ - 1)
+  );
+  const gbMinY = clamp(cfg.gbSill, 1, Math.max(1, kneeWallH - 2));
+  const gbMaxY = clamp(
+    cfg.gbSill + cfg.gbHeight,
+    gbMinY + 1,
+    Math.max(gbMinY + 1, kneeWallH - 0.5)
+  );
+  const hasValidGbHole = gbMaxZ - gbMinZ >= 1 && gbMaxY - gbMinY >= 1;
+  if (hasValidGbHole) {
+    addRectangularHole(wallShape, gbMinZ, gbMinY, gbMaxZ, gbMaxY);
+  }
+
+  const wallGeo = new THREE.ExtrudeGeometry(wallShape, { depth: wallT, bevelEnabled: false });
+  normalizeExtrudeWallUVs(wallGeo, length, kneeWallH);
+  wallGeo.rotateY(-Math.PI / 2);
+
+  const panel = new THREE.Mesh(wallGeo, wallMat);
   panel.receiveShadow = true;
   tagContextTarget(panel, { kind: ContextTargetKind.WALL, wallId: WallId.WEST });
+  tagFeatureTarget(panel, {
+    kind: ContextTargetKind.FEATURE,
+    featureId: FeatureId.WALL_WEST,
+    label: 'West Knee Wall',
+  });
   westWall.add(panel);
 
   addScallopedTrim(westWall, length, 4, 1, 0.5, kneeWallH - 2, length / 2, -Math.PI / 2, 0);
-  addGlassBlockWindow(westWall, cfg, length, trimMat, textureProvider);
+  const glassBlockGroup = addGlassBlockWindow(
+    westWall,
+    cfg,
+    wallT,
+    { minZ: gbMinZ, maxZ: gbMaxZ, minY: gbMinY, maxY: gbMaxY },
+    trimMat,
+    textureProvider
+  );
 
-  const closetSouthZ = length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB;
-  const closetNorthZ = closetSouthZ - cfg.closetWidth;
-  const closetCenterZ = closetSouthZ - cfg.closetWidth / 2;
-  const clH = Math.min(cfg.closetHeight, kneeWallH - 2);
   const swing = computeDoorSwingGeometry({
     wallSide: 'west',
     zSouth: closetSouthZ,
@@ -214,34 +421,46 @@ export function buildWestWall({
     swing: cfg.closetSwing,
     knobInset: 3,
   });
-  const closetDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET };
 
-  const closetFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(1.6, clH + 2.5, cfg.closetWidth + 4),
+  const closetDoorGroup = new THREE.Group();
+  addHollowDoorFrame(
+    closetDoorGroup,
+    -wallT / 2 + 0.1,
+    closetNorthZ,
+    closetSouthZ,
+    clH,
+    wallT,
     trimMat
   );
-  closetFrame.position.set(0.4, (clH + 2.5) / 2, closetCenterZ);
-  tagContextTarget(closetFrame, closetDoorTarget);
-  westWall.add(closetFrame);
+  addHingedDoorLeaf({
+    doorGroup: closetDoorGroup,
+    wallSide: WallId.WEST,
+    hingeX: -0.9,
+    pivotZ: swing.pivotZ,
+    doorWidth: closetSouthZ - closetNorthZ,
+    doorHeight: clH,
+    hinge: cfg.closetHinge,
+    swing: cfg.closetSwing,
+    leafColor: 0x9c5a2b,
+    knobY: Math.min(34, clH * 0.55),
+  });
 
-  const closetLeaf = new THREE.Mesh(
-    new THREE.BoxGeometry(1.9, clH, cfg.closetWidth),
-    new THREE.MeshStandardMaterial({ color: 0x9c5a2b, roughness: 0.65 })
-  );
-  closetLeaf.position.set(0.6, clH / 2, closetCenterZ);
-  tagContextTarget(closetLeaf, closetDoorTarget);
-  westWall.add(closetLeaf);
+  const closetDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET };
+  const closetFeatureTarget = {
+    kind: ContextTargetKind.FEATURE,
+    featureId: FeatureId.CLOSET_DOOR,
+    label: 'Closet Door',
+  };
+  closetDoorGroup.traverse((child) => {
+    tagContextTarget(child, closetDoorTarget);
+    tagFeatureTarget(child, closetFeatureTarget);
+  });
+  tagContextTarget(closetDoorGroup, closetDoorTarget);
+  tagFeatureTarget(closetDoorGroup, closetFeatureTarget);
+  westWall.add(closetDoorGroup);
 
-  const clKnob = new THREE.Mesh(
-    new THREE.SphereGeometry(1.2, 12, 12),
-    new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.7, roughness: 0.3 })
-  );
-  clKnob.position.set(1.9, Math.min(34, clH * 0.55), swing.knobZ);
-  tagContextTarget(clKnob, closetDoorTarget);
-  westWall.add(clKnob);
-
-  addBookcase(westWall, cfg, closetSouthZ);
-  return { group: westWall, swing };
+  const bookcaseGroup = addBookcase(westWall, cfg, closetSouthZ);
+  return { group: westWall, swing, closetDoorGroup, glassBlockGroup, bookcaseGroup };
 }
 
 /**

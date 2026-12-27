@@ -13,6 +13,7 @@ import { PlannerStore } from './state/plannerStore.js';
 import { ContextMenuView } from './ui/contextMenuView.js';
 import { DimensionLabelsView } from './ui/dimensionLabelsView.js';
 import { mustGetElement } from './ui/domUtils.js';
+import { FeaturePopupView } from './ui/featurePopupView.js';
 import { HeaderView } from './ui/headerView.js';
 import { HelpPopoverView } from './ui/helpPopoverView.js';
 import { SelectionBarView } from './ui/selectionBarView.js';
@@ -27,7 +28,10 @@ import { WarningBannerView } from './ui/warningBannerView.js';
  * @returns {string}
  */
 function getMeshSignature(item) {
-  return `${item.type}|${item.w}|${item.d}|${item.h}|${item.color}`;
+  const dc = item.drawerConfig
+    ? `${item.drawerConfig.layout}:${item.drawerConfig.sizeProfile}:${item.drawerConfig.rows}x${item.drawerConfig.cols}`
+    : '';
+  return `${item.type}|${item.w}|${item.d}|${item.h}|${item.color}|${dc}`;
 }
 
 /**
@@ -64,7 +68,42 @@ function bootstrap() {
   const cutawayController = new WallCutawayController();
 
   // UI Views
-  const contextMenuView = new ContextMenuView({ store });
+  const hoverTooltipEl = mustGetElement('hover-tooltip');
+  /** @type {import('./scene/roomBuilder.js').RoomBuildResult | null} */
+  let currentRoom = null;
+  /** @type {Map<string, { group: import('three').Group, signature: string }>} */
+  const meshEntries = new Map();
+
+  /** @type {DragInteractionController | null} */
+  let dragController = null;
+
+  const syncSelectionBox = () => {
+    if (!dragController) {
+      return;
+    }
+    const selected = store.getSelectedItem();
+    const entry = selected ? meshEntries.get(selected.id) : undefined;
+    if (entry) {
+      dragController.setSelectionObject(entry.group);
+      return;
+    }
+    const activeFeatureId = featurePopupView.getActiveFeatureId();
+    const featureObj =
+      activeFeatureId && currentRoom ? currentRoom.featureGroups.get(activeFeatureId) : undefined;
+    dragController.setSelectionObject(featureObj ?? null);
+  };
+
+  const featurePopupView = new FeaturePopupView({
+    store,
+    onActiveFeatureChange: () => syncSelectionBox(),
+  });
+  const contextMenuView = new ContextMenuView({
+    store,
+    onConfigureFeature: (featureId) => {
+      store.selectItem(null);
+      featurePopupView.open(featureId);
+    },
+  });
   const dimensionLabelsView = new DimensionLabelsView({
     camera: sceneManager.camera,
     viewportElement: canvasContainer,
@@ -89,23 +128,48 @@ function bootstrap() {
   const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
 
-  const dragController = new DragInteractionController({
+  const updateHoverTooltip = (
+    /** @type {import('./scene/dragInteractionController.js').HoverInfo | null} */ hover,
+    /** @type {number} */ clientX,
+    /** @type {number} */ clientY
+  ) => {
+    if (!hover) {
+      hoverTooltipEl.hidden = true;
+      return;
+    }
+    hoverTooltipEl.textContent = `${hover.label} · ${hover.hint}`;
+    hoverTooltipEl.hidden = false;
+    const left = Math.min(Math.max(8, clientX + 14), Math.max(8, window.innerWidth - 220));
+    const top = Math.min(Math.max(8, clientY + 14), Math.max(8, window.innerHeight - 40));
+    hoverTooltipEl.style.left = `${left}px`;
+    hoverTooltipEl.style.top = `${top}px`;
+  };
+
+  dragController = new DragInteractionController({
     scene: sceneManager.scene,
     camera: sceneManager.camera,
     domElement: sceneManager.renderer.domElement,
     controls: sceneManager.controls,
     furnitureGroup: sceneManager.furnitureGroup,
     roomGroup: sceneManager.roomGroup,
-    onSelect: (itemId) => store.selectItem(itemId),
+    onSelect: (itemId) => {
+      if (itemId) {
+        featurePopupView.close();
+      }
+      store.selectItem(itemId);
+    },
     onMove: (itemId, rawX, rawZ) => store.updateFurniturePosition(itemId, rawX, rawZ),
     onContextMenu: (target, clientX, clientY) => contextMenuView.open(target, clientX, clientY),
+    onHover: updateHoverTooltip,
+    onSelectFeature: (feature) => {
+      if (!feature) {
+        featurePopupView.close();
+        return;
+      }
+      store.selectItem(null);
+      featurePopupView.open(feature.featureId);
+    },
   });
-
-  /** @type {import('./scene/roomBuilder.js').RoomBuildResult | null} */
-  let currentRoom = null;
-
-  /** @type {Map<string, { group: import('three').Group, signature: string }>} */
-  const meshEntries = new Map();
 
   const applyHelperVisibility = () => {
     if (!currentRoom) {
@@ -129,12 +193,7 @@ function bootstrap() {
     currentRoom = roomBuilder.build(store.getRoomConfig());
     dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
     applyHelperVisibility();
-  };
-
-  const syncSelectionBox = () => {
-    const selected = store.getSelectedItem();
-    const entry = selected ? meshEntries.get(selected.id) : undefined;
-    dragController.setSelectionObject(entry ? entry.group : null);
+    syncSelectionBox();
   };
 
   const reconcileFurnitureMeshes = () => {
@@ -182,6 +241,7 @@ function bootstrap() {
   ];
 
   // Mount UI Views
+  featurePopupView.mount();
   contextMenuView.mount();
   dimensionLabelsView.mount();
   headerView.mount();
@@ -238,8 +298,9 @@ function bootstrap() {
     for (const unsubscribe of unsubscribes) {
       unsubscribe();
     }
-    dragController.destroy();
+    dragController?.destroy();
     bugSmasher.destroy();
+    featurePopupView.destroy();
     contextMenuView.destroy();
     dimensionLabelsView.destroy();
     headerView.destroy();

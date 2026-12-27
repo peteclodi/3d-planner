@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { FurnitureType } from '../src/domain/enums.js';
+import { DrawerLayoutPreset, DrawerSizeProfile, FurnitureType } from '../src/domain/enums.js';
 import {
+  createDefaultDrawerConfig,
   createFurnitureItem,
   createPhotoLayoutItems,
   DIMENSION_LIMITS,
   FURNITURE_CATALOG,
   getCatalogItemByType,
+  isDrawerFurnitureType,
   isValidFurnitureType,
   MAX_ITEM_NAME_LENGTH,
+  sanitizeDrawerConfig,
   sanitizeHexColor,
   sanitizeItemName,
 } from '../src/domain/furnitureCatalog.js';
@@ -61,5 +64,46 @@ describe('furnitureCatalog', () => {
       FurnitureType.LAMP,
       FurnitureType.ACTIVITY_TABLE,
     ]);
+  });
+
+  it('creates and sanitizes drawer configuration for dressers and nightstands', () => {
+    expect(isDrawerFurnitureType(FurnitureType.DRESSER_3)).toBe(true);
+    expect(isDrawerFurnitureType(FurnitureType.DRESSER_TALL)).toBe(true);
+    expect(isDrawerFurnitureType(FurnitureType.NIGHTSTAND)).toBe(true);
+    expect(isDrawerFurnitureType(FurnitureType.HOUSE_BED)).toBe(false);
+
+    expect(createDefaultDrawerConfig(FurnitureType.DRESSER_3)).toEqual({
+      layout: DrawerLayoutPreset.STACKED,
+      sizeProfile: DrawerSizeProfile.UNIFORM,
+      rows: 3,
+      cols: 1,
+    });
+    expect(
+      sanitizeDrawerConfig(
+        {
+          layout: DrawerLayoutPreset.DOUBLE_WIDE,
+          sizeProfile: DrawerSizeProfile.DEEP_BOTTOM,
+          rows: 99,
+          cols: 4,
+        },
+        FurnitureType.DRESSER_3
+      )
+    ).toEqual({
+      layout: DrawerLayoutPreset.DOUBLE_WIDE,
+      sizeProfile: DrawerSizeProfile.DEEP_BOTTOM,
+      rows: 8,
+      cols: 2,
+    });
+    expect(
+      sanitizeDrawerConfig(
+        {
+          layout: DrawerLayoutPreset.SPLIT_TOP,
+          sizeProfile: DrawerSizeProfile.GRADUATED,
+          rows: 4,
+          cols: 1,
+        },
+        FurnitureType.DRESSER_TALL
+      ).cols
+    ).toBe(2);
   });
 });

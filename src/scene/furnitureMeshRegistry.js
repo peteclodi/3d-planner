@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { FurnitureType } from '../domain/enums.js';
+import { DrawerLayoutPreset, DrawerSizeProfile, FurnitureType } from '../domain/enums.js';
+import { createDefaultDrawerConfig, isDrawerFurnitureType } from '../domain/furnitureCatalog.js';
 
 /**
  * @typedef {(item: import('../domain/furnitureCatalog.js').FurnitureItem) => THREE.Group} FurnitureMeshBuilder
@@ -294,7 +295,78 @@ function buildBeanbag(item) {
 }
 
 /**
- * Builds storage/dresser/nightstand/toy-chest meshes with optional drawer handles.
+ * Computes normalized row height weights for a drawer size profile.
+ * @param {number} rows
+ * @param {import('../domain/enums.js').DrawerSizeProfileValue} sizeProfile
+ * @returns {number[]}
+ */
+function computeDrawerRowWeights(rows, sizeProfile) {
+  /** @type {number[]} */
+  const weights = [];
+  for (let i = 0; i < rows; i++) {
+    // i=0 is top row, i=rows-1 is bottom row
+    if (sizeProfile === DrawerSizeProfile.GRADUATED) {
+      weights.push(0.75 + (i / Math.max(1, rows - 1)) * 0.75);
+    } else if (sizeProfile === DrawerSizeProfile.DEEP_BOTTOM) {
+      weights.push(i === rows - 1 ? 1.8 : 1.0);
+    } else {
+      weights.push(1.0);
+    }
+  }
+  const sum = weights.reduce((acc, w) => acc + w, 0) || 1;
+  return weights.map((w) => w / sum);
+}
+
+/**
+ * Computes how many side-by-side drawer columns appear on a given row.
+ * @param {number} rowIndex
+ * @param {import('../domain/furnitureCatalog.js').DrawerConfig} cfg
+ * @returns {number}
+ */
+function getDrawerRowCols(rowIndex, cfg) {
+  if (cfg.layout === DrawerLayoutPreset.DOUBLE_WIDE) {
+    return 2;
+  }
+  if (cfg.layout === DrawerLayoutPreset.SPLIT_TOP) {
+    return rowIndex === 0 ? Math.max(2, cfg.cols) : 1;
+  }
+  if (cfg.layout === DrawerLayoutPreset.MIXED_GRID) {
+    return Math.max(1, cfg.cols);
+  }
+  return 1;
+}
+
+/**
+ * Adds one centered pull or dual pulls to a 3D drawer front panel.
+ * @param {THREE.Group} group
+ * @param {number} centerX
+ * @param {number} centerY
+ * @param {number} d
+ * @param {number} panelW
+ * @param {THREE.MeshStandardMaterial} handleMat
+ */
+function addDrawerPulls(group, centerX, centerY, d, panelW, handleMat) {
+  if (panelW >= 26) {
+    for (const side of [-1, 1]) {
+      const pull = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.min(6, panelW * 0.16), 0.9, 0.9),
+        handleMat
+      );
+      pull.position.set(centerX + side * (panelW * 0.25), centerY, d / 2 + 0.95);
+      group.add(pull);
+    }
+    return;
+  }
+  const pull = new THREE.Mesh(
+    new THREE.BoxGeometry(Math.max(2, panelW * 0.35), 0.9, 0.9),
+    handleMat
+  );
+  pull.position.set(centerX, centerY, d / 2 + 0.95);
+  group.add(pull);
+}
+
+/**
+ * Builds storage/dresser/nightstand/toy-chest meshes with configurable 3D drawer fronts and handles.
  * @type {FurnitureMeshBuilder}
  */
 function buildStorageBox(item) {
@@ -308,21 +380,41 @@ function buildStorageBox(item) {
   box.receiveShadow = true;
   group.add(box);
 
-  if (
-    type === FurnitureType.DRESSER_3 ||
-    type === FurnitureType.DRESSER_TALL ||
-    type === FurnitureType.NIGHTSTAND
-  ) {
-    const drawers =
-      type === FurnitureType.DRESSER_TALL ? 5 : type === FurnitureType.DRESSER_3 ? 3 : 2;
-    for (let i = 1; i <= drawers; i++) {
-      const dy = (h / (drawers + 0.4)) * i - 2;
-      const handle = new THREE.Mesh(
-        new THREE.BoxGeometry(w * 0.35, 1.2, 1.2),
-        new THREE.MeshStandardMaterial({ color: 0x374151, metalness: 0.6, roughness: 0.4 })
-      );
-      handle.position.set(0, dy, d / 2 + 0.5);
-      group.add(handle);
+  if (isDrawerFurnitureType(type)) {
+    const drawerCfg = item.drawerConfig ?? createDefaultDrawerConfig(type);
+    const frontColor = new THREE.Color(color);
+    const hsl = { h: 0, s: 0, l: 0 };
+    frontColor.getHSL(hsl);
+    frontColor.setHSL(hsl.h, hsl.s, hsl.l > 0.5 ? hsl.l - 0.06 : hsl.l + 0.08);
+    const frontMat = new THREE.MeshStandardMaterial({ color: frontColor, roughness: 0.6 });
+    const handleMat = new THREE.MeshStandardMaterial({
+      color: 0x374151,
+      metalness: 0.6,
+      roughness: 0.4,
+    });
+
+    const usableH = Math.max(2, h - 2.4);
+    const usableW = Math.max(2, w - 2.0);
+    const gap = 0.7;
+    const weights = computeDrawerRowWeights(drawerCfg.rows, drawerCfg.sizeProfile);
+    let topY = h - 1.2;
+
+    for (let r = 0; r < drawerCfg.rows; r++) {
+      const rowH = weights[r] * usableH;
+      const centerY = topY - rowH / 2;
+      const rowCols = getDrawerRowCols(r, drawerCfg);
+      const cellW = usableW / rowCols;
+      const panelW = Math.max(1.2, cellW - gap);
+      const panelH = Math.max(1.2, rowH - gap);
+
+      for (let c = 0; c < rowCols; c++) {
+        const centerX = -usableW / 2 + cellW * (c + 0.5);
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(panelW, panelH, 0.7), frontMat);
+        panel.position.set(centerX, centerY, d / 2 + 0.35);
+        group.add(panel);
+        addDrawerPulls(group, centerX, centerY, d, panelW, handleMat);
+      }
+      topY -= rowH;
     }
   }
 
@@ -378,6 +470,7 @@ export class FurnitureMeshRegistry {
     group.position.set(item.x, 0, item.z);
     group.rotation.y = (item.angle * Math.PI) / 180;
     group.userData.itemId = item.id;
+    group.userData.itemName = item.name;
     return group;
   }
 }

@@ -11,7 +11,24 @@ const LONG_PRESS_MOVE_THRESHOLD_PX = 8;
  * @property {string} [itemId]
  * @property {import('../domain/enums.js').DoorIdValue} [doorId]
  * @property {import('../domain/enums.js').WallIdValue} [wallId]
+ * @property {string} [featureId]
+ * @property {string} [label]
  */
+
+/**
+ * @typedef {Object} FeatureTarget
+ * @property {import('../domain/enums.js').ContextTargetKindValue} kind
+ * @property {string} featureId
+ * @property {string} label
+ */
+
+/**
+ * @typedef {Object} HoverInfo
+ * @property {string} label
+ * @property {string} hint
+ */
+
+const LEFT_CLICK_DRAG_THRESHOLD_PX = 5;
 
 /**
  * Handles direct pointer raycasting and floor-plane dragging of 3D furniture meshes,
@@ -30,6 +47,8 @@ export class DragInteractionController {
    * @param {(itemId: string | null) => void} options.onSelect
    * @param {(itemId: string, rawX: number, rawZ: number) => void} options.onMove
    * @param {(target: ContextTarget, clientX: number, clientY: number) => void} [options.onContextMenu]
+   * @param {(hover: HoverInfo | null, clientX: number, clientY: number) => void} [options.onHover]
+   * @param {(feature: FeatureTarget | null, clientX: number, clientY: number) => void} [options.onSelectFeature]
    */
   constructor({
     scene,
@@ -41,6 +60,8 @@ export class DragInteractionController {
     onSelect,
     onMove,
     onContextMenu,
+    onHover,
+    onSelectFeature,
   }) {
     this.scene = scene;
     this.camera = camera;
@@ -51,6 +72,8 @@ export class DragInteractionController {
     this.onSelect = onSelect;
     this.onMove = onMove;
     this.onContextMenu = onContextMenu ?? null;
+    this.onHover = onHover ?? null;
+    this.onSelectFeature = onSelectFeature ?? null;
 
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
@@ -66,6 +89,8 @@ export class DragInteractionController {
     this.activePointers = new Set();
     /** @type {{ x: number, y: number } | null} */
     this.rightDownPos = null;
+    /** @type {{ x: number, y: number } | null} */
+    this.leftDownPos = null;
     /** @type {number | null} */
     this.longPressTimer = null;
     /** @type {{ x: number, y: number } | null} */
@@ -108,6 +133,7 @@ export class DragInteractionController {
       const hits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
       if (hits.length === 0) {
         this.onSelect(null);
+        this.leftDownPos = { x: event.clientX, y: event.clientY };
         return;
       }
 
@@ -120,6 +146,9 @@ export class DragInteractionController {
         return;
       }
 
+      this.leftDownPos = null;
+      this.onSelectFeature?.(null, event.clientX, event.clientY);
+      this.onHover?.(null, event.clientX, event.clientY);
       this.onSelect(itemId);
       this.draggingItemId = itemId;
       this.draggingObject = obj;
@@ -143,6 +172,13 @@ export class DragInteractionController {
       }
 
       if (!this.draggingItemId || !this.draggingObject) {
+        if (this.onHover && event.buttons === 0) {
+          const hoverInfo = this.pickHoverInfoAt(event.clientX, event.clientY);
+          this.onHover(hoverInfo, event.clientX, event.clientY);
+          if (this.domElement.style) {
+            this.domElement.style.cursor = hoverInfo ? 'pointer' : '';
+          }
+        }
         return;
       }
       this.updatePointer(event);
@@ -173,6 +209,17 @@ export class DragInteractionController {
         }
         return;
       }
+      if (event.button === 0 && this.leftDownPos) {
+        const dist = Math.hypot(
+          event.clientX - this.leftDownPos.x,
+          event.clientY - this.leftDownPos.y
+        );
+        this.leftDownPos = null;
+        if (dist <= LEFT_CLICK_DRAG_THRESHOLD_PX && this.onSelectFeature) {
+          const feature = this.pickFeatureTargetAt(event.clientX, event.clientY);
+          this.onSelectFeature(feature, event.clientX, event.clientY);
+        }
+      }
       this.cancelFurnitureDrag();
     };
 
@@ -181,7 +228,17 @@ export class DragInteractionController {
       this.activePointers.delete(event.pointerId);
       this.cancelLongPress();
       this.rightDownPos = null;
+      this.leftDownPos = null;
+      this.onHover?.(null, 0, 0);
       this.cancelFurnitureDrag();
+    };
+
+    /** @private */
+    this.handlePointerLeave = () => {
+      this.onHover?.(null, 0, 0);
+      if (this.domElement.style) {
+        this.domElement.style.cursor = '';
+      }
     };
 
     /** @private */
@@ -191,6 +248,7 @@ export class DragInteractionController {
 
     this.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.domElement.addEventListener('pointermove', this.handlePointerMove);
+    this.domElement.addEventListener('pointerleave', this.handlePointerLeave);
     this.domElement.addEventListener('contextmenu', this.handleContextMenu);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerCancel);
@@ -275,18 +333,108 @@ export class DragInteractionController {
         if (!hit.object.visible) {
           continue;
         }
-        /** @type {THREE.Object3D | null} */
-        let cursor = hit.object;
-        while (cursor && cursor !== this.roomGroup) {
-          if (cursor.userData.contextTarget) {
-            return /** @type {ContextTarget} */ (cursor.userData.contextTarget);
-          }
-          cursor = cursor.parent;
+        const matched = this.findRoomContextTarget(hit.object);
+        if (matched) {
+          return matched;
         }
       }
     }
 
     return { kind: ContextTargetKind.ROOM };
+  }
+
+  /**
+   * Walks up from a hit room mesh to find its nearest non-wall feature or context target.
+   * @private
+   * @param {THREE.Object3D} startObj
+   * @returns {ContextTarget | null}
+   */
+  findRoomContextTarget(startObj) {
+    /** @type {THREE.Object3D | null} */
+    let cursor = startObj;
+    /** @type {ContextTarget | null} */
+    let foundFeature = null;
+    while (cursor && cursor !== this.roomGroup) {
+      const ft = /** @type {FeatureTarget | undefined} */ (cursor.userData.featureTarget);
+      if (ft && !ft.featureId.startsWith('wall_') && !ft.featureId.endsWith('_door')) {
+        return /** @type {ContextTarget} */ (ft);
+      }
+      if (ft && !foundFeature) {
+        foundFeature = /** @type {ContextTarget} */ (ft);
+      }
+      if (cursor.userData.contextTarget) {
+        return /** @type {ContextTarget} */ (cursor.userData.contextTarget);
+      }
+      cursor = cursor.parent;
+    }
+    return foundFeature;
+  }
+
+  /**
+   * Raycasts visible room geometry to find the closest selectable feature target.
+   * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {FeatureTarget | null}
+   */
+  pickFeatureTargetAt(clientX, clientY) {
+    if (!this.roomGroup) {
+      return null;
+    }
+    const rect = this.domElement.getBoundingClientRect();
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    const roomHits = this.raycaster.intersectObjects(this.roomGroup.children, true);
+    for (const hit of roomHits) {
+      if (!hit.object.visible) {
+        continue;
+      }
+      /** @type {THREE.Object3D | null} */
+      let cursor = hit.object;
+      while (cursor && cursor !== this.roomGroup) {
+        if (cursor.userData.featureTarget) {
+          return /** @type {FeatureTarget} */ (cursor.userData.featureTarget);
+        }
+        cursor = cursor.parent;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Raycasts furniture and visible room features for hover tooltip feedback.
+   * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {HoverInfo | null}
+   */
+  pickHoverInfoAt(clientX, clientY) {
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    const furnitureHits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
+    if (furnitureHits.length > 0) {
+      let obj = furnitureHits[0].object;
+      while (obj.parent && obj.parent !== this.furnitureGroup) {
+        obj = obj.parent;
+      }
+      if (typeof obj.userData.itemName === 'string') {
+        return { label: obj.userData.itemName, hint: 'Drag to move' };
+      }
+    }
+
+    const feature = this.pickFeatureTargetAt(clientX, clientY);
+    if (feature) {
+      return { label: feature.label, hint: 'Click to configure' };
+    }
+    return null;
   }
 
   /**
@@ -319,6 +467,7 @@ export class DragInteractionController {
     this.cancelLongPress();
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.domElement.removeEventListener('pointermove', this.handlePointerMove);
+    this.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
     this.domElement.removeEventListener('contextmenu', this.handleContextMenu);
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('pointercancel', this.handlePointerCancel);

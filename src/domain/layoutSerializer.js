@@ -9,7 +9,9 @@ import { createRoomConfig } from './roomConfig.js';
 export const LAYOUT_SCHEMA_VERSION = 1;
 export const MAX_IMPORT_BYTES = 1024 * 1024; // 1 MB
 export const MAX_FURNITURE_ITEMS = 200;
+export const MAX_SAVED_COLORS = 32;
 
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
@@ -17,10 +19,11 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
  * @property {number} version
  * @property {import('./roomConfig.js').RoomConfig} cfg
  * @property {Array<Omit<import('./furnitureCatalog.js').FurnitureItem, 'id'>>} furniture
+ * @property {string[]} [savedColors]
  */
 
 /**
- * @typedef {{ ok: true, data: { cfg: import('./roomConfig.js').RoomConfig, furniture: import('./furnitureCatalog.js').FurnitureItem[] } }
+ * @typedef {{ ok: true, data: { cfg: import('./roomConfig.js').RoomConfig, furniture: import('./furnitureCatalog.js').FurnitureItem[], savedColors: string[] } }
  *   | { ok: false, error: string }} LayoutParseResult
  */
 
@@ -47,18 +50,43 @@ function safeJsonReviver(key, value) {
 }
 
 /**
- * Serializes room configuration and furniture items into formatted JSON.
+ * Sanitizes an imported list of saved hex colors (deduplicated, capped at MAX_SAVED_COLORS).
+ * @param {unknown} rawColors
+ * @returns {string[]}
+ */
+function sanitizeSavedColors(rawColors) {
+  if (!Array.isArray(rawColors)) {
+    return [];
+  }
+  /** @type {Set<string>} */
+  const out = new Set();
+  for (const entry of rawColors) {
+    if (typeof entry === 'string' && HEX_COLOR_PATTERN.test(entry.trim())) {
+      out.add(entry.trim().toLowerCase());
+      if (out.size >= MAX_SAVED_COLORS) {
+        break;
+      }
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * Serializes room configuration, furniture items, and optional saved room color presets into formatted JSON.
  * Strips runtime-only identifiers.
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
  * @param {ReadonlyArray<import('./furnitureCatalog.js').FurnitureItem>} furnitureItems
+ * @param {ReadonlyArray<string>} [savedColors=[]]
  * @returns {string}
  */
-export function serializeLayout(roomConfig, furnitureItems) {
+export function serializeLayout(roomConfig, furnitureItems, savedColors = []) {
+  const safeColors = sanitizeSavedColors(savedColors);
   /** @type {SerializedLayout} */
   const payload = {
     version: LAYOUT_SCHEMA_VERSION,
     cfg: { ...roomConfig },
     furniture: furnitureItems.map(({ id: _id, ...rest }) => rest),
+    ...(safeColors.length > 0 ? { savedColors: safeColors } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -98,6 +126,9 @@ function sanitizeImportedFurnitureItem(rawEntry, roomConfig) {
       d: finiteOrFallback(rawEntry.d, catalogDef.d),
       h: finiteOrFallback(rawEntry.h, catalogDef.h),
       color: typeof rawEntry.color === 'string' ? rawEntry.color : catalogDef.color,
+      drawerConfig: /** @type {import('./furnitureCatalog.js').DrawerConfig | undefined} */ (
+        rawEntry.drawerConfig
+      ),
     },
     {
       x: finiteOrFallback(rawEntry.x, roomConfig.width / 2),
@@ -158,5 +189,6 @@ export function parseAndValidateLayout(jsonText) {
     }
   }
 
-  return { ok: true, data: { cfg, furniture } };
+  const savedColors = sanitizeSavedColors(parsed.savedColors);
+  return { ok: true, data: { cfg, furniture, savedColors } };
 }

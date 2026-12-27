@@ -79,7 +79,40 @@ export const ContextTargetKind = Object.freeze({
   FURNITURE: 'furniture',
   DOOR: 'door',
   WALL: 'wall',
+  FEATURE: 'feature',
   ROOM: 'room',
+});
+
+export const FeatureId = Object.freeze({
+  ENTRY_DOOR: 'entry_door',
+  CLOSET_DOOR: 'closet_door',
+  GLASS_BLOCK: 'glass_block',
+  NORTH_WINDOW: 'north_window',
+  BOOKCASE: 'bookcase',
+  RADIATOR: 'radiator',
+  WALL_NORTH: 'wall_north',
+  WALL_SOUTH: 'wall_south',
+  WALL_EAST: 'wall_east',
+  WALL_WEST: 'wall_west',
+});
+
+export const GlassBlockLayout = Object.freeze({
+  GRID: 'grid',
+  STAGGERED: 'staggered',
+  BORDERED: 'bordered',
+});
+
+export const DrawerLayoutPreset = Object.freeze({
+  STACKED: 'stacked',
+  DOUBLE_WIDE: 'double_wide',
+  SPLIT_TOP: 'split_top',
+  MIXED_GRID: 'mixed_grid',
+});
+
+export const DrawerSizeProfile = Object.freeze({
+  UNIFORM: 'uniform',
+  GRADUATED: 'graduated',
+  DEEP_BOTTOM: 'deep_bottom',
 });
 
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
@@ -93,3 +126,7 @@ export const ContextTargetKind = Object.freeze({
 /** @typedef {typeof DoorId[keyof typeof DoorId]} DoorIdValue */
 /** @typedef {typeof WallId[keyof typeof WallId]} WallIdValue */
 /** @typedef {typeof ContextTargetKind[keyof typeof ContextTargetKind]} ContextTargetKindValue */
+/** @typedef {typeof FeatureId[keyof typeof FeatureId]} FeatureIdValue */
+/** @typedef {typeof GlassBlockLayout[keyof typeof GlassBlockLayout]} GlassBlockLayoutValue */
+/** @typedef {typeof DrawerLayoutPreset[keyof typeof DrawerLayoutPreset]} DrawerLayoutPresetValue */
+/** @typedef {typeof DrawerSizeProfile[keyof typeof DrawerSizeProfile]} DrawerSizeProfileValue */

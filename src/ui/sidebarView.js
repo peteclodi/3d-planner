@@ -5,18 +5,21 @@ import {
   FEATURE_SLIDER_SPECS,
   ROOM_SLIDER_SPECS,
 } from '../domain/roomConfig.js';
+import { renderColorPresets } from './colorPresetsControl.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
+import { createInlineSliderControl } from './sliderControl.js';
 
 const TAB_ORDER = Object.freeze([SidebarTab.FURNITURE, SidebarTab.ROOM, SidebarTab.FEATURES]);
 
 /**
- * @type {ReadonlyArray<{ id: string, key: 'doorHinge' | 'doorSwing' | 'closetHinge' | 'closetSwing' }>}
+ * @type {ReadonlyArray<{ id: string, key: 'doorHinge' | 'doorSwing' | 'closetHinge' | 'closetSwing' | 'gbLayout' }>}
  */
 const DOOR_SELECT_BINDINGS = Object.freeze([
   { id: 'cfg-door-hinge', key: 'doorHinge' },
   { id: 'cfg-door-swing', key: 'doorSwing' },
   { id: 'cfg-closet-hinge', key: 'closetHinge' },
   { id: 'cfg-closet-swing', key: 'closetSwing' },
+  { id: 'cfg-gb-layout', key: 'gbLayout' },
 ]);
 
 /**
@@ -60,10 +63,12 @@ export class SidebarView {
     this.onItemAdded = onItemAdded ?? null;
     /** @type {Array<() => void>} */
     this.cleanups = [];
-    /** @type {Map<string, { rangeInput: HTMLInputElement, numberInput: HTMLInputElement, spec: import('../domain/roomConfig.js').SliderSpec }>} */
-    this.sliderControls = new Map();
+    /** @type {Array<() => void>} */
+    this.sliderSyncs = [];
     /** @type {Map<string, { input: HTMLInputElement, resetBtn: HTMLButtonElement }>} */
     this.wallColorControls = new Map();
+    /** @type {HTMLElement | null} */
+    this.roomColorPresetsEl = null;
   }
 
   mount() {
@@ -81,8 +86,14 @@ export class SidebarView {
       this.syncSliderValues();
       this.syncDoorControls();
       this.syncWallColorControls();
+      this.syncRoomColorPresets();
     };
-    this.cleanups.push(this.store.subscribe(StoreEvent.ROOM_CHANGED, syncRoomControls));
+    const syncPresetsOnly = () => this.syncRoomColorPresets();
+    this.cleanups.push(
+      this.store.subscribe(StoreEvent.ROOM_CHANGED, syncRoomControls),
+      this.store.subscribe(StoreEvent.FURNITURE_CHANGED, syncPresetsOnly),
+      this.store.subscribe(StoreEvent.SELECTION_CHANGED, syncPresetsOnly)
+    );
     syncRoomControls();
   }
 
@@ -438,133 +449,17 @@ export class SidebarView {
     const cfg = this.store.getRoomConfig();
 
     for (const spec of specs) {
-      const { group, rangeInput, numberInput } = this.createSliderControl(spec, cfg[spec.key]);
-      this.sliderControls.set(spec.key, { rangeInput, numberInput, spec });
-      container.appendChild(group);
+      const control = createInlineSliderControl({
+        spec,
+        initialValue: cfg[spec.key],
+        idPrefix: 'slider',
+        onChange: (value) => this.store.updateRoomConfig(spec.key, value),
+        getCurrentValue: () => this.store.getRoomConfig()[spec.key],
+      });
+      this.sliderSyncs.push(() => control.sync());
+      this.cleanups.push(() => control.destroy());
+      container.appendChild(control.group);
     }
-  }
-
-  /**
-   * @private
-   * @param {import('../domain/roomConfig.js').SliderSpec} spec
-   * @param {number} initialValue
-   * @returns {{ group: HTMLElement, rangeInput: HTMLInputElement, numberInput: HTMLInputElement }}
-   */
-  createSliderControl(spec, initialValue) {
-    const rangeId = `slider-${spec.key}`;
-    const numberId = `slider-input-${spec.key}`;
-    const unit = spec.unit !== undefined ? spec.unit : '"';
-    const unitLabel = spec.unitLabel ?? 'inches';
-
-    const labelEl = createElement('label', {
-      className: 'slider-label',
-      textContent: spec.label,
-      attrs: { for: rangeId },
-    });
-
-    const numberInput = /** @type {HTMLInputElement} */ (
-      createElement('input', {
-        className: 'slider-number-input',
-        attrs: {
-          id: numberId,
-          type: 'number',
-          min: String(spec.min),
-          max: String(spec.max),
-          step: String(spec.step),
-          value: String(initialValue),
-          inputmode: 'decimal',
-          'aria-label': `${spec.label} (${unitLabel})`,
-        },
-      })
-    );
-
-    const valueChildren = unit
-      ? [
-          numberInput,
-          createElement('span', {
-            className: 'slider-unit',
-            textContent: unit,
-            attrs: { 'aria-hidden': 'true' },
-          }),
-        ]
-      : [numberInput];
-    const valueWrap = createElement('span', { className: 'slider-value-edit' }, valueChildren);
-
-    const rangeInput = /** @type {HTMLInputElement} */ (
-      createElement('input', {
-        className: 'range-input',
-        attrs: {
-          id: rangeId,
-          type: 'range',
-          min: String(spec.min),
-          max: String(spec.max),
-          step: String(spec.step),
-          value: String(initialValue),
-        },
-      })
-    );
-
-    const syncFromStore = () => {
-      const current = this.store.getRoomConfig()[spec.key];
-      rangeInput.value = String(current);
-      numberInput.value = String(current);
-    };
-
-    const onRangeInput = () => {
-      const nextVal = Number(rangeInput.value);
-      numberInput.value = String(nextVal);
-      this.store.updateRoomConfig(spec.key, nextVal);
-    };
-
-    const onNumberInput = () => {
-      const trimmed = numberInput.value.trim();
-      if (trimmed === '') {
-        return;
-      }
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed) && parsed >= spec.min && parsed <= spec.max) {
-        rangeInput.value = String(parsed);
-        this.store.updateRoomConfig(spec.key, parsed);
-      }
-    };
-
-    const commitNumberInput = () => {
-      const trimmed = numberInput.value.trim();
-      const parsed = Number(trimmed);
-      if (trimmed !== '' && Number.isFinite(parsed)) {
-        this.store.updateRoomConfig(spec.key, parsed);
-      }
-      syncFromStore();
-    };
-
-    const onNumberKeyDown = (/** @type {KeyboardEvent} */ event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        commitNumberInput();
-      } else if (event.key === 'Escape') {
-        syncFromStore();
-        numberInput.blur();
-      }
-    };
-
-    rangeInput.addEventListener('input', onRangeInput);
-    numberInput.addEventListener('input', onNumberInput);
-    numberInput.addEventListener('change', commitNumberInput);
-    numberInput.addEventListener('blur', commitNumberInput);
-    numberInput.addEventListener('keydown', onNumberKeyDown);
-    this.cleanups.push(
-      () => rangeInput.removeEventListener('input', onRangeInput),
-      () => numberInput.removeEventListener('input', onNumberInput),
-      () => numberInput.removeEventListener('change', commitNumberInput),
-      () => numberInput.removeEventListener('blur', commitNumberInput),
-      () => numberInput.removeEventListener('keydown', onNumberKeyDown)
-    );
-
-    const group = createElement('div', { className: 'slider-group' }, [
-      createElement('div', { className: 'slider-header' }, [labelEl, valueWrap]),
-      rangeInput,
-    ]);
-    return { group, rangeInput, numberInput };
   }
 
   /**
@@ -595,6 +490,7 @@ export class SidebarView {
    */
   mountWallColorControls() {
     const container = mustGetElement('wall-color-controls');
+    this.roomColorPresetsEl = mustGetElement('room-color-presets');
     clearElement(container);
     const cfg = this.store.getRoomConfig();
 
@@ -660,14 +556,30 @@ export class SidebarView {
   /**
    * @private
    */
+  syncRoomColorPresets() {
+    if (!this.roomColorPresetsEl) {
+      return;
+    }
+    const selected = this.store.getSelectedItem();
+    renderColorPresets(
+      this.roomColorPresetsEl,
+      this.store.getRoomColorPresets(),
+      selected?.color ?? '',
+      (hex) => {
+        if (this.store.getSelectedItem()) {
+          this.store.updateSelectedColor(hex);
+        }
+      },
+      'Room color preset'
+    );
+  }
+
+  /**
+   * @private
+   */
   syncSliderValues() {
-    const cfg = this.store.getRoomConfig();
-    for (const [key, { rangeInput, numberInput }] of this.sliderControls.entries()) {
-      const value = cfg[/** @type {import('../domain/roomConfig.js').RoomConfigKey} */ (key)];
-      rangeInput.value = String(value);
-      if (document.activeElement !== numberInput) {
-        numberInput.value = String(value);
-      }
+    for (const sync of this.sliderSyncs) {
+      sync();
     }
   }
 
@@ -676,7 +588,8 @@ export class SidebarView {
       cleanup();
     }
     this.cleanups = [];
-    this.sliderControls.clear();
+    this.sliderSyncs = [];
     this.wallColorControls.clear();
+    this.roomColorPresetsEl = null;
   }
 }

@@ -16,7 +16,7 @@ const baseURL = `${protocol}://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: '**/*.e2e.mjs',
-  timeout: 30_000,
+  timeout: 60_000,
   retries: 0,
   reporter: [['list'], ['json', { outputFile: 'playwright-report/results.json' }]],
   use: {

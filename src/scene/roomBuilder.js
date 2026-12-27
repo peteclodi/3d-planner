@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FeatureId } from '../domain/enums.js';
 import { formatDecimalFeet } from '../domain/geometryMath.js';
 import { disposeObject3D } from './disposeUtils.js';
 import { addSwingArc, buildFloorGrid, createWallMaterial } from './roomHelpersBuilder.js';
@@ -22,6 +23,7 @@ import {
  * @property {THREE.Group} gridHelper
  * @property {THREE.Line[]} swingObjects
  * @property {DimensionAnchor[]} dimensionAnchors
+ * @property {Map<string, THREE.Object3D>} featureGroups
  */
 
 /**
@@ -84,7 +86,7 @@ export class RoomBuilder {
     const gridHelper = buildFloorGrid(width, length);
     this.helpersGroup.add(gridHelper);
 
-    const northWall = buildNorthWall({
+    const northResult = buildNorthWall({
       cfg,
       width,
       ceilingH,
@@ -96,7 +98,7 @@ export class RoomBuilder {
       wallMat: northWallMat,
       trimMat,
     });
-    this.roomGroup.add(northWall);
+    this.roomGroup.add(northResult.wall);
 
     const southWall = buildSouthWall({
       width,
@@ -164,6 +166,25 @@ export class RoomBuilder {
     });
     this.roomGroup.add(flatCeil, slopeCeil);
 
+    const closetSouthZ = length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB;
+    const closetCenterZ = closetSouthZ - cfg.closetWidth / 2;
+    const entryCenterZ = length - cfg.doorFromSouth - cfg.doorWidth / 2;
+    const closetLabelY = Math.min(cfg.closetHeight, kneeWallH - 2) + 5;
+    const entryLabelY = Math.min(cfg.doorHeight, ceilingH - 2) + 5;
+
+    /** @type {Map<string, THREE.Object3D>} */
+    const featureGroups = new Map();
+    featureGroups.set(FeatureId.ENTRY_DOOR, eastResult.entryDoorGroup);
+    featureGroups.set(FeatureId.CLOSET_DOOR, westResult.closetDoorGroup);
+    featureGroups.set(FeatureId.GLASS_BLOCK, westResult.glassBlockGroup);
+    featureGroups.set(FeatureId.NORTH_WINDOW, northResult.northWindowGroup);
+    featureGroups.set(FeatureId.BOOKCASE, westResult.bookcaseGroup);
+    featureGroups.set(FeatureId.RADIATOR, northResult.radiatorGroup);
+    featureGroups.set(FeatureId.WALL_NORTH, northResult.wall);
+    featureGroups.set(FeatureId.WALL_SOUTH, southWall);
+    featureGroups.set(FeatureId.WALL_EAST, eastResult.group);
+    featureGroups.set(FeatureId.WALL_WEST, westResult.group);
+
     /** @type {DimensionAnchor[]} */
     const dimensionAnchors = [
       {
@@ -182,11 +203,19 @@ export class RoomBuilder {
         text: `Ceiling: ${formatDecimalFeet(ceilingH)}`,
         pos: new THREE.Vector3(width - 6, ceilingH + 6, 8),
       },
+      {
+        text: 'Closet Door',
+        pos: new THREE.Vector3(2, closetLabelY, closetCenterZ),
+      },
+      {
+        text: 'Entry Door',
+        pos: new THREE.Vector3(width - 2, entryLabelY, entryCenterZ),
+      },
     ];
 
     return {
       wallMeshes: {
-        north: northWall,
+        north: northResult.wall,
         south: southWall,
         east: eastResult.group,
         west: westResult.group,
@@ -196,6 +225,7 @@ export class RoomBuilder {
       gridHelper,
       swingObjects,
       dimensionAnchors,
+      featureGroups,
     };
   }
 
