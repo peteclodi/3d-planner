@@ -1,0 +1,91 @@
+name: Deploy Hosting
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'src/**'
+      - 'public/**'
+      - 'vendor/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.js'
+      - 'firebase.json'
+      - '.firebaserc'
+      - 'scripts/write-bug-smasher-config.mjs'
+      - '!**/*.test.js'
+      - '!**/*.spec.js'
+      - '!**/*.test.ts'
+      - '!**/*.spec.ts'
+      - '!**/*.stories.js'
+      - '!**/*.stories.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-hosting-three-d-planner
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy Firebase Hosting
+    needs: ci
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
+      vars.GCP_DEPLOY_SERVICE_ACCOUNT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Authenticate to Google Cloud via OIDC/WIF
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Download built dist bundle
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-bundle
+          path: dist
+
+      - name: Build production bundle (fallback)
+        run: |
+          if [[ ! -f dist/index.html ]]; then
+            npm ci
+            npm run build
+          fi
+
+      - name: Write Bug Smasher runtime config
+        env:
+          BUG_SMASHER_ENVIRONMENT: production
+          BUG_SMASHER_ENDPOINT: ${{ vars.BUG_SMASHER_ENDPOINT }}
+          BUG_SMASHER_PROJECT_ID: ${{ vars.BUG_SMASHER_PROJECT_ID }}
+          BUG_SMASHER_INGEST_KEY: ${{ secrets.BUG_SMASHER_INGEST_KEY }}
+        run: node scripts/write-bug-smasher-config.mjs dist/bug-smasher-config.json
+
+      - name: Deploy Firebase Hosting
+        run: >-
+          npx -y firebase-tools@latest deploy
+          --only hosting
+          --project three-d-planner-c9d93
+          --non-interactive
