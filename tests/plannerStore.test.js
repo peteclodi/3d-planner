@@ -10,6 +10,10 @@ import {
   WallId,
 } from '../src/domain/enums.js';
 import { getCatalogItemByType } from '../src/domain/furnitureCatalog.js';
+import {
+  computeObbOverlapMtv,
+  NORTH_RADIATOR_LOUVER_PROJECTION,
+} from '../src/domain/geometryMath.js';
 import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 import { PlannerStore } from '../src/state/plannerStore.js';
 
@@ -60,7 +64,10 @@ describe('PlannerStore', () => {
 
     const moved = store.getFurnitureItems()[0];
     expect(moved.x).toBe(60);
-    expect(moved.z).toBe(4);
+    // Nightstand depth is 16" (halfD=8"); north radiator solid edge is 3.5 + 0.3 = 3.8"
+    expect(moved.z).toBeCloseTo(
+      DEFAULT_ROOM_CONFIG.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION + 8
+    );
   });
 
   it('recomputes clearance warnings when items or room config change', () => {
@@ -169,13 +176,69 @@ describe('PlannerStore', () => {
     expect(store.getSelectedItem()?.x).toBe(23);
     expect(store.getSelectedItem()?.z).toBe(25);
 
-    // Clamps to wall margin (4") and ignores invalid deltas/missing ids
+    // Clamps to wall/baseboard bounds (dresser 34x18 -> minX=17, minZ=12.8)
+    const minX = 17;
+    const minZ = DEFAULT_ROOM_CONFIG.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION + 9;
     store.updateFurniturePosition(item.id, 4, 4);
     store.nudgeSelected(-1, -1);
-    expect(store.getSelectedItem()?.x).toBe(4);
-    expect(store.getSelectedItem()?.z).toBe(4);
+    expect(store.getSelectedItem()?.x).toBe(minX);
+    expect(store.getSelectedItem()?.z).toBeCloseTo(minZ);
     store.nudgeFurnitureById('missing', 1, 0);
     store.nudgeFurnitureById(item.id, Number.NaN, 0);
-    expect(store.getSelectedItem()?.x).toBe(4);
+    expect(store.getSelectedItem()?.x).toBe(minX);
+  });
+
+  it('prevents beds from clipping through the baseboard radiator, walls, or other solid items', () => {
+    const store = createStore();
+    const bedDef = getCatalogItemByType(FurnitureType.HOUSE_BED);
+    const dresserDef = getCatalogItemByType(FurnitureType.DRESSER_3);
+    const rugDef = getCatalogItemByType(FurnitureType.RUG);
+    if (!bedDef || !dresserDef || !rugDef) {
+      return;
+    }
+
+    const bed = store.addFurniture(bedDef, { x: 54, z: 10, angle: 0 });
+    const expectedMinZ = DEFAULT_ROOM_CONFIG.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION + 39;
+    expect(bed.z).toBeCloseTo(expectedMinZ);
+    expect(store.getWarnings().some((w) => w.ruleId === 'radiator')).toBe(true);
+
+    // Rotate near the north radiator: center pushes in if needed so footprint stays clear
+    store.rotateFurnitureById(bed.id, 90);
+    expect(store.getFurnitureItems()[0].z).toBeGreaterThanOrEqual(
+      DEFAULT_ROOM_CONFIG.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION + 21 - 1e-4
+    );
+
+    // Placing a solid dresser on top of the bed separates them without overlap
+    const dresser = store.addFurniture(dresserDef, {
+      x: store.getFurnitureItems()[0].x,
+      z: store.getFurnitureItems()[0].z,
+      angle: 0,
+    });
+    expect(computeObbOverlapMtv(store.getFurnitureItems()[0], dresser)).toBeNull();
+
+    // Rugs are exempt from furniture-to-furniture collision
+    const rug = store.addFurniture(rugDef, {
+      x: store.getFurnitureItems()[0].x,
+      z: store.getFurnitureItems()[0].z,
+      angle: 0,
+    });
+    expect(rug.x).toBe(store.getFurnitureItems()[0].x);
+
+    // Shrinking room width re-clamps items inside the room
+    store.updateRoomConfig('width', 84);
+    for (const item of store.getFurnitureItems()) {
+      expect(item.x).toBeLessThanOrEqual(84);
+    }
+  });
+
+  it('synchronizes linked glass block configuration fields in the store', () => {
+    const store = createStore();
+    store.updateRoomConfig('gbCols', 3);
+    expect(store.getRoomConfig().gbWidth).toBe(18);
+    store.updateRoomConfig('gbBlockSize', 8);
+    expect(store.getRoomConfig().gbWidth).toBe(24);
+    expect(store.getRoomConfig().gbHeight).toBe(32);
+    store.updateRoomConfig('gbWidth', 40);
+    expect(store.getRoomConfig().gbCols).toBe(5);
   });
 });

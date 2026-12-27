@@ -257,13 +257,13 @@ export function createPhotoLayoutItems() {
   /** @type {FurnitureItem[]} */
   const items = [];
   if (houseBed) {
-    items.push(createFurnitureItem(houseBed, { x: 60, z: 44, angle: 0 }));
+    items.push(createFurnitureItem(houseBed, { x: 56, z: 44, angle: 0 }));
   }
   if (lamp) {
     items.push(createFurnitureItem(lamp, { x: 16, z: 16, angle: 0 }));
   }
   if (activityTable) {
-    items.push(createFurnitureItem(activityTable, { x: 92, z: 20, angle: -25 }));
+    items.push(createFurnitureItem(activityTable, { x: 94, z: 20, angle: -25 }));
   }
   return items;
 }

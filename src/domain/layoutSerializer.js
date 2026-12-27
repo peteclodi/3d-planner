@@ -3,7 +3,7 @@ import {
   getCatalogItemByType,
   isValidFurnitureType,
 } from './furnitureCatalog.js';
-import { clampPositionToRoom } from './geometryMath.js';
+import { clampItemToRoomBounds } from './geometryMath.js';
 import { createRoomConfig } from './roomConfig.js';
 
 export const LAYOUT_SCHEMA_VERSION = 1;
@@ -90,14 +90,7 @@ function sanitizeImportedFurnitureItem(rawEntry, roomConfig) {
     return null;
   }
 
-  const clampedPos = clampPositionToRoom(
-    finiteOrFallback(rawEntry.x, roomConfig.width / 2),
-    finiteOrFallback(rawEntry.z, roomConfig.length / 2),
-    roomConfig,
-    4
-  );
-
-  return createFurnitureItem(
+  const item = createFurnitureItem(
     {
       type: rawEntry.type,
       name: typeof rawEntry.name === 'string' ? rawEntry.name : catalogDef.name,
@@ -107,11 +100,13 @@ function sanitizeImportedFurnitureItem(rawEntry, roomConfig) {
       color: typeof rawEntry.color === 'string' ? rawEntry.color : catalogDef.color,
     },
     {
-      x: clampedPos.x,
-      z: clampedPos.z,
+      x: finiteOrFallback(rawEntry.x, roomConfig.width / 2),
+      z: finiteOrFallback(rawEntry.z, roomConfig.length / 2),
       angle: finiteOrFallback(rawEntry.angle, 0),
     }
   );
+  const clampedPos = clampItemToRoomBounds(item, roomConfig);
+  return { ...item, x: clampedPos.x, z: clampedPos.z };
 }
 
 /**

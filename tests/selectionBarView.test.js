@@ -23,7 +23,7 @@ function setupSelectionBarDom(doc) {
     nudgeDownBtn: doc.registerElement('btn-nudge-down', 'button'),
     nudgeRightBtn: doc.registerElement('btn-nudge-right', 'button'),
     angleInput: doc.registerElement('sel-angle', 'input'),
-    angleValEl: doc.registerElement('sel-angle-val', 'span'),
+    angleNumberInput: doc.registerElement('sel-angle-input', 'input'),
     colorInput: doc.registerElement('sel-color', 'input'),
     rotateBtn: doc.registerElement('btn-rotate-selected', 'button'),
     duplicateBtn: doc.registerElement('btn-duplicate-selected', 'button'),
@@ -64,6 +64,16 @@ describe('SelectionBarView', () => {
 
     dom.rotateBtn.click();
     expect(store.getSelectedItem()?.angle).toBe(90);
+
+    dom.angleNumberInput.value = '45';
+    dom.angleNumberInput.dispatchEvent(createStubEvent('input'));
+    expect(store.getSelectedItem()?.angle).toBe(45);
+    expect(dom.angleInput.value).toBe('45');
+
+    dom.angleNumberInput.value = '400';
+    dom.angleNumberInput.dispatchEvent(createStubEvent('change'));
+    expect(store.getSelectedItem()?.angle).toBe(40);
+    expect(dom.angleNumberInput.value).toBe('40');
 
     store.setSnapInches(6);
     expect(dom.nudgeStepEl.textContent).toBe('6"');

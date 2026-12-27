@@ -19,6 +19,9 @@ import { clamp } from './geometryMath.js';
  * @property {number} doorFromSouth
  * @property {import('./enums.js').DoorHingeValue} doorHinge
  * @property {import('./enums.js').DoorSwingDirectionValue} doorSwing
+ * @property {number} gbCols
+ * @property {number} gbRows
+ * @property {number} gbBlockSize
  * @property {number} gbWidth
  * @property {number} gbHeight
  * @property {number} gbSill
@@ -47,7 +50,7 @@ import { clamp } from './geometryMath.js';
  * @typedef {'width' | 'length' | 'ceilingH' | 'kneeWallH' | 'slopeRun'
  *   | 'winWidth' | 'winHeight' | 'winSill' | 'winFromEast' | 'radHeight' | 'radDepth'
  *   | 'doorWidth' | 'doorHeight' | 'doorFromSouth'
- *   | 'gbWidth' | 'gbHeight' | 'gbSill' | 'gbFromSouth'
+ *   | 'gbCols' | 'gbRows' | 'gbBlockSize' | 'gbWidth' | 'gbHeight' | 'gbSill' | 'gbFromSouth'
  *   | 'closetGapFromGB' | 'closetWidth' | 'closetHeight'
  *   | 'bookcaseGapFromCloset' | 'bookcaseWidth' | 'bookcaseHeight' | 'bookcaseSill' | 'bookcaseDepth'
  * } NumericRoomConfigKey
@@ -60,6 +63,8 @@ import { clamp } from './geometryMath.js';
  * @property {number} min
  * @property {number} max
  * @property {number} step
+ * @property {string} [unit]
+ * @property {string} [unitLabel]
  */
 
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
@@ -87,6 +92,9 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   doorHinge: DoorHinge.RIGHT,
   doorSwing: DoorSwingDirection.INWARD,
   // West Bookcase/Closet Wall (X=0)
+  gbCols: 2,
+  gbRows: 4,
+  gbBlockSize: 6,
   gbWidth: 12,
   gbHeight: 24,
   gbSill: 34,
@@ -124,8 +132,11 @@ export const ROOM_CONFIG_BOUNDS = Object.freeze({
   doorWidth: { min: 24, max: 36 },
   doorHeight: { min: 66, max: 96 },
   doorFromSouth: { min: 2, max: 48 },
-  gbWidth: { min: 8, max: 24 },
-  gbHeight: { min: 12, max: 48 },
+  gbCols: { min: 1, max: 12 },
+  gbRows: { min: 1, max: 12 },
+  gbBlockSize: { min: 4, max: 12 },
+  gbWidth: { min: 4, max: 72 },
+  gbHeight: { min: 4, max: 72 },
   gbSill: { min: 12, max: 60 },
   gbFromSouth: { min: 2, max: 36 },
   closetGapFromGB: { min: 0, max: 48 },
@@ -175,12 +186,61 @@ export const FEATURE_SLIDER_SPECS = Object.freeze([
     ...ROOM_CONFIG_BOUNDS.doorFromSouth,
     step: 1,
   },
-  { key: 'gbWidth', label: 'Glass Block Width', ...ROOM_CONFIG_BOUNDS.gbWidth, step: 1 },
+  {
+    key: 'gbCols',
+    label: 'Glass Block Columns',
+    ...ROOM_CONFIG_BOUNDS.gbCols,
+    step: 1,
+    unit: '',
+    unitLabel: 'blocks',
+  },
+  {
+    key: 'gbRows',
+    label: 'Glass Block Rows',
+    ...ROOM_CONFIG_BOUNDS.gbRows,
+    step: 1,
+    unit: '',
+    unitLabel: 'blocks',
+  },
+  {
+    key: 'gbBlockSize',
+    label: 'Glass Block Size',
+    ...ROOM_CONFIG_BOUNDS.gbBlockSize,
+    step: 0.5,
+    unit: '"',
+    unitLabel: 'inches',
+  },
+  {
+    key: 'gbWidth',
+    label: 'Glass Block Width',
+    ...ROOM_CONFIG_BOUNDS.gbWidth,
+    step: 1,
+    unit: '"',
+    unitLabel: 'inches',
+  },
+  {
+    key: 'gbHeight',
+    label: 'Glass Block Height',
+    ...ROOM_CONFIG_BOUNDS.gbHeight,
+    step: 1,
+    unit: '"',
+    unitLabel: 'inches',
+  },
+  {
+    key: 'gbSill',
+    label: 'Glass Block Sill Height',
+    ...ROOM_CONFIG_BOUNDS.gbSill,
+    step: 1,
+    unit: '"',
+    unitLabel: 'inches',
+  },
   {
     key: 'gbFromSouth',
     label: 'Glass Block from South',
     ...ROOM_CONFIG_BOUNDS.gbFromSouth,
     step: 1,
+    unit: '"',
+    unitLabel: 'inches',
   },
   { key: 'closetWidth', label: 'Closet Door Width', ...ROOM_CONFIG_BOUNDS.closetWidth, step: 1 },
   { key: 'bookcaseWidth', label: 'Bookcase Width', ...ROOM_CONFIG_BOUNDS.bookcaseWidth, step: 1 },
@@ -237,6 +297,17 @@ export function isRoomConfigKey(key) {
   return Object.prototype.hasOwnProperty.call(DEFAULT_ROOM_CONFIG, key);
 }
 
+const INTEGER_CONFIG_KEYS = new Set(['gbCols', 'gbRows']);
+
+/**
+ * Rounds a number to one decimal place.
+ * @param {number} value
+ * @returns {number}
+ */
+function roundTenth(value) {
+  return Math.round(value * 10) / 10;
+}
+
 /**
  * Validates and clamps a single numeric RoomConfig property value.
  * Falls back to the default value when input is not a finite number.
@@ -250,7 +321,8 @@ export function clampRoomConfigValue(key, value) {
     return DEFAULT_ROOM_CONFIG[key];
   }
   const bounds = ROOM_CONFIG_BOUNDS[key];
-  return clamp(num, bounds.min, bounds.max);
+  const clamped = clamp(num, bounds.min, bounds.max);
+  return INTEGER_CONFIG_KEYS.has(key) ? Math.round(clamped) : clamped;
 }
 
 /**
@@ -305,9 +377,54 @@ export function sanitizeRoomConfigValue(key, value) {
 }
 
 /**
+ * Synchronizes linked glass block window dimensions (columns, rows, block size,
+ * overall width, and overall height) after a single field changes.
+ * @param {RoomConfig} config
+ * @param {string} changedKey
+ * @returns {RoomConfig}
+ */
+export function syncGlassBlockConfig(config, changedKey) {
+  if (changedKey === 'gbCols') {
+    config.gbWidth = clampRoomConfigValue(
+      'gbWidth',
+      roundTenth(config.gbCols * config.gbBlockSize)
+    );
+  } else if (changedKey === 'gbRows') {
+    config.gbHeight = clampRoomConfigValue(
+      'gbHeight',
+      roundTenth(config.gbRows * config.gbBlockSize)
+    );
+  } else if (changedKey === 'gbBlockSize') {
+    config.gbWidth = clampRoomConfigValue(
+      'gbWidth',
+      roundTenth(config.gbCols * config.gbBlockSize)
+    );
+    config.gbHeight = clampRoomConfigValue(
+      'gbHeight',
+      roundTenth(config.gbRows * config.gbBlockSize)
+    );
+  } else if (changedKey === 'gbWidth') {
+    config.gbCols = clampRoomConfigValue('gbCols', Math.round(config.gbWidth / config.gbBlockSize));
+  } else if (changedKey === 'gbHeight') {
+    config.gbRows = clampRoomConfigValue(
+      'gbRows',
+      Math.round(config.gbHeight / config.gbBlockSize)
+    );
+  }
+
+  if (
+    (changedKey === 'gbHeight' || changedKey === 'gbRows' || changedKey === 'gbBlockSize') &&
+    config.gbSill + config.gbHeight > config.kneeWallH
+  ) {
+    config.gbSill = clampRoomConfigValue('gbSill', config.kneeWallH - config.gbHeight);
+  }
+  return config;
+}
+
+/**
  * Enforces cross-field geometric invariants on a RoomConfig in place.
- * Ensures knee wall, slope run, closet door, and north window remain valid
- * relative to overall room dimensions.
+ * Ensures knee wall, slope run, closet door, north window, and glass block
+ * window remain valid relative to overall room dimensions.
  * @param {RoomConfig} config
  * @returns {RoomConfig}
  */
@@ -318,7 +435,52 @@ export function normalizeRoomConfigInvariants(config) {
   if (config.winSill + config.winHeight > config.ceilingH) {
     config.winHeight = Math.max(1, config.ceilingH - config.winSill);
   }
+  config.gbCols = clampRoomConfigValue('gbCols', config.gbCols);
+  config.gbRows = clampRoomConfigValue('gbRows', config.gbRows);
+  const maxGbSill = Math.max(
+    ROOM_CONFIG_BOUNDS.gbSill.min,
+    config.kneeWallH - ROOM_CONFIG_BOUNDS.gbHeight.min
+  );
+  config.gbSill = Math.min(config.gbSill, maxGbSill);
+  if (config.gbSill + config.gbHeight > config.kneeWallH) {
+    config.gbHeight = Math.max(ROOM_CONFIG_BOUNDS.gbHeight.min, config.kneeWallH - config.gbSill);
+  }
   return config;
+}
+
+/**
+ * Reconciles glass block fields when importing partial/legacy overrides.
+ * @param {RoomConfig} config
+ * @param {Record<string, unknown>} overrides
+ */
+function reconcileGlassBlockOverrides(config, overrides) {
+  const has = (/** @type {string} */ k) => Object.prototype.hasOwnProperty.call(overrides, k);
+  const hasCols = has('gbCols');
+  const hasRows = has('gbRows');
+  const hasSize = has('gbBlockSize');
+  const hasWidth = has('gbWidth');
+  const hasHeight = has('gbHeight');
+
+  if (hasWidth && !hasCols) {
+    config.gbCols = clampRoomConfigValue('gbCols', Math.round(config.gbWidth / config.gbBlockSize));
+  } else if ((hasCols || hasSize) && !hasWidth) {
+    config.gbWidth = clampRoomConfigValue(
+      'gbWidth',
+      roundTenth(config.gbCols * config.gbBlockSize)
+    );
+  }
+
+  if (hasHeight && !hasRows) {
+    config.gbRows = clampRoomConfigValue(
+      'gbRows',
+      Math.round(config.gbHeight / config.gbBlockSize)
+    );
+  } else if ((hasRows || hasSize) && !hasHeight) {
+    config.gbHeight = clampRoomConfigValue(
+      'gbHeight',
+      roundTenth(config.gbRows * config.gbBlockSize)
+    );
+  }
 }
 
 /**
@@ -341,5 +503,6 @@ export function createRoomConfig(overrides) {
       mutableConfig[key] = sanitizeRoomConfigValue(key, overrides[key]);
     }
   }
+  reconcileGlassBlockOverrides(config, overrides);
   return normalizeRoomConfigInvariants(config);
 }

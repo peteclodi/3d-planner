@@ -90,4 +90,68 @@ describe('SidebarView', () => {
 
     view.destroy();
   });
+
+  it('supports inline editable slider inputs and keeps linked glass block values synced', () => {
+    const { doc } = installStubDom(vi);
+    const dom = setupSidebarDom(doc);
+    const store = new PlannerStore(new ClearanceEvaluator());
+    const view = new SidebarView({ store });
+
+    view.mount();
+
+    const widthNumber = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.roomSliders.querySelector('input[id="slider-input-width"]')
+    );
+    const widthRange = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.roomSliders.querySelector('input[id="slider-width"]')
+    );
+    expect(widthNumber).not.toBeNull();
+    widthNumber.value = '120';
+    widthNumber.dispatchEvent(createStubEvent('input'));
+    expect(store.getRoomConfig().width).toBe(120);
+    expect(widthRange.value).toBe('120');
+
+    // Out-of-range value clamps on change/blur
+    widthNumber.value = '999';
+    widthNumber.dispatchEvent(createStubEvent('change'));
+    expect(store.getRoomConfig().width).toBe(160);
+    expect(widthNumber.value).toBe('160');
+
+    // Empty input reverts to store value on blur
+    widthNumber.value = '';
+    widthNumber.dispatchEvent(createStubEvent('blur'));
+    expect(widthNumber.value).toBe('160');
+
+    // Glass block linked inputs stay synchronized
+    const gbColsInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.featureSliders.querySelector('input[id="slider-input-gbCols"]')
+    );
+    const gbBlockSizeInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.featureSliders.querySelector('input[id="slider-input-gbBlockSize"]')
+    );
+    const gbWidthInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.featureSliders.querySelector('input[id="slider-input-gbWidth"]')
+    );
+    const gbHeightInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.featureSliders.querySelector('input[id="slider-input-gbHeight"]')
+    );
+    gbColsInput.value = '3';
+    gbColsInput.dispatchEvent(createStubEvent('input'));
+    expect(store.getRoomConfig().gbWidth).toBe(18);
+    expect(gbWidthInput.value).toBe('18');
+
+    gbBlockSizeInput.value = '8';
+    gbBlockSizeInput.dispatchEvent(createStubEvent('input'));
+    expect(store.getRoomConfig().gbWidth).toBe(24);
+    expect(store.getRoomConfig().gbHeight).toBe(32);
+    expect(gbWidthInput.value).toBe('24');
+    expect(gbHeightInput.value).toBe('32');
+
+    gbWidthInput.value = '32';
+    gbWidthInput.dispatchEvent(createStubEvent('input'));
+    expect(store.getRoomConfig().gbCols).toBe(4);
+    expect(gbColsInput.value).toBe('4');
+
+    view.destroy();
+  });
 });
