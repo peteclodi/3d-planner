@@ -2,22 +2,31 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 /**
+ * @typedef {Object} SceneManagerOptions
+ * @property {() => void} [onContextLost]
+ * @property {() => void} [onContextRestored]
+ */
+
+/**
  * Owns the core Three.js renderer, scene, camera, OrbitControls, lighting,
- * top-level scene groups, resize observer, and animation loop.
+ * top-level scene groups, resize observer, context-loss handlers, and animation loop.
  */
 export class SceneManager {
   /**
    * @param {HTMLElement} container
    * @param {import('../domain/roomConfig.js').RoomConfig} initialRoomConfig
+   * @param {SceneManagerOptions} [options]
    */
-  constructor(container, initialRoomConfig) {
+  constructor(container, initialRoomConfig, options = {}) {
     this.container = container;
+    this.onContextLost = options.onContextLost ?? null;
+    this.onContextRestored = options.onContextRestored ?? null;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#1a1d24');
 
-    const width = container.clientWidth || window.innerWidth;
-    const height = container.clientHeight || window.innerHeight;
+    const width = Math.max(1, container.clientWidth || window.innerWidth);
+    const height = Math.max(1, container.clientHeight || window.innerHeight);
 
     this.camera = new THREE.PerspectiveCamera(48, width / height, 1, 1500);
     this.camera.position.set(170, 145, 225);
@@ -48,15 +57,45 @@ export class SceneManager {
     this.frameCallbacks = [];
     /** @type {number | null} */
     this.rafId = null;
+    /** @type {boolean} */
+    this.loopActive = false;
+    /** @type {boolean} */
+    this.isContextLost = false;
 
     /** @private */
     this.handleResize = () => {
-      const nextWidth = this.container.clientWidth || window.innerWidth;
-      const nextHeight = this.container.clientHeight || window.innerHeight;
+      const nextWidth = Math.max(1, this.container.clientWidth || window.innerWidth);
+      const nextHeight = Math.max(1, this.container.clientHeight || window.innerHeight);
       this.camera.aspect = nextWidth / nextHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(nextWidth, nextHeight);
     };
+
+    /** @private */
+    this.handleContextLost = (/** @type {Event} */ event) => {
+      event.preventDefault();
+      this.isContextLost = true;
+      this.stopLoop();
+      this.onContextLost?.();
+    };
+
+    /** @private */
+    this.handleContextRestored = () => {
+      this.isContextLost = false;
+      this.handleResize();
+      if (this.loopActive) {
+        this.start();
+      }
+      this.onContextRestored?.();
+    };
+
+    /** @type {ResizeObserver | null} */
+    this.resizeObserver =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.handleResize()) : null;
+    this.resizeObserver?.observe(this.container);
+
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('orientationchange', this.handleResize);
     window.visualViewport?.addEventListener('resize', this.handleResize);
@@ -101,10 +140,15 @@ export class SceneManager {
    * Starts the requestAnimationFrame render loop.
    */
   start() {
-    if (this.rafId !== null) {
+    this.loopActive = true;
+    if (this.rafId !== null || this.isContextLost) {
       return;
     }
     const tick = () => {
+      if (this.isContextLost) {
+        this.rafId = null;
+        return;
+      }
       this.rafId = window.requestAnimationFrame(tick);
       this.controls.update();
       for (const callback of this.frameCallbacks) {
@@ -116,13 +160,29 @@ export class SceneManager {
   }
 
   /**
-   * Stops the animation loop and releases renderer/listener resources.
+   * Cancels the currently scheduled animation frame, if any.
+   * @private
    */
-  destroy() {
+  stopLoop() {
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+  }
+
+  /**
+   * Stops the animation loop and releases renderer/observer/listener resources.
+   */
+  destroy() {
+    this.loopActive = false;
+    this.stopLoop();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener(
+      'webglcontextrestored',
+      this.handleContextRestored
+    );
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('orientationchange', this.handleResize);
     window.visualViewport?.removeEventListener('resize', this.handleResize);

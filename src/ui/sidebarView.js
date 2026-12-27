@@ -69,6 +69,7 @@ export class SidebarView {
   mount() {
     this.mountTabs();
     this.mountCatalog();
+    this.mountPlacedItems();
     this.mountSnapControl();
     this.mountHelperToggles();
     this.mountDoorControls();
@@ -184,6 +185,213 @@ export class SidebarView {
       button.addEventListener('click', onClick);
       this.cleanups.push(() => button.removeEventListener('click', onClick));
       grid.appendChild(button);
+    }
+  }
+
+  /**
+   * @private
+   */
+  mountPlacedItems() {
+    const heading = mustGetElement('placed-items-heading');
+    const list = mustGetElement('placed-items-list');
+
+    const handleClick = (/** @type {MouseEvent} */ event) => {
+      const target = event.target instanceof Element ? event.target.closest('button') : null;
+      if (!target || !list.contains(target)) {
+        return;
+      }
+      const itemId = target.getAttribute('data-item-id');
+      const action = target.getAttribute('data-action');
+      if (!itemId || !action) {
+        return;
+      }
+      this.dispatchPlacedItemAction(action, itemId);
+    };
+
+    const render = () => this.renderPlacedItems(heading, list);
+
+    list.addEventListener('click', handleClick);
+    this.cleanups.push(
+      () => list.removeEventListener('click', handleClick),
+      this.store.subscribe(StoreEvent.FURNITURE_CHANGED, render),
+      this.store.subscribe(StoreEvent.SELECTION_CHANGED, render),
+      this.store.subscribe(StoreEvent.SNAP_CHANGED, render)
+    );
+
+    render();
+  }
+
+  /**
+   * @private
+   * @param {string} action
+   * @param {string} itemId
+   */
+  dispatchPlacedItemAction(action, itemId) {
+    switch (action) {
+      case 'select':
+        this.store.selectItem(itemId);
+        break;
+      case 'nudge-left':
+        this.store.nudgeFurnitureById(itemId, -1, 0);
+        break;
+      case 'nudge-up':
+        this.store.nudgeFurnitureById(itemId, 0, -1);
+        break;
+      case 'nudge-down':
+        this.store.nudgeFurnitureById(itemId, 0, 1);
+        break;
+      case 'nudge-right':
+        this.store.nudgeFurnitureById(itemId, 1, 0);
+        break;
+      case 'rotate':
+        this.store.rotateFurnitureById(itemId, 90);
+        break;
+      case 'duplicate':
+        this.store.duplicateFurnitureById(itemId);
+        break;
+      case 'delete':
+        this.store.deleteFurnitureById(itemId);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
+   * @private
+   * @param {HTMLElement} heading
+   * @param {HTMLElement} list
+   */
+  renderPlacedItems(heading, list) {
+    const items = this.store.getFurnitureItems();
+    const selectedId = this.store.getSelectedItem()?.id ?? null;
+    const step = this.store.getNudgeStepInches();
+    const stepUnit = step === 1 ? '1 inch' : `${step} inches`;
+
+    const active = document.activeElement;
+    const focusState =
+      active instanceof HTMLElement && list.contains(active)
+        ? {
+            itemId: active.getAttribute('data-item-id'),
+            action: active.getAttribute('data-action'),
+            index: Number(active.getAttribute('data-item-index') ?? -1),
+          }
+        : null;
+
+    heading.textContent = items.length > 0 ? `Placed Items (${items.length})` : 'Placed Items';
+    clearElement(list);
+
+    if (items.length === 0) {
+      list.appendChild(
+        createElement('p', {
+          className: 'helper-copy',
+          textContent: 'No furniture placed yet. Add an item above.',
+        })
+      );
+      return;
+    }
+
+    items.forEach((item, index) => {
+      const isSelected = item.id === selectedId;
+      const indexStr = String(index);
+      const selectBtn = createElement(
+        'button',
+        {
+          className: 'placed-item-select',
+          attrs: {
+            type: 'button',
+            'aria-pressed': String(isSelected),
+            'data-item-id': item.id,
+            'data-action': 'select',
+            'data-item-index': indexStr,
+          },
+        },
+        [
+          createElement('span', { className: 'placed-item-name', textContent: item.name }),
+          createElement('span', {
+            className: 'placed-item-meta',
+            textContent: `${item.w}"×${item.d}" • X ${Number(item.x.toFixed(1))}", Z ${Number(item.z.toFixed(1))}" • ${item.angle}°`,
+          }),
+        ]
+      );
+
+      const actionSpecs = [
+        { action: 'nudge-left', symbol: '←', label: `Move ${item.name} left ${stepUnit}` },
+        { action: 'nudge-up', symbol: '↑', label: `Move ${item.name} up ${stepUnit}` },
+        { action: 'nudge-down', symbol: '↓', label: `Move ${item.name} down ${stepUnit}` },
+        { action: 'nudge-right', symbol: '→', label: `Move ${item.name} right ${stepUnit}` },
+        { action: 'rotate', symbol: '↻', label: `Rotate ${item.name} 90 degrees` },
+        { action: 'duplicate', symbol: '⧉', label: `Duplicate ${item.name}` },
+        { action: 'delete', symbol: '✕', label: `Delete ${item.name}`, danger: true },
+      ];
+
+      const actionsRow = createElement(
+        'div',
+        {
+          className: 'placed-item-actions',
+          attrs: { role: 'group', 'aria-label': `Actions for ${item.name}` },
+        },
+        actionSpecs.map((spec) =>
+          createElement('button', {
+            className: spec.danger ? 'btn btn-compact btn-danger' : 'btn btn-compact glass-light',
+            textContent: spec.symbol,
+            attrs: {
+              type: 'button',
+              'aria-label': spec.label,
+              'data-item-id': item.id,
+              'data-action': spec.action,
+              'data-item-index': indexStr,
+            },
+          })
+        )
+      );
+
+      list.appendChild(
+        createElement(
+          'div',
+          {
+            className: isSelected
+              ? 'glass-light placed-item-row is-selected'
+              : 'glass-light placed-item-row',
+            attrs: { role: 'listitem' },
+          },
+          [selectBtn, actionsRow]
+        )
+      );
+    });
+
+    if (focusState) {
+      this.restorePlacedItemFocus(list, focusState, items.length);
+    }
+  }
+
+  /**
+   * @private
+   * @param {HTMLElement} list
+   * @param {{ itemId: string | null, action: string | null, index: number }} focusState
+   * @param {number} itemCount
+   */
+  restorePlacedItemFocus(list, focusState, itemCount) {
+    if (focusState.itemId && focusState.action) {
+      const buttons = list.querySelectorAll('button[data-item-id][data-action]');
+      for (const btn of buttons) {
+        if (
+          btn instanceof HTMLElement &&
+          btn.getAttribute('data-item-id') === focusState.itemId &&
+          btn.getAttribute('data-action') === focusState.action
+        ) {
+          btn.focus();
+          return;
+        }
+      }
+    }
+    if (itemCount > 0) {
+      const fallbackIndex = Math.min(Math.max(0, focusState.index), itemCount - 1);
+      const selectBtns = list.querySelectorAll('button[data-action="select"]');
+      const target = selectBtns[fallbackIndex];
+      if (target instanceof HTMLElement) {
+        target.focus();
+      }
     }
   }
 

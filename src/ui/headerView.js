@@ -6,8 +6,23 @@ import {
   serializeLayout,
 } from '../domain/layoutSerializer.js';
 import { mustGetElement } from './domUtils.js';
+import { handleFocusTrapKeydown } from './focusTrap.js';
 
 const COMPACT_QUERY = '(max-width: 1024px)';
+
+/**
+ * Returns the background landmark sibling elements that must be made inert
+ * while the compact modal editor drawer is open.
+ * @returns {HTMLElement[]}
+ */
+function getBackgroundLandmarks() {
+  const candidates = [
+    document.querySelector('main'),
+    document.querySelector('header'),
+    document.getElementById('selected-floating'),
+  ];
+  return candidates.filter((el) => el instanceof HTMLElement);
+}
 
 /**
  * Manages the top header summary, camera preset buttons, layout actions
@@ -28,6 +43,8 @@ export class HeaderView {
     this.setSidebarOpenFn = null;
     /** @type {MediaQueryList | null} */
     this.compactMedia = null;
+    /** @type {HTMLElement[]} */
+    this.backgroundLandmarks = [];
   }
 
   mount() {
@@ -40,6 +57,8 @@ export class HeaderView {
     const closeSidebarBtn = mustGetElement('close-sidebar-btn');
     const backdropEl = mustGetElement('sidebar-backdrop');
     const sidebarEl = mustGetElement('sidebar');
+    const backgroundLandmarks = getBackgroundLandmarks();
+    this.backgroundLandmarks = backgroundLandmarks;
 
     const compactMedia =
       typeof window.matchMedia === 'function' ? window.matchMedia(COMPACT_QUERY) : null;
@@ -47,12 +66,33 @@ export class HeaderView {
 
     let isSidebarOpen = compactMedia ? !compactMedia.matches : true;
 
+    const focusDrawerEntry = () => {
+      if (!closeSidebarBtn.hidden && !closeSidebarBtn.closest('[hidden]')) {
+        closeSidebarBtn.focus();
+        return;
+      }
+      const activeTab = sidebarEl.querySelector('[role="tab"][aria-selected="true"]');
+      if (activeTab instanceof HTMLElement) {
+        activeTab.focus();
+        return;
+      }
+      sidebarEl.focus();
+    };
+
+    const setBackgroundInert = (/** @type {boolean} */ inert) => {
+      for (const landmark of backgroundLandmarks) {
+        landmark.inert = inert;
+      }
+    };
+
     const applySidebarState = () => {
       const isCompact = Boolean(compactMedia?.matches);
+      const isModalOpen = isCompact && isSidebarOpen;
       toggleSidebarBtn.setAttribute('aria-expanded', String(isSidebarOpen));
       sidebarEl.classList.toggle('is-collapsed', !isSidebarOpen);
       sidebarEl.inert = !isSidebarOpen;
-      backdropEl.hidden = !(isSidebarOpen && isCompact);
+      backdropEl.hidden = !isModalOpen;
+      setBackgroundInert(isModalOpen);
 
       if (isCompact) {
         sidebarEl.setAttribute('role', 'dialog');
@@ -71,9 +111,15 @@ export class HeaderView {
      * @param {boolean} open
      */
     const setSidebarOpen = (open) => {
+      const wasOpen = isSidebarOpen;
       isSidebarOpen = open;
       applySidebarState();
-      if (!open && compactMedia?.matches) {
+      if (!compactMedia?.matches) {
+        return;
+      }
+      if (open && !wasOpen) {
+        focusDrawerEntry();
+      } else if (!open && wasOpen) {
         toggleSidebarBtn.focus();
       }
     };
@@ -104,12 +150,20 @@ export class HeaderView {
     const onToggleSidebar = () => setSidebarOpen(!isSidebarOpen);
     const onCloseSidebar = () => setSidebarOpen(false);
     const onKeyDown = (/** @type {KeyboardEvent} */ event) => {
-      if (event.key === 'Escape' && isSidebarOpen && compactMedia?.matches) {
-        setSidebarOpen(false);
+      if (!(isSidebarOpen && compactMedia?.matches)) {
+        return;
       }
+      if (event.key === 'Escape') {
+        setSidebarOpen(false);
+        return;
+      }
+      handleFocusTrapKeydown(event, sidebarEl);
     };
     const onMediaChange = () => {
       applySidebarState();
+      if (isSidebarOpen && compactMedia?.matches && !sidebarEl.contains(document.activeElement)) {
+        focusDrawerEntry();
+      }
     };
 
     photoBtn.addEventListener('click', onPhoto);
@@ -199,6 +253,10 @@ export class HeaderView {
   }
 
   destroy() {
+    for (const landmark of this.backgroundLandmarks) {
+      landmark.inert = false;
+    }
+    this.backgroundLandmarks = [];
     for (const cleanup of this.cleanups) {
       cleanup();
     }

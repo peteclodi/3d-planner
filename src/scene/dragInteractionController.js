@@ -71,10 +71,11 @@ export class DragInteractionController {
     /** @type {{ x: number, y: number } | null} */
     this.longPressOrigin = null;
 
-    this.selectionBox = new THREE.BoxHelper(
-      new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1)),
-      0xf472b6
+    this.selectionBoxTarget = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial()
     );
+    this.selectionBox = new THREE.BoxHelper(this.selectionBoxTarget, 0xf472b6);
     this.selectionBox.visible = false;
     this.scene.add(this.selectionBox);
 
@@ -323,5 +324,12 @@ export class DragInteractionController {
     window.removeEventListener('pointercancel', this.handlePointerCancel);
     this.scene.remove(this.selectionBox);
     this.selectionBox.dispose();
+    this.selectionBoxTarget.geometry.dispose();
+    const targetMaterials = Array.isArray(this.selectionBoxTarget.material)
+      ? this.selectionBoxTarget.material
+      : [this.selectionBoxTarget.material];
+    for (const material of targetMaterials) {
+      material.dispose();
+    }
   }
 }
