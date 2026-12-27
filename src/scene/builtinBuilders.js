@@ -92,7 +92,7 @@ export function addGlassBlockWindow(westWall, cfg, length, trimMat, textureProvi
   const gbPane = new THREE.Mesh(
     new THREE.BoxGeometry(2.4, cfg.gbHeight, cfg.gbWidth),
     new THREE.MeshStandardMaterial({
-      map: textureProvider.getGlassBlockTexture(),
+      map: textureProvider.getGlassBlockTexture(cfg.gbCols, cfg.gbRows),
       roughness: 0.25,
       metalness: 0.1,
     })

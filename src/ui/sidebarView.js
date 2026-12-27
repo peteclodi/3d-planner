@@ -60,7 +60,7 @@ export class SidebarView {
     this.onItemAdded = onItemAdded ?? null;
     /** @type {Array<() => void>} */
     this.cleanups = [];
-    /** @type {Map<string, { input: HTMLInputElement, valueEl: HTMLSpanElement }>} */
+    /** @type {Map<string, { rangeInput: HTMLInputElement, numberInput: HTMLInputElement, spec: import('../domain/roomConfig.js').SliderSpec }>} */
     this.sliderControls = new Map();
     /** @type {Map<string, { input: HTMLInputElement, resetBtn: HTMLButtonElement }>} */
     this.wallColorControls = new Map();
@@ -438,44 +438,133 @@ export class SidebarView {
     const cfg = this.store.getRoomConfig();
 
     for (const spec of specs) {
-      const inputId = `slider-${spec.key}`;
-      const valueEl = createElement('span', {
-        className: 'slider-value',
-        textContent: `${cfg[spec.key]}"`,
-      });
-      const labelEl = createElement('label', {
-        className: 'slider-label',
-        textContent: spec.label,
-        attrs: { for: inputId },
-      });
-      const input = createElement('input', {
+      const { group, rangeInput, numberInput } = this.createSliderControl(spec, cfg[spec.key]);
+      this.sliderControls.set(spec.key, { rangeInput, numberInput, spec });
+      container.appendChild(group);
+    }
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/roomConfig.js').SliderSpec} spec
+   * @param {number} initialValue
+   * @returns {{ group: HTMLElement, rangeInput: HTMLInputElement, numberInput: HTMLInputElement }}
+   */
+  createSliderControl(spec, initialValue) {
+    const rangeId = `slider-${spec.key}`;
+    const numberId = `slider-input-${spec.key}`;
+    const unit = spec.unit !== undefined ? spec.unit : '"';
+    const unitLabel = spec.unitLabel ?? 'inches';
+
+    const labelEl = createElement('label', {
+      className: 'slider-label',
+      textContent: spec.label,
+      attrs: { for: rangeId },
+    });
+
+    const numberInput = /** @type {HTMLInputElement} */ (
+      createElement('input', {
+        className: 'slider-number-input',
+        attrs: {
+          id: numberId,
+          type: 'number',
+          min: String(spec.min),
+          max: String(spec.max),
+          step: String(spec.step),
+          value: String(initialValue),
+          inputmode: 'decimal',
+          'aria-label': `${spec.label} (${unitLabel})`,
+        },
+      })
+    );
+
+    const valueChildren = unit
+      ? [
+          numberInput,
+          createElement('span', {
+            className: 'slider-unit',
+            textContent: unit,
+            attrs: { 'aria-hidden': 'true' },
+          }),
+        ]
+      : [numberInput];
+    const valueWrap = createElement('span', { className: 'slider-value-edit' }, valueChildren);
+
+    const rangeInput = /** @type {HTMLInputElement} */ (
+      createElement('input', {
         className: 'range-input',
         attrs: {
-          id: inputId,
+          id: rangeId,
           type: 'range',
           min: String(spec.min),
           max: String(spec.max),
           step: String(spec.step),
-          value: String(cfg[spec.key]),
+          value: String(initialValue),
         },
-      });
+      })
+    );
 
-      const onInput = () => {
-        const nextVal = Number(input.value);
-        valueEl.textContent = `${nextVal}"`;
-        this.store.updateRoomConfig(spec.key, nextVal);
-      };
-      input.addEventListener('input', onInput);
-      this.cleanups.push(() => input.removeEventListener('input', onInput));
+    const syncFromStore = () => {
+      const current = this.store.getRoomConfig()[spec.key];
+      rangeInput.value = String(current);
+      numberInput.value = String(current);
+    };
 
-      this.sliderControls.set(spec.key, { input, valueEl });
+    const onRangeInput = () => {
+      const nextVal = Number(rangeInput.value);
+      numberInput.value = String(nextVal);
+      this.store.updateRoomConfig(spec.key, nextVal);
+    };
 
-      const group = createElement('div', { className: 'slider-group' }, [
-        createElement('div', { className: 'slider-header' }, [labelEl, valueEl]),
-        input,
-      ]);
-      container.appendChild(group);
-    }
+    const onNumberInput = () => {
+      const trimmed = numberInput.value.trim();
+      if (trimmed === '') {
+        return;
+      }
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= spec.min && parsed <= spec.max) {
+        rangeInput.value = String(parsed);
+        this.store.updateRoomConfig(spec.key, parsed);
+      }
+    };
+
+    const commitNumberInput = () => {
+      const trimmed = numberInput.value.trim();
+      const parsed = Number(trimmed);
+      if (trimmed !== '' && Number.isFinite(parsed)) {
+        this.store.updateRoomConfig(spec.key, parsed);
+      }
+      syncFromStore();
+    };
+
+    const onNumberKeyDown = (/** @type {KeyboardEvent} */ event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commitNumberInput();
+      } else if (event.key === 'Escape') {
+        syncFromStore();
+        numberInput.blur();
+      }
+    };
+
+    rangeInput.addEventListener('input', onRangeInput);
+    numberInput.addEventListener('input', onNumberInput);
+    numberInput.addEventListener('change', commitNumberInput);
+    numberInput.addEventListener('blur', commitNumberInput);
+    numberInput.addEventListener('keydown', onNumberKeyDown);
+    this.cleanups.push(
+      () => rangeInput.removeEventListener('input', onRangeInput),
+      () => numberInput.removeEventListener('input', onNumberInput),
+      () => numberInput.removeEventListener('change', commitNumberInput),
+      () => numberInput.removeEventListener('blur', commitNumberInput),
+      () => numberInput.removeEventListener('keydown', onNumberKeyDown)
+    );
+
+    const group = createElement('div', { className: 'slider-group' }, [
+      createElement('div', { className: 'slider-header' }, [labelEl, valueWrap]),
+      rangeInput,
+    ]);
+    return { group, rangeInput, numberInput };
   }
 
   /**
@@ -573,10 +662,12 @@ export class SidebarView {
    */
   syncSliderValues() {
     const cfg = this.store.getRoomConfig();
-    for (const [key, { input, valueEl }] of this.sliderControls.entries()) {
+    for (const [key, { rangeInput, numberInput }] of this.sliderControls.entries()) {
       const value = cfg[/** @type {import('../domain/roomConfig.js').RoomConfigKey} */ (key)];
-      input.value = String(value);
-      valueEl.textContent = `${value}"`;
+      rangeInput.value = String(value);
+      if (document.activeElement !== numberInput) {
+        numberInput.value = String(value);
+      }
     }
   }
 

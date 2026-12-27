@@ -7,8 +7,8 @@ import {
 } from '../domain/furnitureCatalog.js';
 import {
   clamp,
-  clampPositionToRoom,
   normalizeAngleDeg,
+  resolveSolidPlacement,
   snapValue,
 } from '../domain/geometryMath.js';
 import {
@@ -17,6 +17,7 @@ import {
   isRoomConfigKey,
   normalizeRoomConfigInvariants,
   sanitizeRoomConfigValue,
+  syncGlassBlockConfig,
   wallColorKeyFor,
 } from '../domain/roomConfig.js';
 
@@ -181,11 +182,17 @@ export class PlannerStore {
     if (!isRoomConfigKey(key)) {
       return;
     }
-    this.roomConfig = normalizeRoomConfigInvariants({
+    const nextConfig = {
       ...this.roomConfig,
       [key]: sanitizeRoomConfigValue(key, value),
-    });
+    };
+    syncGlassBlockConfig(nextConfig, key);
+    this.roomConfig = normalizeRoomConfigInvariants(nextConfig);
+    const itemsMoved = this.reclampAllFurniture();
     this.emit(StoreEvent.ROOM_CHANGED);
+    if (itemsMoved) {
+      this.emit(StoreEvent.FURNITURE_CHANGED);
+    }
     this.recomputeWarnings();
   }
 
@@ -237,7 +244,11 @@ export class PlannerStore {
    */
   setRoomConfig(cfg) {
     this.roomConfig = createRoomConfig(cfg);
+    const itemsMoved = this.reclampAllFurniture();
     this.emit(StoreEvent.ROOM_CHANGED);
+    if (itemsMoved) {
+      this.emit(StoreEvent.FURNITURE_CHANGED);
+    }
     this.recomputeWarnings();
   }
 
@@ -252,12 +263,13 @@ export class PlannerStore {
       positionOverrides.x !== undefined ? positionOverrides.x : this.roomConfig.width / 2;
     const rawZ =
       positionOverrides.z !== undefined ? positionOverrides.z : this.roomConfig.length / 2;
-    const pos = clampPositionToRoom(rawX, rawZ, this.roomConfig, 4);
-    const item = createFurnitureItem(def, {
-      x: pos.x,
-      z: pos.z,
+    const candidate = createFurnitureItem(def, {
+      x: rawX,
+      z: rawZ,
       angle: positionOverrides.angle ?? 0,
     });
+    const pos = resolveSolidPlacement(candidate, this.furnitureItems, this.roomConfig);
+    const item = { ...candidate, x: pos.x, z: pos.z };
     this.furnitureItems = [...this.furnitureItems, item];
     this.selectedItemId = item.id;
     this.emit(StoreEvent.FURNITURE_CHANGED);
@@ -267,7 +279,8 @@ export class PlannerStore {
   }
 
   /**
-   * Moves a furniture item, applying grid snap and room boundary clamping.
+   * Moves a furniture item, applying grid snap, wall/baseboard clamping,
+   * and solid furniture-to-furniture collision resolution.
    * @param {string} id
    * @param {number} rawX
    * @param {number} rawZ
@@ -277,14 +290,19 @@ export class PlannerStore {
     if (index === -1) {
       return;
     }
+    const current = this.furnitureItems[index];
     const snappedX = snapValue(rawX, this.snapInches);
     const snappedZ = snapValue(rawZ, this.snapInches);
-    const clamped = clampPositionToRoom(snappedX, snappedZ, this.roomConfig, 4);
-    const current = this.furnitureItems[index];
-    if (current.x === clamped.x && current.z === clamped.z) {
+    const resolved = resolveSolidPlacement(
+      { ...current, x: snappedX, z: snappedZ },
+      this.furnitureItems,
+      this.roomConfig,
+      { x: current.x, z: current.z }
+    );
+    if (current.x === resolved.x && current.z === resolved.z) {
       return;
     }
-    const updated = { ...current, x: clamped.x, z: clamped.z };
+    const updated = { ...current, x: resolved.x, z: resolved.z };
     this.furnitureItems = [
       ...this.furnitureItems.slice(0, index),
       updated,
@@ -295,7 +313,7 @@ export class PlannerStore {
   }
 
   /**
-   * Updates the dimensions of the currently selected item.
+   * Updates the dimensions of the currently selected item and keeps it solid inside the room.
    * @param {number} w
    * @param {number} d
    * @param {number} h
@@ -318,7 +336,12 @@ export class PlannerStore {
         ? clamp(h, DIMENSION_LIMITS.h.min, DIMENSION_LIMITS.h.max)
         : selected.h;
 
-    this.replaceSelected({ ...selected, w: nextW, d: nextD, h: nextH });
+    const resized = { ...selected, w: nextW, d: nextD, h: nextH };
+    const pos = resolveSolidPlacement(resized, this.furnitureItems, this.roomConfig, {
+      x: selected.x,
+      z: selected.z,
+    });
+    this.replaceSelected({ ...resized, x: pos.x, z: pos.z });
   }
 
   /**
@@ -330,7 +353,12 @@ export class PlannerStore {
     if (!selected || !Number.isFinite(deg)) {
       return;
     }
-    this.replaceSelected({ ...selected, angle: normalizeAngleDeg(deg) });
+    const rotated = { ...selected, angle: normalizeAngleDeg(deg) };
+    const pos = resolveSolidPlacement(rotated, this.furnitureItems, this.roomConfig, {
+      x: selected.x,
+      z: selected.z,
+    });
+    this.replaceSelected({ ...rotated, x: pos.x, z: pos.z });
   }
 
   /**
@@ -346,7 +374,12 @@ export class PlannerStore {
     if (!item) {
       return;
     }
-    this.replaceItem({ ...item, angle: normalizeAngleDeg(item.angle + deltaDeg) });
+    const rotated = { ...item, angle: normalizeAngleDeg(item.angle + deltaDeg) };
+    const pos = resolveSolidPlacement(rotated, this.furnitureItems, this.roomConfig, {
+      x: item.x,
+      z: item.z,
+    });
+    this.replaceItem({ ...rotated, x: pos.x, z: pos.z });
   }
 
   /**
@@ -393,8 +426,8 @@ export class PlannerStore {
       return;
     }
     this.addFurniture(item, {
-      x: Math.min(this.roomConfig.width - 10, item.x + 12),
-      z: Math.min(this.roomConfig.length - 10, item.z + 12),
+      x: item.x + 12,
+      z: item.z + 12,
       angle: item.angle,
     });
   }
@@ -454,6 +487,7 @@ export class PlannerStore {
    */
   resetToPhotoLayout() {
     this.furnitureItems = createPhotoLayoutItems();
+    this.reclampAllFurniture();
     this.selectedItemId = null;
     this.emit(StoreEvent.FURNITURE_CHANGED);
     this.emit(StoreEvent.SELECTION_CHANGED);
@@ -550,6 +584,7 @@ export class PlannerStore {
   loadLayoutData(data) {
     this.roomConfig = createRoomConfig(data.cfg);
     this.furnitureItems = [...data.furniture];
+    this.reclampAllFurniture();
     this.selectedItemId = null;
     this.emit(StoreEvent.ROOM_CHANGED);
     this.emit(StoreEvent.FURNITURE_CHANGED);
@@ -566,6 +601,29 @@ export class PlannerStore {
   setStatusMessage(text, tone = StatusTone.INFO) {
     this.statusMessage = text ? { text, tone } : null;
     this.emit(StoreEvent.STATUS_MESSAGE);
+  }
+
+  /**
+   * Re-clamps all furniture items inside the current room bounds and resolves
+   * overlaps sequentially against already placed items.
+   * @private
+   * @returns {boolean} True if any item moved.
+   */
+  reclampAllFurniture() {
+    /** @type {import('../domain/furnitureCatalog.js').FurnitureItem[]} */
+    const placed = [];
+    let moved = false;
+    for (const item of this.furnitureItems) {
+      const pos = resolveSolidPlacement(item, placed, this.roomConfig, { x: item.x, z: item.z });
+      if (pos.x !== item.x || pos.z !== item.z) {
+        moved = true;
+      }
+      placed.push(pos.x !== item.x || pos.z !== item.z ? { ...item, x: pos.x, z: pos.z } : item);
+    }
+    if (moved) {
+      this.furnitureItems = placed;
+    }
+    return moved;
   }
 
   /**

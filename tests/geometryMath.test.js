@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { DoorHinge, DoorSwingDirection, WallId } from '../src/domain/enums.js';
+import { DoorHinge, DoorSwingDirection, FurnitureType, WallId } from '../src/domain/enums.js';
 import {
   clamp,
+  clampItemToRoomBounds,
   clampPositionToRoom,
   computeCeilingHeightAtX,
   computeDoorSwingGeometry,
   computeItemBounds,
+  computeObbOverlapMtv,
   formatDecimalFeet,
   normalizeAngleDeg,
+  NORTH_RADIATOR_LOUVER_PROJECTION,
+  resolveSolidPlacement,
   snapValue,
+  SOUTH_BASEBOARD_DEPTH,
 } from '../src/domain/geometryMath.js';
 import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 
@@ -173,5 +178,106 @@ describe('geometryMath', () => {
     });
     expect(westLO.startAngle).toBe(Math.PI);
     expect(westLO.endAngle).toBe(Math.PI * 1.5);
+  });
+
+  it('clamps rotated item footprints inside walls, north radiator, and south baseboard', () => {
+    const bed = { x: -20, z: -20, w: 42, d: 78, angle: 0 };
+    const clampedNorthWest = clampItemToRoomBounds(bed, DEFAULT_ROOM_CONFIG);
+    expect(clampedNorthWest.x).toBe(21);
+    expect(clampedNorthWest.z).toBeCloseTo(
+      DEFAULT_ROOM_CONFIG.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION + 39
+    );
+
+    const clampedSouthEast = clampItemToRoomBounds({ ...bed, x: 500, z: 500 }, DEFAULT_ROOM_CONFIG);
+    expect(clampedSouthEast.x).toBe(DEFAULT_ROOM_CONFIG.width - 21);
+    expect(clampedSouthEast.z).toBeCloseTo(DEFAULT_ROOM_CONFIG.length - SOUTH_BASEBOARD_DEPTH - 39);
+
+    const rotated = clampItemToRoomBounds({ ...bed, x: 0, z: 0, angle: 90 }, DEFAULT_ROOM_CONFIG);
+    expect(rotated.x).toBeCloseTo(39);
+    expect(rotated.z).toBeCloseTo(
+      DEFAULT_ROOM_CONFIG.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION + 21
+    );
+
+    const oversized = clampItemToRoomBounds(
+      { x: 0, z: 0, w: 200, d: 240, angle: 0 },
+      DEFAULT_ROOM_CONFIG
+    );
+    expect(oversized.x).toBe(DEFAULT_ROOM_CONFIG.width / 2);
+    expect(oversized.z).toBeCloseTo(
+      (DEFAULT_ROOM_CONFIG.radDepth +
+        NORTH_RADIATOR_LOUVER_PROJECTION +
+        (DEFAULT_ROOM_CONFIG.length - SOUTH_BASEBOARD_DEPTH)) /
+        2
+    );
+  });
+
+  it('computes 2D SAT OBB overlap MTV for aligned, rotated, and separated items', () => {
+    const a = { x: 50, z: 50, w: 20, d: 20, angle: 0 };
+    const b = { x: 65, z: 50, w: 20, d: 20, angle: 0 };
+    const mtv = computeObbOverlapMtv(a, b);
+    expect(mtv).not.toBeNull();
+    expect(mtv?.dx).toBeCloseTo(-5, 3);
+    expect(mtv?.dz).toBeCloseTo(0, 3);
+
+    const separated = computeObbOverlapMtv(a, { x: 80, z: 50, w: 20, d: 20, angle: 0 });
+    expect(separated).toBeNull();
+
+    const rotA = { x: 50, z: 50, w: 40, d: 10, angle: 45 };
+    // Along rotated short axis (d=10): distance 4*sqrt(2)=5.66 overlaps, 8*sqrt(2)=11.31 separates
+    const rotOverlap = { x: 54, z: 54, w: 40, d: 10, angle: 45 };
+    const rotSeparated = { x: 58, z: 58, w: 40, d: 10, angle: 45 };
+    expect(computeObbOverlapMtv(rotA, rotOverlap)).not.toBeNull();
+    expect(computeObbOverlapMtv(rotA, rotSeparated)).toBeNull();
+  });
+
+  it('resolves solid placement with wall slide, rug exemption, and open-spot search', () => {
+    const dresser = {
+      id: 'd1',
+      type: FurnitureType.DRESSER_3,
+      name: 'Dresser',
+      w: 34,
+      d: 18,
+      h: 32,
+      color: '#ffffff',
+      x: 50,
+      z: 60,
+      angle: 0,
+    };
+    const bed = {
+      id: 'b1',
+      type: FurnitureType.HOUSE_BED,
+      name: 'Bed',
+      w: 42,
+      d: 78,
+      h: 62,
+      color: '#e8b0b8',
+      x: 50,
+      z: 60,
+      angle: 0,
+    };
+    // Pushing bed into dresser resolves cleanly without overlap
+    const pushed = resolveSolidPlacement(bed, [dresser], DEFAULT_ROOM_CONFIG, { x: 50, z: 120 });
+    expect(computeObbOverlapMtv({ ...bed, x: pushed.x, z: pushed.z }, dresser)).toBeNull();
+
+    // Rugs are allowed to sit under solid items while staying inside room walls
+    const rug = {
+      id: 'r1',
+      type: FurnitureType.RUG,
+      name: 'Rug',
+      w: 60,
+      d: 84,
+      h: 0.6,
+      color: '#fbcfe8',
+      x: 50,
+      z: 60,
+      angle: 0,
+    };
+    const rugPos = resolveSolidPlacement(rug, [dresser], DEFAULT_ROOM_CONFIG);
+    expect(rugPos).toEqual({ x: 50, z: 60 });
+
+    // Adding a duplicate directly on top of an occupied spot finds a nearby open spot
+    const spawnCandidate = { ...dresser, id: 'd2' };
+    const spawnPos = resolveSolidPlacement(spawnCandidate, [dresser], DEFAULT_ROOM_CONFIG);
+    expect(computeObbOverlapMtv({ ...dresser, x: spawnPos.x, z: spawnPos.z }, dresser)).toBeNull();
   });
 });

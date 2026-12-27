@@ -214,3 +214,65 @@ test('opens Help popover cleanly, closes on Escape, and avoids Bug Smasher / sel
 
   expect(errors).toEqual([]);
 });
+
+test('supports inline editable sliders, configurable glass block window, and solid bed clamping', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+  // Inline editable room slider
+  await page.click('#tab-room');
+  await page.fill('#slider-input-width', '120');
+  await expect(page.locator('#slider-width')).toHaveValue('120');
+  await expect(page.locator('#room-summary')).toContainText("10.0' × 14.0'");
+
+  const inlineHeights = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#panel-room .slider-number-input')).map(
+      (el) => el.getBoundingClientRect().height
+    )
+  );
+  expect(inlineHeights.length).toBeGreaterThan(0);
+  for (const height of inlineHeights) {
+    expect(height).toBeGreaterThanOrEqual(24);
+  }
+
+  // Fully configurable glass block window in Features tab
+  await page.click('#tab-features');
+  await page.fill('#slider-input-gbCols', '3');
+  await expect(page.locator('#slider-input-gbWidth')).toHaveValue('18');
+  await page.fill('#slider-input-gbBlockSize', '8');
+  await expect(page.locator('#slider-input-gbWidth')).toHaveValue('24');
+  await expect(page.locator('#slider-input-gbHeight')).toHaveValue('32');
+  await page.fill('#slider-input-gbWidth', '32');
+  await expect(page.locator('#slider-input-gbCols')).toHaveValue('4');
+
+  // Verify axe WCAG 2.2 AA compliance for Features tab in both dark and light themes
+  for (const theme of THEMES) {
+    await page.selectOption('#theme-select', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axe.violations, `features tab axe (${theme})`).toEqual([]);
+  }
+
+  // Solid bed clamping prevents clipping into the north baseboard radiator / wall
+  await page.click('#tab-furniture');
+  await page.locator('.catalog-card').first().click();
+  await expect(page.locator('#selected-floating')).toBeVisible();
+  await page.fill('#sel-z', '0');
+  await page.locator('#sel-z').dispatchEvent('change');
+  const clampedZ = Number(await page.locator('#sel-z').inputValue());
+  expect(clampedZ).toBeGreaterThanOrEqual(42.8);
+
+  // Inline editable angle input syncs with range slider
+  await page.fill('#sel-angle-input', '90');
+  await expect(page.locator('#sel-angle')).toHaveValue('90');
+
+  expect(errors).toEqual([]);
+});

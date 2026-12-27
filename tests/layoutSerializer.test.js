@@ -44,6 +44,12 @@ describe('layoutSerializer', () => {
       doorSwing: DoorSwingDirection.OUTWARD,
       closetHinge: DoorHinge.LEFT,
       northWallColor: '#334455',
+      gbCols: 3,
+      gbRows: 5,
+      gbBlockSize: 8,
+      gbWidth: 24,
+      gbHeight: 40,
+      gbSill: 20,
     };
     const json = serializeLayout(customCfg, []);
     const parsed = parseAndValidateLayout(json);
@@ -55,6 +61,11 @@ describe('layoutSerializer', () => {
     expect(parsed.data.cfg.doorSwing).toBe(DoorSwingDirection.OUTWARD);
     expect(parsed.data.cfg.closetHinge).toBe(DoorHinge.LEFT);
     expect(parsed.data.cfg.northWallColor).toBe('#334455');
+    expect(parsed.data.cfg.gbCols).toBe(3);
+    expect(parsed.data.cfg.gbRows).toBe(5);
+    expect(parsed.data.cfg.gbBlockSize).toBe(8);
+    expect(parsed.data.cfg.gbWidth).toBe(24);
+    expect(parsed.data.cfg.gbHeight).toBe(40);
   });
 
   it('rejects empty and invalid JSON strings', () => {
@@ -100,8 +111,8 @@ describe('layoutSerializer', () => {
     expect(item.color).toBe('#fff7ed');
     expect(item.w).toBe(140);
     expect(item.h).toBe(0.5);
-    expect(item.x).toBe(4);
-    expect(item.z).toBe(DEFAULT_ROOM_CONFIG.length - 4);
+    expect(item.x).toBe(70);
+    expect(item.z).toBeCloseTo(DEFAULT_ROOM_CONFIG.length - 0.8 - 7);
     expect(/** @type {Record<string, unknown>} */ ({}).evil).toBeUndefined();
   });
 });

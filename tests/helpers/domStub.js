@@ -283,6 +283,12 @@ export class StubElement {
     this.ownerDoc.activeElement = this;
   }
 
+  blur() {
+    if (this.ownerDoc.activeElement === this) {
+      this.ownerDoc.activeElement = null;
+    }
+  }
+
   click() {
     this.clickCalls += 1;
     this.dispatchEvent(createStubEvent('click', { target: this, currentTarget: this }));

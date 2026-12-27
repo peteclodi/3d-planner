@@ -27,8 +27,8 @@ export class TextureProvider {
     this.pineTexture = null;
     /** @type {THREE.CanvasTexture | null} */
     this.carpetTexture = null;
-    /** @type {THREE.CanvasTexture | null} */
-    this.glassBlockTexture = null;
+    /** @type {Map<string, THREE.CanvasTexture>} */
+    this.glassBlockTextures = new Map();
   }
 
   /**
@@ -54,14 +54,21 @@ export class TextureProvider {
   }
 
   /**
-   * Returns the translucent glass block window texture.
+   * Returns a cached translucent glass block window texture for the given grid.
+   * @param {number} [cols=2]
+   * @param {number} [rows=4]
    * @returns {THREE.CanvasTexture}
    */
-  getGlassBlockTexture() {
-    if (!this.glassBlockTexture) {
-      this.glassBlockTexture = this.createGlassBlockTexture();
+  getGlassBlockTexture(cols = 2, rows = 4) {
+    const safeCols = Math.min(12, Math.max(1, Math.round(Number.isFinite(cols) ? cols : 2)));
+    const safeRows = Math.min(12, Math.max(1, Math.round(Number.isFinite(rows) ? rows : 4)));
+    const cacheKey = `${safeCols}x${safeRows}`;
+    let texture = this.glassBlockTextures.get(cacheKey);
+    if (!texture) {
+      texture = this.createGlassBlockTexture(safeCols, safeRows);
+      this.glassBlockTextures.set(cacheKey, texture);
     }
-    return this.glassBlockTexture;
+    return texture;
   }
 
   /**
@@ -78,8 +85,8 @@ export class TextureProvider {
     if (this.carpetTexture) {
       set.add(this.carpetTexture);
     }
-    if (this.glassBlockTexture) {
-      set.add(this.glassBlockTexture);
+    for (const texture of this.glassBlockTextures.values()) {
+      set.add(texture);
     }
     return set;
   }
@@ -90,10 +97,12 @@ export class TextureProvider {
   dispose() {
     this.pineTexture?.dispose();
     this.carpetTexture?.dispose();
-    this.glassBlockTexture?.dispose();
+    for (const texture of this.glassBlockTextures.values()) {
+      texture.dispose();
+    }
     this.pineTexture = null;
     this.carpetTexture = null;
-    this.glassBlockTexture = null;
+    this.glassBlockTextures.clear();
   }
 
   /**
@@ -206,24 +215,27 @@ export class TextureProvider {
 
   /**
    * @private
+   * @param {number} cols
+   * @param {number} rows
    * @returns {THREE.CanvasTexture}
    */
-  createGlassBlockTexture() {
+  createGlassBlockTexture(cols, rows) {
+    const cellSize = 64;
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
+    canvas.width = Math.min(1024, cols * cellSize);
+    canvas.height = Math.min(1024, rows * cellSize);
     const ctx = canvas.getContext('2d');
     if (!ctx) {
       throw new Error('Failed to create 2D context for glass block texture.');
     }
 
     ctx.fillStyle = '#cbe7f0';
-    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const cols = 4;
-    const rows = 6;
-    const bw = 256 / cols;
-    const bh = 256 / rows;
+    const bw = canvas.width / cols;
+    const bh = canvas.height / rows;
+    const pad = Math.max(2, Math.round(Math.min(bw, bh) * 0.06));
+    const outerRadius = Math.max(pad + 2, Math.min(bw, bh) * 0.72);
 
     for (let r = 0; r < rows; r++) {
       for (let col = 0; col < cols; col++) {
@@ -232,19 +244,19 @@ export class TextureProvider {
         const grad = ctx.createRadialGradient(
           x + bw / 2,
           y + bh / 2,
-          4,
+          Math.max(1, pad),
           x + bw / 2,
           y + bh / 2,
-          bw * 0.7
+          outerRadius
         );
         grad.addColorStop(0, '#f4fbff');
         grad.addColorStop(0.7, '#aed8e6');
         grad.addColorStop(1, '#79a8b8');
         ctx.fillStyle = grad;
-        ctx.fillRect(x + 3, y + 3, bw - 6, bh - 6);
+        ctx.fillRect(x + pad, y + pad, bw - pad * 2, bh - pad * 2);
         ctx.strokeStyle = '#dde5e8';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(x + 2, y + 2, bw - 4, bh - 4);
+        ctx.lineWidth = Math.max(2, pad);
+        ctx.strokeRect(x + pad * 0.6, y + pad * 0.6, bw - pad * 1.2, bh - pad * 1.2);
       }
     }
 

@@ -1,4 +1,5 @@
 import { StoreEvent } from '../domain/enums.js';
+import { getItemRoomClampBounds } from '../domain/geometryMath.js';
 import { mustGetElement } from './domUtils.js';
 
 /**
@@ -40,7 +41,7 @@ export class SelectionBarView {
     const nudgeDownBtn = mustGetElement('btn-nudge-down');
     const nudgeRightBtn = mustGetElement('btn-nudge-right');
     const angleInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-angle'));
-    const angleValEl = mustGetElement('sel-angle-val');
+    const angleNumberInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-angle-input'));
     const colorInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-color'));
     const rotateBtn = mustGetElement('btn-rotate-selected');
     const duplicateBtn = mustGetElement('btn-duplicate-selected');
@@ -67,18 +68,23 @@ export class SelectionBarView {
         return;
       }
       const cfg = this.store.getRoomConfig();
+      const clampBounds = getItemRoomClampBounds(selected, cfg);
       bar.hidden = false;
       nameEl.textContent = selected.name;
       dimsTextEl.textContent = `${selected.w}" × ${selected.d}" × ${selected.h}"`;
       wInput.value = String(selected.w);
       dInput.value = String(selected.d);
       hInput.value = String(selected.h);
-      xInput.max = String(Math.max(4, cfg.width - 4));
-      zInput.max = String(Math.max(4, cfg.length - 4));
+      xInput.min = String(Number(clampBounds.minX.toFixed(1)));
+      xInput.max = String(Number(clampBounds.maxX.toFixed(1)));
+      zInput.min = String(Number(clampBounds.minZ.toFixed(1)));
+      zInput.max = String(Number(clampBounds.maxZ.toFixed(1)));
       xInput.value = String(Number(selected.x.toFixed(1)));
       zInput.value = String(Number(selected.z.toFixed(1)));
       angleInput.value = String(selected.angle);
-      angleValEl.textContent = `${selected.angle}°`;
+      if (document.activeElement !== angleNumberInput) {
+        angleNumberInput.value = String(selected.angle);
+      }
       colorInput.value = selected.color;
     };
 
@@ -105,8 +111,46 @@ export class SelectionBarView {
     const onNudgeUp = () => this.store.nudgeSelected(0, -1);
     const onNudgeDown = () => this.store.nudgeSelected(0, 1);
     const onNudgeRight = () => this.store.nudgeSelected(1, 0);
+    const syncAngleInputs = () => {
+      const selected = this.store.getSelectedItem();
+      if (!selected) {
+        return;
+      }
+      angleInput.value = String(selected.angle);
+      angleNumberInput.value = String(selected.angle);
+    };
     const onAngleInput = () => {
-      this.store.updateSelectedAngle(Number(angleInput.value));
+      const nextAngle = Number(angleInput.value);
+      angleNumberInput.value = String(nextAngle);
+      this.store.updateSelectedAngle(nextAngle);
+    };
+    const onAngleNumberInput = () => {
+      const trimmed = angleNumberInput.value.trim();
+      if (trimmed === '') {
+        return;
+      }
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 359) {
+        angleInput.value = String(parsed);
+        this.store.updateSelectedAngle(parsed);
+      }
+    };
+    const commitAngleNumberInput = () => {
+      const trimmed = angleNumberInput.value.trim();
+      const parsed = Number(trimmed);
+      if (trimmed !== '' && Number.isFinite(parsed)) {
+        this.store.updateSelectedAngle(parsed);
+      }
+      syncAngleInputs();
+    };
+    const onAngleNumberKeyDown = (/** @type {KeyboardEvent} */ event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commitAngleNumberInput();
+      } else if (event.key === 'Escape') {
+        syncAngleInputs();
+        angleNumberInput.blur();
+      }
     };
     const onColorInput = () => {
       this.store.updateSelectedColor(colorInput.value);
@@ -125,6 +169,10 @@ export class SelectionBarView {
     nudgeDownBtn.addEventListener('click', onNudgeDown);
     nudgeRightBtn.addEventListener('click', onNudgeRight);
     angleInput.addEventListener('input', onAngleInput);
+    angleNumberInput.addEventListener('input', onAngleNumberInput);
+    angleNumberInput.addEventListener('change', commitAngleNumberInput);
+    angleNumberInput.addEventListener('blur', commitAngleNumberInput);
+    angleNumberInput.addEventListener('keydown', onAngleNumberKeyDown);
     colorInput.addEventListener('input', onColorInput);
     rotateBtn.addEventListener('click', onRotate);
     duplicateBtn.addEventListener('click', onDuplicate);
@@ -141,6 +189,10 @@ export class SelectionBarView {
       () => nudgeDownBtn.removeEventListener('click', onNudgeDown),
       () => nudgeRightBtn.removeEventListener('click', onNudgeRight),
       () => angleInput.removeEventListener('input', onAngleInput),
+      () => angleNumberInput.removeEventListener('input', onAngleNumberInput),
+      () => angleNumberInput.removeEventListener('change', commitAngleNumberInput),
+      () => angleNumberInput.removeEventListener('blur', commitAngleNumberInput),
+      () => angleNumberInput.removeEventListener('keydown', onAngleNumberKeyDown),
       () => colorInput.removeEventListener('input', onColorInput),
       () => rotateBtn.removeEventListener('click', onRotate),
       () => duplicateBtn.removeEventListener('click', onDuplicate),

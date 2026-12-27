@@ -5,7 +5,9 @@ import {
   createRoomConfig,
   DEFAULT_ROOM_CONFIG,
   isRoomConfigKey,
+  normalizeRoomConfigInvariants,
   sanitizeWallColor,
+  syncGlassBlockConfig,
 } from '../src/domain/roomConfig.js';
 
 describe('roomConfig', () => {
@@ -73,5 +75,51 @@ describe('roomConfig', () => {
     expect(cfg.closetHeight).toBe(78);
     expect(cfg.winSill + cfg.winHeight).toBeLessThanOrEqual(cfg.ceilingH);
     expect(cfg.winHeight).toBe(32);
+  });
+
+  it('synchronizes glass block columns, rows, block size, width, and height', () => {
+    expect(DEFAULT_ROOM_CONFIG.gbCols).toBe(2);
+    expect(DEFAULT_ROOM_CONFIG.gbRows).toBe(4);
+    expect(DEFAULT_ROOM_CONFIG.gbBlockSize).toBe(6);
+    expect(DEFAULT_ROOM_CONFIG.gbWidth).toBe(12);
+    expect(DEFAULT_ROOM_CONFIG.gbHeight).toBe(24);
+
+    const cfg = createRoomConfig();
+    cfg.gbCols = 3;
+    syncGlassBlockConfig(cfg, 'gbCols');
+    expect(cfg.gbWidth).toBe(18);
+
+    cfg.gbRows = 5;
+    syncGlassBlockConfig(cfg, 'gbRows');
+    expect(cfg.gbHeight).toBe(30);
+
+    cfg.gbBlockSize = 8;
+    syncGlassBlockConfig(cfg, 'gbBlockSize');
+    expect(cfg.gbWidth).toBe(24);
+    expect(cfg.gbHeight).toBe(40);
+    // Knee wall is 60", so sill lowers automatically from 34" to 20"
+    expect(cfg.gbSill).toBe(20);
+
+    cfg.gbWidth = 32;
+    syncGlassBlockConfig(cfg, 'gbWidth');
+    expect(cfg.gbCols).toBe(4);
+
+    cfg.gbHeight = 24;
+    syncGlassBlockConfig(cfg, 'gbHeight');
+    expect(cfg.gbRows).toBe(3);
+
+    normalizeRoomConfigInvariants(cfg);
+    expect(cfg.gbSill + cfg.gbHeight).toBeLessThanOrEqual(cfg.kneeWallH);
+  });
+
+  it('reconciles legacy glass block configs specifying only width and height', () => {
+    const legacy = createRoomConfig({ gbWidth: 18, gbHeight: 36 });
+    expect(legacy.gbCols).toBe(3);
+    expect(legacy.gbRows).toBe(6);
+    expect(legacy.gbBlockSize).toBe(6);
+
+    const fromGrid = createRoomConfig({ gbCols: 4, gbRows: 3, gbBlockSize: 8 });
+    expect(fromGrid.gbWidth).toBe(32);
+    expect(fromGrid.gbHeight).toBe(24);
   });
 });
