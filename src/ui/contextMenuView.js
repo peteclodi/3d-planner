@@ -5,7 +5,7 @@ import {
   DoorSwingDirection,
   WallId,
 } from '../domain/enums.js';
-import { DEFAULT_ROOM_CONFIG } from '../domain/roomConfig.js';
+import { DEFAULT_ROOM_CONFIG, wallColorKeyFor } from '../domain/roomConfig.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
 
 const WALL_LABELS = Object.freeze({
@@ -388,14 +388,7 @@ export class ContextMenuView {
   buildWallMenu(container, wallId) {
     const cfg = this.store.getRoomConfig();
     const helpers = this.store.getHelpers();
-    const colorKey =
-      wallId === WallId.NORTH
-        ? 'northWallColor'
-        : wallId === WallId.SOUTH
-          ? 'southWallColor'
-          : wallId === WallId.EAST
-            ? 'eastWallColor'
-            : 'westWallColor';
+    const colorKey = wallColorKeyFor(wallId);
     const currentColor = cfg[colorKey];
     const defaultColor = DEFAULT_ROOM_CONFIG[colorKey];
     const swatch = currentColor || '#9c5a2b';

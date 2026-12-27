@@ -1,11 +1,4 @@
-import {
-  DoorHinge,
-  DoorId,
-  DoorSwingDirection,
-  StatusTone,
-  StoreEvent,
-  WallId,
-} from '../domain/enums.js';
+import { DoorHinge, DoorId, DoorSwingDirection, StatusTone, StoreEvent } from '../domain/enums.js';
 import {
   createFurnitureItem,
   createPhotoLayoutItems,
@@ -23,6 +16,7 @@ import {
   DEFAULT_ROOM_CONFIG,
   isRoomConfigKey,
   sanitizeRoomConfigValue,
+  wallColorKeyFor,
 } from '../domain/roomConfig.js';
 
 /**
@@ -553,23 +547,5 @@ export class PlannerStore {
    */
   replaceSelected(updatedItem) {
     this.replaceItem(updatedItem);
-  }
-}
-
-/**
- * Maps a WallId enum value to its corresponding RoomConfig color key.
- * @param {import('../domain/enums.js').WallIdValue} wallId
- * @returns {'northWallColor' | 'southWallColor' | 'eastWallColor' | 'westWallColor'}
- */
-function wallColorKeyFor(wallId) {
-  switch (wallId) {
-    case WallId.NORTH:
-      return 'northWallColor';
-    case WallId.SOUTH:
-      return 'southWallColor';
-    case WallId.EAST:
-      return 'eastWallColor';
-    case WallId.WEST:
-      return 'westWallColor';
   }
 }

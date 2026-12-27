@@ -1,4 +1,4 @@
-import { DoorHinge, DoorSwingDirection } from './enums.js';
+import { DoorHinge, DoorSwingDirection, WallId } from './enums.js';
 import { clamp } from './geometryMath.js';
 
 /**
@@ -140,27 +140,62 @@ export const ROOM_CONFIG_BOUNDS = Object.freeze({
 
 /** @type {ReadonlyArray<SliderSpec>} */
 export const ROOM_SLIDER_SPECS = Object.freeze([
-  { key: 'width', label: 'Room Width (X, East-West)', min: 84, max: 160, step: 1 },
-  { key: 'length', label: 'Room Length (Z, North-South)', min: 120, max: 220, step: 1 },
-  { key: 'ceilingH', label: 'Full Ceiling Height', min: 80, max: 120, step: 1 },
-  { key: 'kneeWallH', label: 'Knee Wall Height (Bookcase)', min: 42, max: 84, step: 1 },
-  { key: 'slopeRun', label: 'Slope Horizontal Run', min: 18, max: 96, step: 1 },
+  { key: 'width', label: 'Room Width (X, East-West)', ...ROOM_CONFIG_BOUNDS.width, step: 1 },
+  {
+    key: 'length',
+    label: 'Room Length (Z, North-South)',
+    ...ROOM_CONFIG_BOUNDS.length,
+    step: 1,
+  },
+  { key: 'ceilingH', label: 'Full Ceiling Height', ...ROOM_CONFIG_BOUNDS.ceilingH, step: 1 },
+  {
+    key: 'kneeWallH',
+    label: 'Knee Wall Height (Bookcase)',
+    ...ROOM_CONFIG_BOUNDS.kneeWallH,
+    step: 1,
+  },
+  { key: 'slopeRun', label: 'Slope Horizontal Run', ...ROOM_CONFIG_BOUNDS.slopeRun, step: 1 },
 ]);
 
 /** @type {ReadonlyArray<SliderSpec>} */
 export const FEATURE_SLIDER_SPECS = Object.freeze([
-  { key: 'winWidth', label: 'North Window Width', min: 16, max: 60, step: 1 },
-  { key: 'winHeight', label: 'North Window Height', min: 24, max: 60, step: 1 },
-  { key: 'winSill', label: 'North Window Sill Height', min: 16, max: 48, step: 1 },
-  { key: 'winFromEast', label: 'North Window from East', min: 2, max: 48, step: 1 },
-  { key: 'doorWidth', label: 'Entry Door Width', min: 24, max: 36, step: 1 },
-  { key: 'doorFromSouth', label: 'Entry Door from South', min: 2, max: 48, step: 1 },
-  { key: 'gbWidth', label: 'Glass Block Width', min: 8, max: 24, step: 1 },
-  { key: 'gbFromSouth', label: 'Glass Block from South', min: 2, max: 36, step: 1 },
-  { key: 'closetWidth', label: 'Closet Door Width', min: 20, max: 42, step: 1 },
-  { key: 'bookcaseWidth', label: 'Bookcase Width', min: 24, max: 72, step: 1 },
-  { key: 'bookcaseHeight', label: 'Bookcase Height', min: 24, max: 60, step: 1 },
-  { key: 'bookcaseSill', label: 'Bookcase Bottom Height', min: 0, max: 20, step: 1 },
+  { key: 'winWidth', label: 'North Window Width', ...ROOM_CONFIG_BOUNDS.winWidth, step: 1 },
+  { key: 'winHeight', label: 'North Window Height', ...ROOM_CONFIG_BOUNDS.winHeight, step: 1 },
+  { key: 'winSill', label: 'North Window Sill Height', ...ROOM_CONFIG_BOUNDS.winSill, step: 1 },
+  {
+    key: 'winFromEast',
+    label: 'North Window from East',
+    ...ROOM_CONFIG_BOUNDS.winFromEast,
+    step: 1,
+  },
+  { key: 'doorWidth', label: 'Entry Door Width', ...ROOM_CONFIG_BOUNDS.doorWidth, step: 1 },
+  {
+    key: 'doorFromSouth',
+    label: 'Entry Door from South',
+    ...ROOM_CONFIG_BOUNDS.doorFromSouth,
+    step: 1,
+  },
+  { key: 'gbWidth', label: 'Glass Block Width', ...ROOM_CONFIG_BOUNDS.gbWidth, step: 1 },
+  {
+    key: 'gbFromSouth',
+    label: 'Glass Block from South',
+    ...ROOM_CONFIG_BOUNDS.gbFromSouth,
+    step: 1,
+  },
+  { key: 'closetWidth', label: 'Closet Door Width', ...ROOM_CONFIG_BOUNDS.closetWidth, step: 1 },
+  { key: 'bookcaseWidth', label: 'Bookcase Width', ...ROOM_CONFIG_BOUNDS.bookcaseWidth, step: 1 },
+  {
+    key: 'bookcaseHeight',
+    label: 'Bookcase Height',
+    ...ROOM_CONFIG_BOUNDS.bookcaseHeight,
+    step: 1,
+  },
+  {
+    key: 'bookcaseSill',
+    label: 'Bookcase Bottom Height',
+    ...ROOM_CONFIG_BOUNDS.bookcaseSill,
+    step: 1,
+  },
 ]);
 
 /** @type {ReadonlyArray<RoomConfigKey>} */
@@ -174,6 +209,24 @@ const WALL_COLOR_KEYS = new Set([
   'eastWallColor',
   'westWallColor',
 ]);
+
+/**
+ * Maps a WallId enum value to its corresponding RoomConfig color key.
+ * @param {import('./enums.js').WallIdValue} wallId
+ * @returns {'northWallColor' | 'southWallColor' | 'eastWallColor' | 'westWallColor'}
+ */
+export function wallColorKeyFor(wallId) {
+  switch (wallId) {
+    case WallId.NORTH:
+      return 'northWallColor';
+    case WallId.SOUTH:
+      return 'southWallColor';
+    case WallId.EAST:
+      return 'eastWallColor';
+    case WallId.WEST:
+      return 'westWallColor';
+  }
+}
 
 /**
  * Checks whether a key is an allow-listed RoomConfig property.
