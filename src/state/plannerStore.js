@@ -3,6 +3,8 @@ import {
   createFurnitureItem,
   createPhotoLayoutItems,
   DIMENSION_LIMITS,
+  isDrawerFurnitureType,
+  sanitizeDrawerConfig,
   sanitizeHexColor,
 } from '../domain/furnitureCatalog.js';
 import {
@@ -77,6 +79,9 @@ export class PlannerStore {
 
     /** @type {StatusMessage | null} */
     this.statusMessage = null;
+
+    /** @type {string[]} */
+    this.savedColors = [];
 
     /** @type {Map<string, Set<StoreListener>>} */
     this.listeners = new Map();
@@ -220,11 +225,62 @@ export class PlannerStore {
   }
 
   /**
+   * Records a valid hex color in the room's stored color preset history.
+   * @private
+   * @param {string} hex
+   */
+  recordRoomColor(hex) {
+    const normalized = sanitizeHexColor(hex, '');
+    if (!normalized) {
+      return;
+    }
+    const existing = this.savedColors.filter((entry) => entry !== normalized);
+    this.savedColors = [normalized, ...existing].slice(0, 32);
+  }
+
+  /**
+   * Returns deduplicated lowercase `#rrggbb` color presets from current wall finishes,
+   * placed furniture items, and previously used room colors.
+   * @returns {string[]}
+   */
+  getRoomColorPresets() {
+    /** @type {Set<string>} */
+    const presets = new Set();
+    const pineFallback = '#9c5a2b';
+    const wallColors = [
+      this.roomConfig.northWallColor || pineFallback,
+      this.roomConfig.southWallColor || '#f1ede6',
+      this.roomConfig.eastWallColor || pineFallback,
+      this.roomConfig.westWallColor || pineFallback,
+    ];
+    for (const color of wallColors) {
+      const safe = sanitizeHexColor(color, '');
+      if (safe) {
+        presets.add(safe);
+      }
+    }
+    for (const item of this.furnitureItems) {
+      const safe = sanitizeHexColor(item.color, '');
+      if (safe) {
+        presets.add(safe);
+      }
+    }
+    for (const color of this.savedColors) {
+      const safe = sanitizeHexColor(color, '');
+      if (safe) {
+        presets.add(safe);
+      }
+    }
+    return Array.from(presets).slice(0, 24);
+  }
+
+  /**
    * Sets a wall's custom paint color (or empty string for natural pine).
    * @param {import('../domain/enums.js').WallIdValue} wallId
    * @param {string} color
    */
   setWallColor(wallId, color) {
+    this.recordRoomColor(color);
     const key = wallColorKeyFor(wallId);
     this.updateRoomConfig(key, color);
   }
@@ -270,6 +326,7 @@ export class PlannerStore {
     });
     const pos = resolveSolidPlacement(candidate, this.furnitureItems, this.roomConfig);
     const item = { ...candidate, x: pos.x, z: pos.z };
+    this.recordRoomColor(item.color);
     this.furnitureItems = [...this.furnitureItems, item];
     this.selectedItemId = item.id;
     this.emit(StoreEvent.FURNITURE_CHANGED);
@@ -403,7 +460,22 @@ export class PlannerStore {
       return;
     }
     const safeColor = sanitizeHexColor(hexColor, item.color);
+    this.recordRoomColor(safeColor);
     this.replaceItem({ ...item, color: safeColor });
+  }
+
+  /**
+   * Updates drawer layout or sizing settings for the currently selected dresser/nightstand.
+   * @param {Partial<import('../domain/furnitureCatalog.js').DrawerConfig>} partial
+   */
+  updateSelectedDrawerConfig(partial) {
+    const selected = this.getSelectedItem();
+    if (!selected || !isDrawerFurnitureType(selected.type)) {
+      return;
+    }
+    const merged = { ...(selected.drawerConfig ?? {}), ...partial };
+    const drawerConfig = sanitizeDrawerConfig(merged, selected.type);
+    this.replaceSelected({ ...selected, drawerConfig });
   }
 
   /**
@@ -487,6 +559,9 @@ export class PlannerStore {
    */
   resetToPhotoLayout() {
     this.furnitureItems = createPhotoLayoutItems();
+    for (const item of this.furnitureItems) {
+      this.recordRoomColor(item.color);
+    }
     this.reclampAllFurniture();
     this.selectedItemId = null;
     this.emit(StoreEvent.FURNITURE_CHANGED);
@@ -579,11 +654,19 @@ export class PlannerStore {
 
   /**
    * Loads a validated layout payload into the store.
-   * @param {{ cfg: import('../domain/roomConfig.js').RoomConfig, furniture: import('../domain/furnitureCatalog.js').FurnitureItem[] }} data
+   * @param {{ cfg: import('../domain/roomConfig.js').RoomConfig, furniture: import('../domain/furnitureCatalog.js').FurnitureItem[], savedColors?: string[] }} data
    */
   loadLayoutData(data) {
     this.roomConfig = createRoomConfig(data.cfg);
     this.furnitureItems = [...data.furniture];
+    if (Array.isArray(data.savedColors)) {
+      for (const color of data.savedColors) {
+        this.recordRoomColor(color);
+      }
+    }
+    for (const item of this.furnitureItems) {
+      this.recordRoomColor(item.color);
+    }
     this.reclampAllFurniture();
     this.selectedItemId = null;
     this.emit(StoreEvent.ROOM_CHANGED);

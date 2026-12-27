@@ -1,5 +1,7 @@
-import { StoreEvent } from '../domain/enums.js';
+import { DrawerLayoutPreset, StoreEvent } from '../domain/enums.js';
+import { createDefaultDrawerConfig, isDrawerFurnitureType } from '../domain/furnitureCatalog.js';
 import { getItemRoomClampBounds } from '../domain/geometryMath.js';
+import { renderColorPresets } from './colorPresetsControl.js';
 import { mustGetElement } from './domUtils.js';
 
 /**
@@ -43,6 +45,14 @@ export class SelectionBarView {
     const angleInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-angle'));
     const angleNumberInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-angle-input'));
     const colorInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-color'));
+    const colorPresetsEl = mustGetElement('sel-color-presets');
+    const drawerConfigEl = mustGetElement('sel-drawer-config');
+    const drawerLayoutSelect = /** @type {HTMLSelectElement} */ (
+      mustGetElement('sel-drawer-layout')
+    );
+    const drawerSizeSelect = /** @type {HTMLSelectElement} */ (mustGetElement('sel-drawer-size'));
+    const drawerRowsInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-drawer-rows'));
+    const drawerColsInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-drawer-cols'));
     const rotateBtn = mustGetElement('btn-rotate-selected');
     const duplicateBtn = mustGetElement('btn-duplicate-selected');
     const deleteBtn = mustGetElement('btn-delete-selected');
@@ -86,6 +96,26 @@ export class SelectionBarView {
         angleNumberInput.value = String(selected.angle);
       }
       colorInput.value = selected.color;
+      renderColorPresets(
+        colorPresetsEl,
+        this.store.getRoomColorPresets(),
+        selected.color,
+        (hex) => this.store.updateSelectedColor(hex),
+        'Apply room color'
+      );
+
+      if (isDrawerFurnitureType(selected.type)) {
+        const dc = selected.drawerConfig ?? createDefaultDrawerConfig(selected.type);
+        drawerConfigEl.hidden = false;
+        drawerLayoutSelect.value = dc.layout;
+        drawerSizeSelect.value = dc.sizeProfile;
+        drawerRowsInput.value = String(dc.rows);
+        drawerColsInput.value = String(dc.cols);
+        drawerColsInput.disabled =
+          dc.layout === DrawerLayoutPreset.STACKED || dc.layout === DrawerLayoutPreset.DOUBLE_WIDE;
+      } else {
+        drawerConfigEl.hidden = true;
+      }
     };
 
     const onDimChange = () => {
@@ -155,6 +185,35 @@ export class SelectionBarView {
     const onColorInput = () => {
       this.store.updateSelectedColor(colorInput.value);
     };
+    const onDrawerChange = () => {
+      const selected = this.store.getSelectedItem();
+      if (!selected || !isDrawerFurnitureType(selected.type)) {
+        return;
+      }
+      const nextLayout = /** @type {import('../domain/enums.js').DrawerLayoutPresetValue} */ (
+        drawerLayoutSelect.value
+      );
+      const nextSize = /** @type {import('../domain/enums.js').DrawerSizeProfileValue} */ (
+        drawerSizeSelect.value
+      );
+      const nextRows = Number(drawerRowsInput.value);
+      const nextCols = Number(drawerColsInput.value);
+      const cur = selected.drawerConfig ?? createDefaultDrawerConfig(selected.type);
+      if (
+        cur.layout === nextLayout &&
+        cur.sizeProfile === nextSize &&
+        cur.rows === nextRows &&
+        cur.cols === nextCols
+      ) {
+        return;
+      }
+      this.store.updateSelectedDrawerConfig({
+        layout: nextLayout,
+        sizeProfile: nextSize,
+        rows: nextRows,
+        cols: nextCols,
+      });
+    };
     const onRotate = () => this.store.rotateSelected(90);
     const onDuplicate = () => this.store.duplicateSelected();
     const onDelete = () => this.store.deleteSelected();
@@ -174,6 +233,10 @@ export class SelectionBarView {
     angleNumberInput.addEventListener('blur', commitAngleNumberInput);
     angleNumberInput.addEventListener('keydown', onAngleNumberKeyDown);
     colorInput.addEventListener('input', onColorInput);
+    drawerLayoutSelect.addEventListener('change', onDrawerChange);
+    drawerSizeSelect.addEventListener('change', onDrawerChange);
+    drawerRowsInput.addEventListener('change', onDrawerChange);
+    drawerColsInput.addEventListener('change', onDrawerChange);
     rotateBtn.addEventListener('click', onRotate);
     duplicateBtn.addEventListener('click', onDuplicate);
     deleteBtn.addEventListener('click', onDelete);
@@ -194,6 +257,10 @@ export class SelectionBarView {
       () => angleNumberInput.removeEventListener('blur', commitAngleNumberInput),
       () => angleNumberInput.removeEventListener('keydown', onAngleNumberKeyDown),
       () => colorInput.removeEventListener('input', onColorInput),
+      () => drawerLayoutSelect.removeEventListener('change', onDrawerChange),
+      () => drawerSizeSelect.removeEventListener('change', onDrawerChange),
+      () => drawerRowsInput.removeEventListener('change', onDrawerChange),
+      () => drawerColsInput.removeEventListener('change', onDrawerChange),
       () => rotateBtn.removeEventListener('click', onRotate),
       () => duplicateBtn.removeEventListener('click', onDuplicate),
       () => deleteBtn.removeEventListener('click', onDelete),

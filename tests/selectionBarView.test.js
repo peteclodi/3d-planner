@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
+import { DrawerLayoutPreset, DrawerSizeProfile, FurnitureType } from '../src/domain/enums.js';
+import { getCatalogItemByType } from '../src/domain/furnitureCatalog.js';
 import { PlannerStore } from '../src/state/plannerStore.js';
 import { SelectionBarView } from '../src/ui/selectionBarView.js';
 import { createStubEvent, installStubDom } from './helpers/domStub.js';
@@ -25,6 +27,12 @@ function setupSelectionBarDom(doc) {
     angleInput: doc.registerElement('sel-angle', 'input'),
     angleNumberInput: doc.registerElement('sel-angle-input', 'input'),
     colorInput: doc.registerElement('sel-color', 'input'),
+    colorPresetsEl: doc.registerElement('sel-color-presets', 'div'),
+    drawerConfigEl: doc.registerElement('sel-drawer-config', 'div'),
+    drawerLayoutSelect: doc.registerElement('sel-drawer-layout', 'select'),
+    drawerSizeSelect: doc.registerElement('sel-drawer-size', 'select'),
+    drawerRowsInput: doc.registerElement('sel-drawer-rows', 'input'),
+    drawerColsInput: doc.registerElement('sel-drawer-cols', 'input'),
     rotateBtn: doc.registerElement('btn-rotate-selected', 'button'),
     duplicateBtn: doc.registerElement('btn-duplicate-selected', 'button'),
     deleteBtn: doc.registerElement('btn-delete-selected', 'button'),
@@ -82,6 +90,26 @@ describe('SelectionBarView', () => {
     dom.deleteBtn.click();
     expect(store.getSelectedItem()).toBeNull();
     expect(dom.bar.hidden).toBe(true);
+
+    // Selecting a dresser displays drawer configuration & room color presets
+    const dresserDef = getCatalogItemByType(FurnitureType.DRESSER_3);
+    if (dresserDef) {
+      store.addFurniture(dresserDef, { x: 54, z: 84 });
+      expect(dom.drawerConfigEl.hidden).toBe(false);
+      expect(dom.drawerColsInput.disabled).toBe(true);
+      dom.drawerLayoutSelect.value = DrawerLayoutPreset.MIXED_GRID;
+      dom.drawerSizeSelect.value = DrawerSizeProfile.GRADUATED;
+      dom.drawerRowsInput.value = '4';
+      dom.drawerColsInput.value = '3';
+      dom.drawerLayoutSelect.dispatchEvent(createStubEvent('change'));
+      expect(store.getSelectedItem()?.drawerConfig).toEqual({
+        layout: DrawerLayoutPreset.MIXED_GRID,
+        sizeProfile: DrawerSizeProfile.GRADUATED,
+        rows: 4,
+        cols: 3,
+      });
+      expect(dom.colorPresetsEl.children.length).toBeGreaterThan(0);
+    }
 
     view.destroy();
   });

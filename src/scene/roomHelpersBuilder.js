@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+import { clamp } from '../domain/geometryMath.js';
+
 /**
  * Tags a mesh or group with a right-click context menu target descriptor.
  * @param {THREE.Object3D} object
@@ -7,6 +9,85 @@ import * as THREE from 'three';
  */
 export function tagContextTarget(object, target) {
   object.userData.contextTarget = target;
+}
+
+/**
+ * Tags a mesh or group as a selectable, hoverable room feature.
+ * @param {THREE.Object3D} object
+ * @param {{ kind: string, featureId: string, label: string }} target
+ */
+export function tagFeatureTarget(object, target) {
+  object.userData.featureTarget = target;
+}
+
+/**
+ * Normalizes ExtrudeGeometry UVs from world-inch coordinates into repeating plank scale.
+ * @param {THREE.BufferGeometry} geometry
+ * @param {number} [scaleU=108]
+ * @param {number} [scaleV=96]
+ */
+export function normalizeExtrudeWallUVs(geometry, scaleU = 108, scaleV = 96) {
+  const uv = geometry.attributes.uv;
+  if (!uv) {
+    return;
+  }
+  const safeU = Math.max(1, scaleU);
+  const safeV = Math.max(1, scaleV);
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, uv.getX(i) / safeU, uv.getY(i) / safeV);
+  }
+  uv.needsUpdate = true;
+}
+
+/**
+ * Adds a clockwise rectangular hole path inside a wall shape if dimensions are valid.
+ * @param {THREE.Shape} shape
+ * @param {number} xMin
+ * @param {number} yMin
+ * @param {number} xMax
+ * @param {number} yMax
+ * @returns {boolean} True if the hole was added.
+ */
+export function addRectangularHole(shape, xMin, yMin, xMax, yMax) {
+  if (xMax - xMin < 1 || yMax - yMin < 1) {
+    return false;
+  }
+  const hole = new THREE.Path();
+  hole.moveTo(xMin, yMin);
+  hole.lineTo(xMin, yMax);
+  hole.lineTo(xMax, yMax);
+  hole.lineTo(xMax, yMin);
+  hole.closePath();
+  shape.holes.push(hole);
+  return true;
+}
+
+/**
+ * Creates a rectangular wall profile with a true floor-to-header doorway cutout
+ * traced directly in the outer contour (avoiding a degenerate bottom sliver).
+ * @param {number} length
+ * @param {number} height
+ * @param {number} doorStart
+ * @param {number} doorEnd
+ * @param {number} doorHeight
+ * @returns {THREE.Shape}
+ */
+export function createWallShapeWithDoorway(length, height, doorStart, doorEnd, doorHeight) {
+  const d0 = clamp(Math.min(doorStart, doorEnd), 0.25, Math.max(0.5, length - 0.5));
+  const d1 = clamp(Math.max(doorStart, doorEnd), d0 + 0.5, Math.max(d0 + 0.5, length - 0.25));
+  const dH = clamp(doorHeight, 1, Math.max(1, height - 0.5));
+
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.lineTo(d0, 0);
+  shape.lineTo(d0, dH);
+  shape.lineTo(d1, dH);
+  shape.lineTo(d1, 0);
+  shape.lineTo(length, 0);
+  shape.lineTo(length, height);
+  shape.lineTo(0, height);
+  shape.closePath();
+  return shape;
 }
 
 /**

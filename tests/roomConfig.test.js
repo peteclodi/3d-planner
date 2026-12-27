@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DoorHinge, DoorSwingDirection } from '../src/domain/enums.js';
+import { DoorHinge, DoorSwingDirection, GlassBlockLayout } from '../src/domain/enums.js';
 import {
   clampRoomConfigValue,
   createRoomConfig,
@@ -78,8 +78,13 @@ describe('roomConfig', () => {
   });
 
   it('synchronizes glass block columns, rows, block size, width, and height', () => {
+    expect(DEFAULT_ROOM_CONFIG.eastWallColor).toBe('#a8d5ee');
+    expect(DEFAULT_ROOM_CONFIG.westWallColor).toBe('');
+    expect(DEFAULT_ROOM_CONFIG.gbLayout).toBe(GlassBlockLayout.GRID);
     expect(DEFAULT_ROOM_CONFIG.gbCols).toBe(2);
     expect(DEFAULT_ROOM_CONFIG.gbRows).toBe(4);
+    expect(DEFAULT_ROOM_CONFIG.gbBlockWidth).toBe(6);
+    expect(DEFAULT_ROOM_CONFIG.gbBlockHeight).toBe(6);
     expect(DEFAULT_ROOM_CONFIG.gbBlockSize).toBe(6);
     expect(DEFAULT_ROOM_CONFIG.gbWidth).toBe(12);
     expect(DEFAULT_ROOM_CONFIG.gbHeight).toBe(24);
@@ -93,20 +98,31 @@ describe('roomConfig', () => {
     syncGlassBlockConfig(cfg, 'gbRows');
     expect(cfg.gbHeight).toBe(30);
 
-    cfg.gbBlockSize = 8;
-    syncGlassBlockConfig(cfg, 'gbBlockSize');
+    cfg.gbBlockWidth = 8;
+    syncGlassBlockConfig(cfg, 'gbBlockWidth');
     expect(cfg.gbWidth).toBe(24);
+    expect(cfg.gbHeight).toBe(30);
+
+    cfg.gbBlockHeight = 8;
+    syncGlassBlockConfig(cfg, 'gbBlockHeight');
     expect(cfg.gbHeight).toBe(40);
     // Knee wall is 60", so sill lowers automatically from 34" to 20"
     expect(cfg.gbSill).toBe(20);
 
-    cfg.gbWidth = 32;
+    cfg.gbBlockSize = 6;
+    syncGlassBlockConfig(cfg, 'gbBlockSize');
+    expect(cfg.gbBlockWidth).toBe(6);
+    expect(cfg.gbBlockHeight).toBe(6);
+    expect(cfg.gbWidth).toBe(18);
+    expect(cfg.gbHeight).toBe(30);
+
+    cfg.gbWidth = 24;
     syncGlassBlockConfig(cfg, 'gbWidth');
     expect(cfg.gbCols).toBe(4);
 
     cfg.gbHeight = 24;
     syncGlassBlockConfig(cfg, 'gbHeight');
-    expect(cfg.gbRows).toBe(3);
+    expect(cfg.gbRows).toBe(4);
 
     normalizeRoomConfigInvariants(cfg);
     expect(cfg.gbSill + cfg.gbHeight).toBeLessThanOrEqual(cfg.kneeWallH);
@@ -116,10 +132,18 @@ describe('roomConfig', () => {
     const legacy = createRoomConfig({ gbWidth: 18, gbHeight: 36 });
     expect(legacy.gbCols).toBe(3);
     expect(legacy.gbRows).toBe(6);
-    expect(legacy.gbBlockSize).toBe(6);
+    expect(legacy.gbBlockWidth).toBe(6);
+    expect(legacy.gbBlockHeight).toBe(6);
 
-    const fromGrid = createRoomConfig({ gbCols: 4, gbRows: 3, gbBlockSize: 8 });
+    const fromGrid = createRoomConfig({
+      gbCols: 4,
+      gbRows: 3,
+      gbBlockWidth: 8,
+      gbBlockHeight: 6,
+      gbLayout: GlassBlockLayout.STAGGERED,
+    });
     expect(fromGrid.gbWidth).toBe(32);
-    expect(fromGrid.gbHeight).toBe(24);
+    expect(fromGrid.gbHeight).toBe(18);
+    expect(fromGrid.gbLayout).toBe(GlassBlockLayout.STAGGERED);
   });
 });

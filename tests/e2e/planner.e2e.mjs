@@ -242,8 +242,9 @@ test('supports inline editable sliders, configurable glass block window, and sol
   await page.click('#tab-features');
   await page.fill('#slider-input-gbCols', '3');
   await expect(page.locator('#slider-input-gbWidth')).toHaveValue('18');
-  await page.fill('#slider-input-gbBlockSize', '8');
+  await page.fill('#slider-input-gbBlockWidth', '8');
   await expect(page.locator('#slider-input-gbWidth')).toHaveValue('24');
+  await page.fill('#slider-input-gbBlockHeight', '8');
   await expect(page.locator('#slider-input-gbHeight')).toHaveValue('32');
   await page.fill('#slider-input-gbWidth', '32');
   await expect(page.locator('#slider-input-gbCols')).toHaveValue('4');
@@ -273,6 +274,60 @@ test('supports inline editable sliders, configurable glass block window, and sol
   // Inline editable angle input syncs with range slider
   await page.fill('#sel-angle-input', '90');
   await expect(page.locator('#sel-angle')).toHaveValue('90');
+
+  expect(errors).toEqual([]);
+});
+
+test('labels Closet/Entry doors, configures glass block layout & block sizes, dressers, and room color presets', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+  // Both door labels are rendered in the 3D overlay
+  await expect(page.locator('#labels-container')).toContainText('Closet Door');
+  await expect(page.locator('#labels-container')).toContainText('Entry Door');
+
+  // Glass block layout pattern & independent block width/height controls
+  await page.click('#tab-features');
+  await page.selectOption('#cfg-gb-layout', 'staggered');
+  await page.fill('#slider-input-gbBlockWidth', '8');
+  await expect(page.locator('#slider-input-gbWidth')).toHaveValue('16');
+  await page.fill('#slider-input-gbBlockHeight', '8');
+  await expect(page.locator('#slider-input-gbHeight')).toHaveValue('32');
+
+  // Add a 3-Drawer Dresser and configure drawer layout, sizes, rows, and cols
+  await page.click('#tab-furniture');
+  await page.locator('.catalog-card', { hasText: '3-Drawer Dresser' }).click();
+  await expect(page.locator('#sel-drawer-config')).toBeVisible();
+  await page.selectOption('#sel-drawer-layout', 'mixed_grid');
+  await page.selectOption('#sel-drawer-size', 'deep_bottom');
+  await page.fill('#sel-drawer-rows', '4');
+  await page.locator('#sel-drawer-rows').dispatchEvent('change');
+  await page.fill('#sel-drawer-cols', '2');
+  await page.locator('#sel-drawer-cols').dispatchEvent('change');
+
+  // Room color presets include East wall light blue (#a8d5ee) and apply to selected dresser
+  const lightBlueSwatch = page.locator(
+    '#sel-color-presets button[aria-label="Apply room color #a8d5ee"]'
+  );
+  await expect(lightBlueSwatch).toBeVisible();
+  await lightBlueSwatch.click();
+  await expect(page.locator('#sel-color')).toHaveValue('#a8d5ee');
+
+  // Zero axe violations with dresser config + room color presets visible in dark & light themes
+  for (const theme of THEMES) {
+    await page.selectOption('#theme-select', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axe.violations, `dresser/presets axe (${theme})`).toEqual([]);
+  }
 
   expect(errors).toEqual([]);
 });

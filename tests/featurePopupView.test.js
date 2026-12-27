@@ -1,0 +1,56 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
+import { FeatureId, GlassBlockLayout } from '../src/domain/enums.js';
+import { PlannerStore } from '../src/state/plannerStore.js';
+import { FeaturePopupView } from '../src/ui/featurePopupView.js';
+import { createStubEvent, installStubDom } from './helpers/domStub.js';
+
+describe('FeaturePopupView', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('opens declarative configuration controls for features and walls and closes on Escape', () => {
+    const { doc } = installStubDom(vi);
+    const popupEl = doc.registerElement('feature-popup', 'section');
+    const titleEl = doc.registerElement('feature-popup-title', 'h2');
+    const bodyEl = doc.registerElement('feature-popup-body', 'div');
+    doc.registerElement('close-feature-popup-btn', 'button');
+
+    const store = new PlannerStore(new ClearanceEvaluator());
+    const onActiveFeatureChange = vi.fn();
+    const view = new FeaturePopupView({ store, onActiveFeatureChange });
+    view.mount();
+
+    // Open Closet Door
+    view.open(FeatureId.CLOSET_DOOR);
+    expect(popupEl.hidden).toBe(false);
+    expect(titleEl.textContent).toBe('Closet Door');
+    expect(onActiveFeatureChange).toHaveBeenCalledWith(FeatureId.CLOSET_DOOR);
+
+    // Open Glass Block Window and switch block layout
+    view.open(FeatureId.GLASS_BLOCK);
+    expect(titleEl.textContent).toBe('Glass Block Window');
+    const layoutSelect = bodyEl.querySelector('select[id="feat-popup-gbLayout"]');
+    expect(layoutSelect).not.toBeNull();
+    if (layoutSelect) {
+      layoutSelect.value = GlassBlockLayout.STAGGERED;
+      layoutSelect.dispatchEvent(createStubEvent('change'));
+    }
+    expect(store.getRoomConfig().gbLayout).toBe(GlassBlockLayout.STAGGERED);
+
+    // Open East Wall and verify room color presets render
+    view.open(FeatureId.WALL_EAST);
+    expect(titleEl.textContent).toBe('East Wall');
+    const swatchBtns = bodyEl.querySelectorAll('button');
+    expect(swatchBtns.length).toBeGreaterThan(1);
+
+    // Pressing Escape closes the popup
+    doc.dispatchEvent(createStubEvent('keydown', { key: 'Escape' }));
+    expect(popupEl.hidden).toBe(true);
+    expect(view.getActiveFeatureId()).toBeNull();
+    expect(onActiveFeatureChange).toHaveBeenLastCalledWith(null);
+
+    view.destroy();
+  });
+});

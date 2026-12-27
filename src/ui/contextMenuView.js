@@ -3,10 +3,19 @@ import {
   DoorHinge,
   DoorId,
   DoorSwingDirection,
+  FeatureId,
   WallId,
 } from '../domain/enums.js';
 import { DEFAULT_ROOM_CONFIG, wallColorKeyFor } from '../domain/roomConfig.js';
+import { renderColorPresets } from './colorPresetsControl.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
+
+const WALL_FEATURE_MAP = Object.freeze({
+  [WallId.NORTH]: FeatureId.WALL_NORTH,
+  [WallId.SOUTH]: FeatureId.WALL_SOUTH,
+  [WallId.EAST]: FeatureId.WALL_EAST,
+  [WallId.WEST]: FeatureId.WALL_WEST,
+});
 
 const WALL_LABELS = Object.freeze({
   [WallId.NORTH]: 'North Wall',
@@ -70,9 +79,11 @@ export class ContextMenuView {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {(featureId: string) => void} [options.onConfigureFeature]
    */
-  constructor({ store }) {
+  constructor({ store, onConfigureFeature }) {
     this.store = store;
+    this.onConfigureFeature = onConfigureFeature ?? null;
     /** @type {HTMLElement | null} */
     this.popoverEl = null;
     /** @type {HTMLElement | null} */
@@ -359,6 +370,53 @@ export class ContextMenuView {
       this.buildWallMenu(container, target.wallId);
       return;
     }
+    if (target.kind === ContextTargetKind.FEATURE && target.featureId) {
+      this.buildFeatureMenu(container, target.featureId, target.label ?? 'Feature');
+      return;
+    }
+    this.buildRoomMenu(container);
+  }
+
+  /**
+   * @private
+   * @param {HTMLElement} container
+   * @param {string} activeColor
+   * @param {(hex: string) => void} onSelect
+   */
+  appendRoomPresetsRow(container, activeColor, onSelect) {
+    const presets = this.store.getRoomColorPresets().slice(0, 8);
+    if (presets.length === 0) {
+      return;
+    }
+    const row = createElement('div', {
+      className: 'context-menu-presets',
+      attrs: { role: 'group', 'aria-label': 'Room color presets' },
+    });
+    renderColorPresets(row, presets, activeColor, (hex) => {
+      onSelect(hex);
+      this.close();
+    });
+    container.appendChild(row);
+  }
+
+  /**
+   * @private
+   * @param {HTMLElement} container
+   * @param {string} featureId
+   * @param {string} label
+   */
+  buildFeatureMenu(container, featureId, label) {
+    this.appendHeader(container, label);
+    if (this.onConfigureFeature) {
+      this.appendItem(container, {
+        label: `Configure ${label}…`,
+        onSelect: () => {
+          this.onConfigureFeature?.(featureId);
+          this.close();
+        },
+      });
+    }
+    this.appendDivider(container);
     this.buildRoomMenu(container);
   }
 
@@ -390,6 +448,9 @@ export class ContextMenuView {
           this.store.updateFurnitureColorById(item.id, nextColor);
         });
       },
+    });
+    this.appendRoomPresetsRow(container, item.color, (hex) => {
+      this.store.updateFurnitureColorById(item.id, hex);
     });
     this.appendItem(container, {
       label: 'Duplicate Item',
@@ -447,6 +508,16 @@ export class ContextMenuView {
         this.close();
       },
     });
+    if (this.onConfigureFeature) {
+      const featureId = doorId === DoorId.CLOSET ? FeatureId.CLOSET_DOOR : FeatureId.ENTRY_DOOR;
+      this.appendItem(container, {
+        label: `Configure ${DOOR_LABELS[doorId]}…`,
+        onSelect: () => {
+          this.onConfigureFeature?.(featureId);
+          this.close();
+        },
+      });
+    }
   }
 
   /**
@@ -480,7 +551,19 @@ export class ContextMenuView {
         this.close();
       },
     });
+    this.appendRoomPresetsRow(container, swatch, (hex) => {
+      this.store.setWallColor(wallId, hex);
+    });
     this.appendDivider(container);
+    if (this.onConfigureFeature) {
+      this.appendItem(container, {
+        label: `Configure ${WALL_LABELS[wallId]}…`,
+        onSelect: () => {
+          this.onConfigureFeature?.(WALL_FEATURE_MAP[wallId]);
+          this.close();
+        },
+      });
+    }
     this.appendItem(container, {
       label: 'Auto-Cutaway Walls',
       checked: helpers.autoCutaway,

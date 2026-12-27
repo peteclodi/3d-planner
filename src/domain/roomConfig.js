@@ -1,4 +1,4 @@
-import { DoorHinge, DoorSwingDirection, WallId } from './enums.js';
+import { DoorHinge, DoorSwingDirection, GlassBlockLayout, WallId } from './enums.js';
 import { clamp } from './geometryMath.js';
 
 /**
@@ -19,8 +19,11 @@ import { clamp } from './geometryMath.js';
  * @property {number} doorFromSouth
  * @property {import('./enums.js').DoorHingeValue} doorHinge
  * @property {import('./enums.js').DoorSwingDirectionValue} doorSwing
+ * @property {import('./enums.js').GlassBlockLayoutValue} gbLayout
  * @property {number} gbCols
  * @property {number} gbRows
+ * @property {number} gbBlockWidth
+ * @property {number} gbBlockHeight
  * @property {number} gbBlockSize
  * @property {number} gbWidth
  * @property {number} gbHeight
@@ -50,7 +53,8 @@ import { clamp } from './geometryMath.js';
  * @typedef {'width' | 'length' | 'ceilingH' | 'kneeWallH' | 'slopeRun'
  *   | 'winWidth' | 'winHeight' | 'winSill' | 'winFromEast' | 'radHeight' | 'radDepth'
  *   | 'doorWidth' | 'doorHeight' | 'doorFromSouth'
- *   | 'gbCols' | 'gbRows' | 'gbBlockSize' | 'gbWidth' | 'gbHeight' | 'gbSill' | 'gbFromSouth'
+ *   | 'gbCols' | 'gbRows' | 'gbBlockWidth' | 'gbBlockHeight' | 'gbBlockSize'
+ *   | 'gbWidth' | 'gbHeight' | 'gbSill' | 'gbFromSouth'
  *   | 'closetGapFromGB' | 'closetWidth' | 'closetHeight'
  *   | 'bookcaseGapFromCloset' | 'bookcaseWidth' | 'bookcaseHeight' | 'bookcaseSill' | 'bookcaseDepth'
  * } NumericRoomConfigKey
@@ -70,6 +74,7 @@ import { clamp } from './geometryMath.js';
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const VALID_HINGES = new Set(Object.values(DoorHinge));
 const VALID_SWINGS = new Set(Object.values(DoorSwingDirection));
+const VALID_GB_LAYOUTS = new Set(Object.values(GlassBlockLayout));
 
 /** @type {Readonly<RoomConfig>} */
 export const DEFAULT_ROOM_CONFIG = Object.freeze({
@@ -92,8 +97,11 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   doorHinge: DoorHinge.RIGHT,
   doorSwing: DoorSwingDirection.INWARD,
   // West Bookcase/Closet Wall (X=0)
+  gbLayout: GlassBlockLayout.GRID,
   gbCols: 2,
   gbRows: 4,
+  gbBlockWidth: 6,
+  gbBlockHeight: 6,
   gbBlockSize: 6,
   gbWidth: 12,
   gbHeight: 24,
@@ -112,7 +120,7 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   // Wall Finishes (empty string = natural knotty pine texture)
   northWallColor: '',
   southWallColor: '#f1ede6',
-  eastWallColor: '',
+  eastWallColor: '#a8d5ee',
   westWallColor: '',
 });
 
@@ -134,6 +142,8 @@ export const ROOM_CONFIG_BOUNDS = Object.freeze({
   doorFromSouth: { min: 2, max: 48 },
   gbCols: { min: 1, max: 12 },
   gbRows: { min: 1, max: 12 },
+  gbBlockWidth: { min: 4, max: 12 },
+  gbBlockHeight: { min: 4, max: 12 },
   gbBlockSize: { min: 4, max: 12 },
   gbWidth: { min: 4, max: 72 },
   gbHeight: { min: 4, max: 72 },
@@ -203,16 +213,24 @@ export const FEATURE_SLIDER_SPECS = Object.freeze([
     unitLabel: 'blocks',
   },
   {
-    key: 'gbBlockSize',
-    label: 'Glass Block Size',
-    ...ROOM_CONFIG_BOUNDS.gbBlockSize,
+    key: 'gbBlockWidth',
+    label: 'Glass Block Width (Block)',
+    ...ROOM_CONFIG_BOUNDS.gbBlockWidth,
+    step: 0.5,
+    unit: '"',
+    unitLabel: 'inches',
+  },
+  {
+    key: 'gbBlockHeight',
+    label: 'Glass Block Height (Block)',
+    ...ROOM_CONFIG_BOUNDS.gbBlockHeight,
     step: 0.5,
     unit: '"',
     unitLabel: 'inches',
   },
   {
     key: 'gbWidth',
-    label: 'Glass Block Width',
+    label: 'Glass Block Window Width',
     ...ROOM_CONFIG_BOUNDS.gbWidth,
     step: 1,
     unit: '"',
@@ -220,7 +238,7 @@ export const FEATURE_SLIDER_SPECS = Object.freeze([
   },
   {
     key: 'gbHeight',
-    label: 'Glass Block Height',
+    label: 'Glass Block Window Height',
     ...ROOM_CONFIG_BOUNDS.gbHeight,
     step: 1,
     unit: '"',
@@ -257,6 +275,206 @@ export const FEATURE_SLIDER_SPECS = Object.freeze([
     step: 1,
   },
 ]);
+
+/** @type {Readonly<Record<NumericRoomConfigKey, SliderSpec>>} */
+export const ALL_SLIDER_SPECS_BY_KEY = Object.freeze(
+  /** @type {Record<NumericRoomConfigKey, SliderSpec>} */ ({
+    width: { key: 'width', label: 'Room Width', ...ROOM_CONFIG_BOUNDS.width, step: 1 },
+    length: { key: 'length', label: 'Room Length', ...ROOM_CONFIG_BOUNDS.length, step: 1 },
+    ceilingH: {
+      key: 'ceilingH',
+      label: 'Full Ceiling Height',
+      ...ROOM_CONFIG_BOUNDS.ceilingH,
+      step: 1,
+    },
+    kneeWallH: {
+      key: 'kneeWallH',
+      label: 'Knee Wall Height',
+      ...ROOM_CONFIG_BOUNDS.kneeWallH,
+      step: 1,
+    },
+    slopeRun: {
+      key: 'slopeRun',
+      label: 'Slope Horizontal Run',
+      ...ROOM_CONFIG_BOUNDS.slopeRun,
+      step: 1,
+    },
+    winWidth: {
+      key: 'winWidth',
+      label: 'North Window Width',
+      ...ROOM_CONFIG_BOUNDS.winWidth,
+      step: 1,
+    },
+    winHeight: {
+      key: 'winHeight',
+      label: 'North Window Height',
+      ...ROOM_CONFIG_BOUNDS.winHeight,
+      step: 1,
+    },
+    winSill: {
+      key: 'winSill',
+      label: 'North Window Sill Height',
+      ...ROOM_CONFIG_BOUNDS.winSill,
+      step: 1,
+    },
+    winFromEast: {
+      key: 'winFromEast',
+      label: 'North Window from East',
+      ...ROOM_CONFIG_BOUNDS.winFromEast,
+      step: 1,
+    },
+    radHeight: {
+      key: 'radHeight',
+      label: 'Radiator Height',
+      ...ROOM_CONFIG_BOUNDS.radHeight,
+      step: 0.5,
+    },
+    radDepth: {
+      key: 'radDepth',
+      label: 'Radiator Depth',
+      ...ROOM_CONFIG_BOUNDS.radDepth,
+      step: 0.5,
+    },
+    doorWidth: {
+      key: 'doorWidth',
+      label: 'Entry Door Width',
+      ...ROOM_CONFIG_BOUNDS.doorWidth,
+      step: 1,
+    },
+    doorHeight: {
+      key: 'doorHeight',
+      label: 'Entry Door Height',
+      ...ROOM_CONFIG_BOUNDS.doorHeight,
+      step: 1,
+    },
+    doorFromSouth: {
+      key: 'doorFromSouth',
+      label: 'Entry Door from South',
+      ...ROOM_CONFIG_BOUNDS.doorFromSouth,
+      step: 1,
+    },
+    gbCols: {
+      key: 'gbCols',
+      label: 'Glass Block Columns',
+      ...ROOM_CONFIG_BOUNDS.gbCols,
+      step: 1,
+      unit: '',
+      unitLabel: 'blocks',
+    },
+    gbRows: {
+      key: 'gbRows',
+      label: 'Glass Block Rows',
+      ...ROOM_CONFIG_BOUNDS.gbRows,
+      step: 1,
+      unit: '',
+      unitLabel: 'blocks',
+    },
+    gbBlockWidth: {
+      key: 'gbBlockWidth',
+      label: 'Block Width',
+      ...ROOM_CONFIG_BOUNDS.gbBlockWidth,
+      step: 0.5,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    gbBlockHeight: {
+      key: 'gbBlockHeight',
+      label: 'Block Height',
+      ...ROOM_CONFIG_BOUNDS.gbBlockHeight,
+      step: 0.5,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    gbBlockSize: {
+      key: 'gbBlockSize',
+      label: 'Glass Block Size',
+      ...ROOM_CONFIG_BOUNDS.gbBlockSize,
+      step: 0.5,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    gbWidth: {
+      key: 'gbWidth',
+      label: 'Window Width',
+      ...ROOM_CONFIG_BOUNDS.gbWidth,
+      step: 1,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    gbHeight: {
+      key: 'gbHeight',
+      label: 'Window Height',
+      ...ROOM_CONFIG_BOUNDS.gbHeight,
+      step: 1,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    gbSill: {
+      key: 'gbSill',
+      label: 'Sill Height',
+      ...ROOM_CONFIG_BOUNDS.gbSill,
+      step: 1,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    gbFromSouth: {
+      key: 'gbFromSouth',
+      label: 'Distance from South',
+      ...ROOM_CONFIG_BOUNDS.gbFromSouth,
+      step: 1,
+      unit: '"',
+      unitLabel: 'inches',
+    },
+    closetGapFromGB: {
+      key: 'closetGapFromGB',
+      label: 'Gap from Glass Block',
+      ...ROOM_CONFIG_BOUNDS.closetGapFromGB,
+      step: 1,
+    },
+    closetWidth: {
+      key: 'closetWidth',
+      label: 'Closet Door Width',
+      ...ROOM_CONFIG_BOUNDS.closetWidth,
+      step: 1,
+    },
+    closetHeight: {
+      key: 'closetHeight',
+      label: 'Closet Door Height',
+      ...ROOM_CONFIG_BOUNDS.closetHeight,
+      step: 1,
+    },
+    bookcaseGapFromCloset: {
+      key: 'bookcaseGapFromCloset',
+      label: 'Gap from Closet Door',
+      ...ROOM_CONFIG_BOUNDS.bookcaseGapFromCloset,
+      step: 1,
+    },
+    bookcaseWidth: {
+      key: 'bookcaseWidth',
+      label: 'Bookcase Width',
+      ...ROOM_CONFIG_BOUNDS.bookcaseWidth,
+      step: 1,
+    },
+    bookcaseHeight: {
+      key: 'bookcaseHeight',
+      label: 'Bookcase Height',
+      ...ROOM_CONFIG_BOUNDS.bookcaseHeight,
+      step: 1,
+    },
+    bookcaseSill: {
+      key: 'bookcaseSill',
+      label: 'Bottom Height',
+      ...ROOM_CONFIG_BOUNDS.bookcaseSill,
+      step: 1,
+    },
+    bookcaseDepth: {
+      key: 'bookcaseDepth',
+      label: 'Bookcase Depth',
+      ...ROOM_CONFIG_BOUNDS.bookcaseDepth,
+      step: 0.5,
+    },
+  })
+);
 
 /** @type {ReadonlyArray<RoomConfigKey>} */
 const CONFIG_KEYS = /** @type {RoomConfigKey[]} */ (Object.keys(DEFAULT_ROOM_CONFIG));
@@ -366,6 +584,14 @@ export function sanitizeRoomConfigValue(key, value) {
         : DEFAULT_ROOM_CONFIG[key];
     return /** @type {RoomConfig[K]} */ (candidate);
   }
+  if (key === 'gbLayout') {
+    const candidate =
+      typeof value === 'string' &&
+      VALID_GB_LAYOUTS.has(/** @type {import('./enums.js').GlassBlockLayoutValue} */ (value))
+        ? value
+        : DEFAULT_ROOM_CONFIG.gbLayout;
+    return /** @type {RoomConfig[K]} */ (candidate);
+  }
   if (WALL_COLOR_KEYS.has(key)) {
     return /** @type {RoomConfig[K]} */ (
       sanitizeWallColor(value, /** @type {string} */ (DEFAULT_ROOM_CONFIG[key]))
@@ -377,8 +603,8 @@ export function sanitizeRoomConfigValue(key, value) {
 }
 
 /**
- * Synchronizes linked glass block window dimensions (columns, rows, block size,
- * overall width, and overall height) after a single field changes.
+ * Synchronizes linked glass block window dimensions (columns, rows, block width,
+ * block height, legacy block size, overall width, and overall height) after a field changes.
  * @param {RoomConfig} config
  * @param {string} changedKey
  * @returns {RoomConfig}
@@ -387,33 +613,52 @@ export function syncGlassBlockConfig(config, changedKey) {
   if (changedKey === 'gbCols') {
     config.gbWidth = clampRoomConfigValue(
       'gbWidth',
-      roundTenth(config.gbCols * config.gbBlockSize)
+      roundTenth(config.gbCols * config.gbBlockWidth)
     );
   } else if (changedKey === 'gbRows') {
     config.gbHeight = clampRoomConfigValue(
       'gbHeight',
-      roundTenth(config.gbRows * config.gbBlockSize)
+      roundTenth(config.gbRows * config.gbBlockHeight)
     );
-  } else if (changedKey === 'gbBlockSize') {
+  } else if (changedKey === 'gbBlockWidth') {
+    config.gbBlockSize = config.gbBlockWidth;
     config.gbWidth = clampRoomConfigValue(
       'gbWidth',
-      roundTenth(config.gbCols * config.gbBlockSize)
+      roundTenth(config.gbCols * config.gbBlockWidth)
+    );
+  } else if (changedKey === 'gbBlockHeight') {
+    config.gbHeight = clampRoomConfigValue(
+      'gbHeight',
+      roundTenth(config.gbRows * config.gbBlockHeight)
+    );
+  } else if (changedKey === 'gbBlockSize') {
+    config.gbBlockWidth = config.gbBlockSize;
+    config.gbBlockHeight = config.gbBlockSize;
+    config.gbWidth = clampRoomConfigValue(
+      'gbWidth',
+      roundTenth(config.gbCols * config.gbBlockWidth)
     );
     config.gbHeight = clampRoomConfigValue(
       'gbHeight',
-      roundTenth(config.gbRows * config.gbBlockSize)
+      roundTenth(config.gbRows * config.gbBlockHeight)
     );
   } else if (changedKey === 'gbWidth') {
-    config.gbCols = clampRoomConfigValue('gbCols', Math.round(config.gbWidth / config.gbBlockSize));
+    config.gbCols = clampRoomConfigValue(
+      'gbCols',
+      Math.round(config.gbWidth / config.gbBlockWidth)
+    );
   } else if (changedKey === 'gbHeight') {
     config.gbRows = clampRoomConfigValue(
       'gbRows',
-      Math.round(config.gbHeight / config.gbBlockSize)
+      Math.round(config.gbHeight / config.gbBlockHeight)
     );
   }
 
   if (
-    (changedKey === 'gbHeight' || changedKey === 'gbRows' || changedKey === 'gbBlockSize') &&
+    (changedKey === 'gbHeight' ||
+      changedKey === 'gbRows' ||
+      changedKey === 'gbBlockHeight' ||
+      changedKey === 'gbBlockSize') &&
     config.gbSill + config.gbHeight > config.kneeWallH
   ) {
     config.gbSill = clampRoomConfigValue('gbSill', config.kneeWallH - config.gbHeight);
@@ -449,38 +694,69 @@ export function normalizeRoomConfigInvariants(config) {
 }
 
 /**
+ * Reconciles legacy `gbBlockSize` against independent `gbBlockWidth`/`gbBlockHeight`.
+ * @param {RoomConfig} config
+ * @param {(k: string) => boolean} has
+ */
+function reconcileGlassBlockUnitSizes(config, has) {
+  if (has('gbBlockSize') && !has('gbBlockWidth')) {
+    config.gbBlockWidth = config.gbBlockSize;
+  }
+  if (has('gbBlockSize') && !has('gbBlockHeight')) {
+    config.gbBlockHeight = config.gbBlockSize;
+  }
+  if (has('gbBlockWidth') && !has('gbBlockSize')) {
+    config.gbBlockSize = config.gbBlockWidth;
+  }
+}
+
+/**
+ * Reconciles one axis of glass block count vs total window span.
+ * @param {RoomConfig} config
+ * @param {'gbCols' | 'gbRows'} countKey
+ * @param {'gbWidth' | 'gbHeight'} spanKey
+ * @param {number} unitSize
+ * @param {boolean} hasCount
+ * @param {boolean} hasUnit
+ * @param {boolean} hasSpan
+ */
+function reconcileGlassBlockAxis(config, countKey, spanKey, unitSize, hasCount, hasUnit, hasSpan) {
+  if (hasSpan && !hasCount) {
+    config[countKey] = clampRoomConfigValue(countKey, Math.round(config[spanKey] / unitSize));
+    return;
+  }
+  if ((hasCount || hasUnit) && !hasSpan) {
+    config[spanKey] = clampRoomConfigValue(spanKey, roundTenth(config[countKey] * unitSize));
+  }
+}
+
+/**
  * Reconciles glass block fields when importing partial/legacy overrides.
  * @param {RoomConfig} config
  * @param {Record<string, unknown>} overrides
  */
 function reconcileGlassBlockOverrides(config, overrides) {
   const has = (/** @type {string} */ k) => Object.prototype.hasOwnProperty.call(overrides, k);
-  const hasCols = has('gbCols');
-  const hasRows = has('gbRows');
+  reconcileGlassBlockUnitSizes(config, has);
   const hasSize = has('gbBlockSize');
-  const hasWidth = has('gbWidth');
-  const hasHeight = has('gbHeight');
-
-  if (hasWidth && !hasCols) {
-    config.gbCols = clampRoomConfigValue('gbCols', Math.round(config.gbWidth / config.gbBlockSize));
-  } else if ((hasCols || hasSize) && !hasWidth) {
-    config.gbWidth = clampRoomConfigValue(
-      'gbWidth',
-      roundTenth(config.gbCols * config.gbBlockSize)
-    );
-  }
-
-  if (hasHeight && !hasRows) {
-    config.gbRows = clampRoomConfigValue(
-      'gbRows',
-      Math.round(config.gbHeight / config.gbBlockSize)
-    );
-  } else if ((hasRows || hasSize) && !hasHeight) {
-    config.gbHeight = clampRoomConfigValue(
-      'gbHeight',
-      roundTenth(config.gbRows * config.gbBlockSize)
-    );
-  }
+  reconcileGlassBlockAxis(
+    config,
+    'gbCols',
+    'gbWidth',
+    config.gbBlockWidth,
+    has('gbCols'),
+    hasSize || has('gbBlockWidth'),
+    has('gbWidth')
+  );
+  reconcileGlassBlockAxis(
+    config,
+    'gbRows',
+    'gbHeight',
+    config.gbBlockHeight,
+    has('gbRows'),
+    hasSize || has('gbBlockHeight'),
+    has('gbHeight')
+  );
 }
 
 /**

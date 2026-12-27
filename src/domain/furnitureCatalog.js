@@ -1,5 +1,13 @@
-import { FurnitureType } from './enums.js';
+import { DrawerLayoutPreset, DrawerSizeProfile, FurnitureType } from './enums.js';
 import { clamp, normalizeAngleDeg } from './geometryMath.js';
+
+/**
+ * @typedef {Object} DrawerConfig
+ * @property {import('./enums.js').DrawerLayoutPresetValue} layout
+ * @property {import('./enums.js').DrawerSizeProfileValue} sizeProfile
+ * @property {number} rows
+ * @property {number} cols
+ */
 
 /**
  * @typedef {Object} FurnitureCatalogItem
@@ -24,6 +32,7 @@ import { clamp, normalizeAngleDeg } from './geometryMath.js';
  * @property {number} x
  * @property {number} z
  * @property {number} angle
+ * @property {DrawerConfig} [drawerConfig]
  */
 
 /** @type {ReadonlyArray<FurnitureCatalogItem>} */
@@ -148,6 +157,93 @@ export const MAX_ITEM_NAME_LENGTH = 60;
 
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const VALID_FURNITURE_TYPES = new Set(Object.values(FurnitureType));
+const VALID_DRAWER_LAYOUTS = new Set(Object.values(DrawerLayoutPreset));
+const VALID_DRAWER_SIZE_PROFILES = new Set(Object.values(DrawerSizeProfile));
+/** @type {Set<string>} */
+const DRAWER_TYPES = new Set([
+  FurnitureType.DRESSER_3,
+  FurnitureType.DRESSER_TALL,
+  FurnitureType.NIGHTSTAND,
+]);
+
+/**
+ * Returns true if the furniture type supports configurable drawer layouts and sizes.
+ * @param {string} type
+ * @returns {boolean}
+ */
+export function isDrawerFurnitureType(type) {
+  return DRAWER_TYPES.has(type);
+}
+
+/**
+ * Creates default drawer layout and size settings for a drawer furniture type.
+ * @param {import('./enums.js').FurnitureTypeValue} type
+ * @returns {DrawerConfig}
+ */
+export function createDefaultDrawerConfig(type) {
+  if (type === FurnitureType.DRESSER_TALL) {
+    return {
+      layout: DrawerLayoutPreset.STACKED,
+      sizeProfile: DrawerSizeProfile.GRADUATED,
+      rows: 5,
+      cols: 1,
+    };
+  }
+  if (type === FurnitureType.NIGHTSTAND) {
+    return {
+      layout: DrawerLayoutPreset.STACKED,
+      sizeProfile: DrawerSizeProfile.UNIFORM,
+      rows: 2,
+      cols: 1,
+    };
+  }
+  return {
+    layout: DrawerLayoutPreset.STACKED,
+    sizeProfile: DrawerSizeProfile.UNIFORM,
+    rows: 3,
+    cols: 1,
+  };
+}
+
+/**
+ * Validates and sanitizes drawer configuration for a dresser/nightstand item.
+ * @param {unknown} raw
+ * @param {import('./enums.js').FurnitureTypeValue} type
+ * @returns {DrawerConfig}
+ */
+export function sanitizeDrawerConfig(raw, type) {
+  const defaults = createDefaultDrawerConfig(type);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaults;
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const layout =
+    typeof obj.layout === 'string' &&
+    VALID_DRAWER_LAYOUTS.has(
+      /** @type {import('./enums.js').DrawerLayoutPresetValue} */ (obj.layout)
+    )
+      ? /** @type {import('./enums.js').DrawerLayoutPresetValue} */ (obj.layout)
+      : defaults.layout;
+  const sizeProfile =
+    typeof obj.sizeProfile === 'string' &&
+    VALID_DRAWER_SIZE_PROFILES.has(
+      /** @type {import('./enums.js').DrawerSizeProfileValue} */ (obj.sizeProfile)
+    )
+      ? /** @type {import('./enums.js').DrawerSizeProfileValue} */ (obj.sizeProfile)
+      : defaults.sizeProfile;
+  const rawRows = typeof obj.rows === 'number' ? obj.rows : Number(obj.rows);
+  const rows = Number.isFinite(rawRows) ? Math.round(clamp(rawRows, 1, 8)) : defaults.rows;
+  const rawCols = typeof obj.cols === 'number' ? obj.cols : Number(obj.cols);
+  let cols = Number.isFinite(rawCols) ? Math.round(clamp(rawCols, 1, 4)) : defaults.cols;
+  if (layout === DrawerLayoutPreset.STACKED) {
+    cols = 1;
+  } else if (layout === DrawerLayoutPreset.DOUBLE_WIDE) {
+    cols = 2;
+  } else if (layout === DrawerLayoutPreset.SPLIT_TOP) {
+    cols = Math.max(2, cols);
+  }
+  return { layout, sizeProfile, rows, cols };
+}
 
 let idCounter = 0;
 
@@ -217,12 +313,13 @@ export function getCatalogItemByType(type) {
 
 /**
  * Creates a sanitized FurnitureItem from a definition and optional overrides.
- * @param {Pick<FurnitureItem, 'type' | 'name' | 'w' | 'd' | 'h' | 'color'>} def
- * @param {{ x?: number, z?: number, angle?: number }} [overrides]
+ * @param {Pick<FurnitureItem, 'type' | 'name' | 'w' | 'd' | 'h' | 'color'> & { drawerConfig?: DrawerConfig }} def
+ * @param {{ x?: number, z?: number, angle?: number, drawerConfig?: DrawerConfig }} [overrides]
  * @returns {FurnitureItem}
  */
 export function createFurnitureItem(def, overrides = {}) {
   const catalogFallback = getCatalogItemByType(def.type) ?? FURNITURE_CATALOG[0];
+  const resolvedType = isValidFurnitureType(def.type) ? def.type : catalogFallback.type;
   const rawW = Number.isFinite(def.w) ? def.w : catalogFallback.w;
   const rawD = Number.isFinite(def.d) ? def.d : catalogFallback.d;
   const rawH = Number.isFinite(def.h) ? def.h : catalogFallback.h;
@@ -231,9 +328,10 @@ export function createFurnitureItem(def, overrides = {}) {
   const rawAngle =
     typeof overrides.angle === 'number' && Number.isFinite(overrides.angle) ? overrides.angle : 0;
 
-  return {
+  /** @type {FurnitureItem} */
+  const item = {
     id: generateItemId(),
-    type: isValidFurnitureType(def.type) ? def.type : catalogFallback.type,
+    type: resolvedType,
     name: sanitizeItemName(def.name, catalogFallback.name),
     w: clamp(rawW, DIMENSION_LIMITS.w.min, DIMENSION_LIMITS.w.max),
     d: clamp(rawD, DIMENSION_LIMITS.d.min, DIMENSION_LIMITS.d.max),
@@ -243,6 +341,14 @@ export function createFurnitureItem(def, overrides = {}) {
     z: rawZ,
     angle: normalizeAngleDeg(rawAngle),
   };
+
+  if (isDrawerFurnitureType(resolvedType)) {
+    item.drawerConfig = sanitizeDrawerConfig(
+      overrides.drawerConfig ?? def.drawerConfig,
+      resolvedType
+    );
+  }
+  return item;
 }
 
 /**

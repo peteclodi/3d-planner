@@ -25,10 +25,17 @@ function setupSidebarDom(doc) {
   for (const id of ['opt-grid', 'opt-swings', 'opt-ceiling', 'opt-cutaway', 'opt-labels']) {
     doc.registerElement(id, 'input');
   }
-  for (const id of ['cfg-door-hinge', 'cfg-door-swing', 'cfg-closet-hinge', 'cfg-closet-swing']) {
+  for (const id of [
+    'cfg-door-hinge',
+    'cfg-door-swing',
+    'cfg-closet-hinge',
+    'cfg-closet-swing',
+    'cfg-gb-layout',
+  ]) {
     doc.registerElement(id, 'select');
   }
   const wallColors = doc.registerElement('wall-color-controls', 'div');
+  doc.registerElement('room-color-presets', 'div');
   const roomSliders = doc.registerElement('room-sliders', 'div');
   const featureSliders = doc.registerElement('feature-sliders', 'div');
 
@@ -126,8 +133,11 @@ describe('SidebarView', () => {
     const gbColsInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
       dom.featureSliders.querySelector('input[id="slider-input-gbCols"]')
     );
-    const gbBlockSizeInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
-      dom.featureSliders.querySelector('input[id="slider-input-gbBlockSize"]')
+    const gbBlockWidthInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.featureSliders.querySelector('input[id="slider-input-gbBlockWidth"]')
+    );
+    const gbBlockHeightInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
+      dom.featureSliders.querySelector('input[id="slider-input-gbBlockHeight"]')
     );
     const gbWidthInput = /** @type {import('./helpers/domStub.js').StubElement} */ (
       dom.featureSliders.querySelector('input[id="slider-input-gbWidth"]')
@@ -140,11 +150,14 @@ describe('SidebarView', () => {
     expect(store.getRoomConfig().gbWidth).toBe(18);
     expect(gbWidthInput.value).toBe('18');
 
-    gbBlockSizeInput.value = '8';
-    gbBlockSizeInput.dispatchEvent(createStubEvent('input'));
+    gbBlockWidthInput.value = '8';
+    gbBlockWidthInput.dispatchEvent(createStubEvent('input'));
     expect(store.getRoomConfig().gbWidth).toBe(24);
-    expect(store.getRoomConfig().gbHeight).toBe(32);
     expect(gbWidthInput.value).toBe('24');
+
+    gbBlockHeightInput.value = '8';
+    gbBlockHeightInput.dispatchEvent(createStubEvent('input'));
+    expect(store.getRoomConfig().gbHeight).toBe(32);
     expect(gbHeightInput.value).toBe('32');
 
     gbWidthInput.value = '32';
