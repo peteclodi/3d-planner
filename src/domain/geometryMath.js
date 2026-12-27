@@ -1,4 +1,4 @@
-import { DoorHinge, DoorSwingDirection } from './enums.js';
+import { DoorHinge, DoorSwingDirection, WallId } from './enums.js';
 
 /**
  * Pure geometry and unit math helpers (1 unit = 1 inch).
@@ -169,7 +169,7 @@ export function doesRectIntersectQuarterCircle(
  * Computes hinge pivot, knob position, and floor swing arc angles for a door
  * mounted on either the East or West wall.
  * @param {Object} options
- * @param {'east' | 'west'} options.wallSide
+ * @param {import('./enums.js').WallIdValue} options.wallSide
  * @param {number} options.zSouth
  * @param {number} options.zNorth
  * @param {import('./enums.js').DoorHingeValue} options.hinge
@@ -188,7 +188,7 @@ export function computeDoorSwingGeometry({
   const isInward = swing === DoorSwingDirection.INWARD;
   const isRight = hinge === DoorHinge.RIGHT;
 
-  if (wallSide === 'east') {
+  if (wallSide === WallId.EAST) {
     if (isRight) {
       return {
         pivotZ: zSouth,

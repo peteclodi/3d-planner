@@ -159,7 +159,7 @@
 
 .selection-bar {
   position: fixed;
-  bottom: max(4.5rem, calc(4rem + env(safe-area-inset-bottom)));
+  bottom: max(5rem, calc(4.75rem + env(safe-area-inset-bottom)));
   left: max(1rem, env(safe-area-inset-left));
   z-index: var(--z-ui);
   width: min(20rem, calc(100% - 2rem));
@@ -176,6 +176,15 @@
   z-index: var(--z-ui);
   pointer-events: none;
   max-width: calc(100% - 2rem);
+}
+
+.sidebar-drawer-header {
+  display: none;
+  flex-direction: column;
+}
+
+.drawer-handle {
+  display: none;
 }
 
 /* Tablet & smaller: slide-over right drawer + single-row scrollable toolbar */
@@ -271,7 +280,7 @@
     right: max(0.5rem, env(safe-area-inset-right));
     width: auto;
     max-inline-size: 24rem;
-    bottom: calc(4.25rem + env(safe-area-inset-bottom));
+    bottom: calc(5rem + env(safe-area-inset-bottom));
     padding: 0.625rem;
   }
 
@@ -280,7 +289,7 @@
     right: max(0.5rem, env(safe-area-inset-right));
     bottom: calc(0.75rem + env(safe-area-inset-bottom));
     transform: none;
-    max-inline-size: calc(100dvw - 9.5rem);
+    max-inline-size: calc(100dvw - 10rem);
   }
 }
 

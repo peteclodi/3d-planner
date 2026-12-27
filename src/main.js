@@ -14,6 +14,7 @@ import { ContextMenuView } from './ui/contextMenuView.js';
 import { DimensionLabelsView } from './ui/dimensionLabelsView.js';
 import { mustGetElement } from './ui/domUtils.js';
 import { HeaderView } from './ui/headerView.js';
+import { HelpPopoverView } from './ui/helpPopoverView.js';
 import { SelectionBarView } from './ui/selectionBarView.js';
 import { SidebarView } from './ui/sidebarView.js';
 import { ThemeSwitcherView } from './ui/themeManager.js';
@@ -84,6 +85,7 @@ function bootstrap() {
     },
   });
   const selectionBarView = new SelectionBarView({ store });
+  const helpPopoverView = new HelpPopoverView();
   const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
 
@@ -185,6 +187,7 @@ function bootstrap() {
   headerView.mount();
   sidebarView.mount();
   selectionBarView.mount();
+  helpPopoverView.mount();
   themeSwitcherView.mount();
   warningBannerView.mount();
 
@@ -242,6 +245,7 @@ function bootstrap() {
     headerView.destroy();
     sidebarView.destroy();
     selectionBarView.destroy();
+    helpPopoverView.destroy();
     themeSwitcherView.destroy();
     warningBannerView.destroy();
 

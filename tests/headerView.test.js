@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
 import { PlannerStore } from '../src/state/plannerStore.js';
-import { HeaderView } from '../src/ui/headerView.js';
+import { HeaderView, deriveExportFilename } from '../src/ui/headerView.js';
 import { createStubEvent, installStubDom } from './helpers/domStub.js';
 
 /**
@@ -83,9 +83,12 @@ describe('HeaderView', () => {
     dom.presetBtn.click();
     expect(onCameraPreset).toHaveBeenCalledWith('top');
 
-    // Room resize updates summary live
+    // Room resize updates summary and document title live
     store.updateRoomConfig('width', 120);
     expect(dom.summaryEl.textContent).toContain("10.0' × 14.0'");
+    expect(doc.title).toContain("10.0' × 14.0'");
+    expect(deriveExportFilename(store.getRoomConfig())).toBe('bedroom-layout-10x14.json');
+    expect(deriveExportFilename({ width: 108, length: 150 })).toBe('bedroom-layout-9x12.5.json');
 
     // Switching to desktop mode removes dialog role
     setCompactMode(false);

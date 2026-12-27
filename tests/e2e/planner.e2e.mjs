@@ -50,11 +50,8 @@ for (const vp of VIEWPORTS) {
       await page.selectOption('#theme-select', theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 
-      // Run axe with color-contrast strictly enabled.
-      // Exclude upstream vendored Bug Smasher widget host until its Wave 3 SDK fixes
-      // `.bs-trigger` `label-content-name-mismatch` (aria-label vs visible text).
+      // Run axe with color-contrast strictly enabled (including the synced Bug Smasher widget).
       const axeResults = await new AxeBuilder({ page })
-        .exclude('bug-smasher-widget')
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
         .analyze();
 
@@ -141,5 +138,79 @@ test('supports keyboard-only catalog add, placed item nudge/delete, and camera p
 
   await page.click('#btn-delete-selected');
   await expect(page.locator('#selected-floating')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('opens Help popover cleanly, closes on Escape, and avoids Bug Smasher / selection-bar overlap', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.addInitScript(() => {
+    window.__BUG_SMASHER_CONFIG__ = {
+      enabled: true,
+      endpoint: 'https://bug-smasher-ce9fb.web.app',
+      ingestKey: 'bs_ing_e2e_test_placeholder',
+      projectId: 'proj_e2e_test',
+      environment: 'test',
+      corner: 'bottom_left',
+      theme: 'dark',
+    };
+  });
+
+  for (const vp of VIEWPORTS) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    // Open Help/Shortcuts popover and verify axe compliance + Escape focus restoration
+    await page.click('#btn-help-shortcuts');
+    await expect(page.locator('#help-popover')).toBeVisible();
+    await expect(page.locator('#btn-help-shortcuts')).toHaveAttribute('aria-expanded', 'true');
+    const helpAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(helpAxe.violations, `help popover axe (${vp.name})`).toEqual([]);
+
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#help-popover')).toBeHidden();
+    await expect(page.locator('#btn-help-shortcuts')).toHaveAttribute('aria-expanded', 'false');
+
+    // Select a furniture item (on compact viewports, open the drawer first if closed)
+    if (vp.width <= 1024) {
+      await page.click('#toggle-sidebar-btn');
+    }
+    await page.locator('.catalog-card').first().click();
+    if (vp.width <= 1024 && vp.width > 640) {
+      await page.click('#close-sidebar-btn');
+    }
+
+    await expect(page.locator('#selected-floating')).toBeVisible();
+    await expect(page.locator('bug-smasher-widget')).toBeAttached();
+
+    const overlap = await page.evaluate(() => {
+      const selectionBar = document.getElementById('selected-floating');
+      const host = document.querySelector('bug-smasher-widget');
+      const trigger = host?.shadowRoot?.querySelector('.bs-trigger');
+      if (!selectionBar || !trigger) {
+        return { missing: true, intersects: true };
+      }
+      const a = selectionBar.getBoundingClientRect();
+      const b = trigger.getBoundingClientRect();
+      const intersects = !(
+        a.right <= b.left ||
+        b.right <= a.left ||
+        a.bottom <= b.top ||
+        b.bottom <= a.top
+      );
+      return {
+        missing: false,
+        intersects,
+        gapPx: b.top - a.bottom,
+      };
+    });
+
+    expect(overlap.missing, `missing trigger or selection bar (${vp.name})`).toBe(false);
+    expect(overlap.intersects, `selection-bar overlaps trigger (${vp.name})`).toBe(false);
+  }
+
   expect(errors).toEqual([]);
 });

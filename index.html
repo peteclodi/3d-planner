@@ -45,6 +45,17 @@
             <option value="light">Light</option>
             <option value="dark">Dark</option>
           </select>
+          <button
+            type="button"
+            id="btn-help-shortcuts"
+            class="btn"
+            popovertarget="help-popover"
+            aria-haspopup="dialog"
+            aria-expanded="false"
+            aria-controls="help-popover"
+          >
+            Help
+          </button>
         </div>
         <button
           type="button"
@@ -376,6 +387,53 @@
       aria-label="Choose color"
       tabindex="-1"
     />
+
+    <div
+      id="help-popover"
+      class="glass help-popover"
+      popover="auto"
+      role="dialog"
+      aria-labelledby="help-popover-title"
+    >
+      <div class="help-popover-header">
+        <h2 id="help-popover-title" class="help-popover-title">Controls &amp; Shortcuts</h2>
+        <button
+          type="button"
+          id="close-help-btn"
+          class="btn btn-compact glass-light"
+          popovertarget="help-popover"
+          popovertargetaction="hide"
+          aria-label="Close help"
+        >
+          ✕
+        </button>
+      </div>
+      <dl class="help-list">
+        <div class="help-item">
+          <dt>Orbit, Pan &amp; Zoom</dt>
+          <dd>
+            Drag empty space to orbit · Right-drag or two-finger drag to pan · Scroll or pinch to
+            zoom
+          </dd>
+        </div>
+        <div class="help-item">
+          <dt>Move &amp; Edit Furniture</dt>
+          <dd>
+            Drag items on the floor · Right-click or long-press for menu · Use X/Z inputs and Nudge
+            buttons for keyboard positioning
+          </dd>
+        </div>
+        <div class="help-item">
+          <dt>Keyboard Shortcuts</dt>
+          <dd>
+            <kbd class="help-kbd">Tab</kbd> navigate controls ·
+            <kbd class="help-kbd">Arrows</kbd> adjust sliders &amp; menus ·
+            <kbd class="help-kbd">Esc</kbd> close drawers &amp; popovers ·
+            <kbd class="help-kbd">Alt+Shift+B</kbd> report bug
+          </dd>
+        </div>
+      </dl>
+    </div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

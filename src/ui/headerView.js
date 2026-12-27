@@ -11,6 +11,25 @@ import { handleFocusTrapKeydown } from './focusTrap.js';
 const COMPACT_QUERY = '(max-width: 1024px)';
 
 /**
+ * Formats an inch dimension as a clean feet slug for filenames (e.g., 108 -> "9", 150 -> "12.5").
+ * @param {number} inches
+ * @returns {string}
+ */
+function formatFeetSlug(inches) {
+  const feet = inches / 12;
+  return Number.isInteger(feet) ? String(feet) : feet.toFixed(1).replace(/\.0$/, '');
+}
+
+/**
+ * Derives the exported JSON filename from active room width and length.
+ * @param {Pick<import('../domain/roomConfig.js').RoomConfig, 'width' | 'length'>} roomConfig
+ * @returns {string}
+ */
+export function deriveExportFilename(roomConfig) {
+  return `bedroom-layout-${formatFeetSlug(roomConfig.width)}x${formatFeetSlug(roomConfig.length)}.json`;
+}
+
+/**
  * Returns the background landmark sibling elements that must be made inert
  * while the compact modal editor drawer is open.
  * @returns {HTMLElement[]}
@@ -128,7 +147,10 @@ export class HeaderView {
     const updateSummary = () => {
       const cfg = this.store.getRoomConfig();
       const knee = Math.min(cfg.kneeWallH, cfg.ceilingH);
-      summaryEl.textContent = `${formatDecimalFeet(cfg.width)} × ${formatDecimalFeet(cfg.length)} • Knee ${formatDecimalFeet(knee)} / Ceil ${formatDecimalFeet(cfg.ceilingH)}`;
+      const widthLabel = formatDecimalFeet(cfg.width);
+      const lengthLabel = formatDecimalFeet(cfg.length);
+      summaryEl.textContent = `${widthLabel} × ${lengthLabel} • Knee ${formatDecimalFeet(knee)} / Ceil ${formatDecimalFeet(cfg.ceilingH)}`;
+      document.title = `3D Bedroom Layout Planner (${widthLabel} × ${lengthLabel})`;
     };
 
     const presetButtons = document.querySelectorAll('[data-camera-preset]');
@@ -211,7 +233,7 @@ export class HeaderView {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'bedroom-layout-9x14.json';
+    link.download = deriveExportFilename(this.store.getRoomConfig());
     document.body.appendChild(link);
     link.click();
     link.remove();
