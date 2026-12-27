@@ -1,14 +1,29 @@
 import * as THREE from 'three';
-import {
-  AppCapability,
-  AppParadigm,
-  BugPlatform,
-  CaptureTargetKind,
-  mountBugSmasherWidget,
-  rectsIntersect,
-  WidgetCorner,
-  WidgetTheme,
-} from '@bug-smasher/web-sdk';
+
+/**
+ * Frozen widget corner enum values mirroring `@bug-smasher/web-sdk`'s `WidgetCorner`
+ * so runtime config parsing stays decoupled from the lazily loaded SDK chunk.
+ */
+export const PlannerWidgetCorner = Object.freeze({
+  BottomRight: 'bottom_right',
+  BottomLeft: 'bottom_left',
+  TopRight: 'top_right',
+  TopLeft: 'top_left',
+});
+
+/**
+ * Frozen widget theme enum values mirroring `@bug-smasher/web-sdk`'s `WidgetTheme`
+ * so runtime config parsing stays decoupled from the lazily loaded SDK chunk.
+ */
+export const PlannerWidgetTheme = Object.freeze({
+  Dark: 'dark',
+  Light: 'light',
+  Auto: 'auto',
+});
+
+/** @typedef {typeof PlannerWidgetCorner[keyof typeof PlannerWidgetCorner]} PlannerWidgetCornerValue */
+/** @typedef {typeof PlannerWidgetTheme[keyof typeof PlannerWidgetTheme]} PlannerWidgetThemeValue */
+/** @typedef {typeof import('@bug-smasher/web-sdk')} BugSmasherSdkModule */
 
 /**
  * @typedef {Object} PlannerBugSmasherConfig
@@ -18,8 +33,8 @@ import {
  * @property {string} [projectId]
  * @property {string} environment
  * @property {string} appVersion
- * @property {WidgetCorner} corner
- * @property {WidgetTheme} theme
+ * @property {PlannerWidgetCornerValue} corner
+ * @property {PlannerWidgetThemeValue} theme
  * @property {string} label
  * @property {string} hotkey
  */
@@ -32,17 +47,36 @@ import {
 
 const DEFAULT_CONFIG_URL = '/bug-smasher-config.json';
 const DEFAULT_APP_VERSION = '1.0.0';
+const DEFAULT_CAPTURE_TARGET_KIND =
+  /** @type {import('@bug-smasher/web-sdk').CaptureTargetKind} */ ('canvas_object');
+
+/**
+ * @param {import('@bug-smasher/web-sdk').BoundingBox} a
+ * @param {import('@bug-smasher/web-sdk').BoundingBox} b
+ * @returns {boolean}
+ */
+function defaultRectsIntersect(a, b) {
+  if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
+    return false;
+  }
+  return !(
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x ||
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y
+  );
+}
 
 /**
  * @param {unknown} raw
- * @returns {WidgetCorner | undefined}
+ * @returns {PlannerWidgetCornerValue | undefined}
  */
 function parseWidgetCorner(raw) {
   switch (raw) {
-    case WidgetCorner.BottomRight:
-    case WidgetCorner.BottomLeft:
-    case WidgetCorner.TopRight:
-    case WidgetCorner.TopLeft:
+    case PlannerWidgetCorner.BottomRight:
+    case PlannerWidgetCorner.BottomLeft:
+    case PlannerWidgetCorner.TopRight:
+    case PlannerWidgetCorner.TopLeft:
       return raw;
     default:
       return undefined;
@@ -51,16 +85,52 @@ function parseWidgetCorner(raw) {
 
 /**
  * @param {unknown} raw
- * @returns {WidgetTheme | undefined}
+ * @returns {PlannerWidgetThemeValue | undefined}
  */
 function parseWidgetTheme(raw) {
   switch (raw) {
-    case WidgetTheme.Dark:
-    case WidgetTheme.Light:
-    case WidgetTheme.Auto:
+    case PlannerWidgetTheme.Dark:
+    case PlannerWidgetTheme.Light:
+    case PlannerWidgetTheme.Auto:
       return raw;
     default:
       return undefined;
+  }
+}
+
+/**
+ * @param {PlannerWidgetCornerValue} corner
+ * @param {BugSmasherSdkModule} sdk
+ * @returns {import('@bug-smasher/web-sdk').WidgetCorner}
+ */
+function toSdkWidgetCorner(corner, sdk) {
+  switch (corner) {
+    case PlannerWidgetCorner.BottomRight:
+      return sdk.WidgetCorner.BottomRight;
+    case PlannerWidgetCorner.TopRight:
+      return sdk.WidgetCorner.TopRight;
+    case PlannerWidgetCorner.TopLeft:
+      return sdk.WidgetCorner.TopLeft;
+    case PlannerWidgetCorner.BottomLeft:
+    default:
+      return sdk.WidgetCorner.BottomLeft;
+  }
+}
+
+/**
+ * @param {PlannerWidgetThemeValue} theme
+ * @param {BugSmasherSdkModule} sdk
+ * @returns {import('@bug-smasher/web-sdk').WidgetTheme}
+ */
+function toSdkWidgetTheme(theme, sdk) {
+  switch (theme) {
+    case PlannerWidgetTheme.Light:
+      return sdk.WidgetTheme.Light;
+    case PlannerWidgetTheme.Auto:
+      return sdk.WidgetTheme.Auto;
+    case PlannerWidgetTheme.Dark:
+    default:
+      return sdk.WidgetTheme.Dark;
   }
 }
 
@@ -118,8 +188,8 @@ export function normalizeBugSmasherConfig(raw) {
     ...(projectId.length > 0 ? { projectId } : {}),
     environment: nonEmptyString(record.environment, 'development'),
     appVersion: nonEmptyString(record.appVersion, DEFAULT_APP_VERSION),
-    corner: parseWidgetCorner(record.corner) ?? WidgetCorner.BottomLeft,
-    theme: parseWidgetTheme(record.theme) ?? WidgetTheme.Dark,
+    corner: parseWidgetCorner(record.corner) ?? PlannerWidgetCorner.BottomLeft,
+    theme: parseWidgetTheme(record.theme) ?? PlannerWidgetTheme.Dark,
     label: nonEmptyString(record.label, 'Report Bug'),
     hotkey: nonEmptyString(record.hotkey, 'Alt+Shift+B'),
   };
@@ -226,12 +296,13 @@ export function projectObject3DToCanvasBox(object3D, camera, width, height) {
  * @param {import('@bug-smasher/web-sdk').BoundingBox} canvasBox
  * @param {number} offsetX
  * @param {number} offsetY
+ * @param {import('@bug-smasher/web-sdk').CaptureTargetKind} captureTargetKind
  * @returns {import('@bug-smasher/web-sdk').CapturedObjectDescriptor}
  */
-function toFurnitureDescriptor(item, canvasBox, offsetX, offsetY) {
+function toFurnitureDescriptor(item, canvasBox, offsetX, offsetY, captureTargetKind) {
   return {
     id: `furniture-${item.id}`,
-    kind: CaptureTargetKind.CanvasObject,
+    kind: captureTargetKind,
     label: item.name,
     tagName: 'canvas',
     boundingBox: {
@@ -259,9 +330,17 @@ function toFurnitureDescriptor(item, canvasBox, offsetX, offsetY) {
  * @param {HTMLCanvasElement} options.canvas
  * @param {THREE.Camera} options.camera
  * @param {() => ReadonlyArray<FurnitureMeshEntry>} options.getFurnitureEntries
+ * @param {(a: import('@bug-smasher/web-sdk').BoundingBox, b: import('@bug-smasher/web-sdk').BoundingBox) => boolean} [options.rectsIntersect]
+ * @param {import('@bug-smasher/web-sdk').CaptureTargetKind} [options.captureTargetKind]
  * @returns {import('@bug-smasher/web-sdk').CanvasObjectProvider}
  */
-export function createThreeFurnitureObjectProvider({ canvas, camera, getFurnitureEntries }) {
+export function createThreeFurnitureObjectProvider({
+  canvas,
+  camera,
+  getFurnitureEntries,
+  rectsIntersect = defaultRectsIntersect,
+  captureTargetKind = DEFAULT_CAPTURE_TARGET_KIND,
+}) {
   return {
     id: '3d-planner-furniture',
     canvas,
@@ -295,7 +374,9 @@ export function createThreeFurnitureObjectProvider({ canvas, camera, getFurnitur
         }
       }
 
-      return best ? toFurnitureDescriptor(best.item, best.box, offsetX, offsetY) : null;
+      return best
+        ? toFurnitureDescriptor(best.item, best.box, offsetX, offsetY, captureTargetKind)
+        : null;
     },
     queryRect(canvasRect, viewportRect) {
       const width = canvas.clientWidth || canvas.width;
@@ -308,7 +389,7 @@ export function createThreeFurnitureObjectProvider({ canvas, camera, getFurnitur
       for (const entry of getFurnitureEntries()) {
         const box = projectObject3DToCanvasBox(entry.group, camera, width, height);
         if (box && rectsIntersect(box, canvasRect)) {
-          matched.push(toFurnitureDescriptor(entry.item, box, offsetX, offsetY));
+          matched.push(toFurnitureDescriptor(entry.item, box, offsetX, offsetY, captureTargetKind));
         }
       }
       return matched;
@@ -347,6 +428,8 @@ export class BugSmasherIntegration {
 
   /**
    * Initializes and mounts the widget when runtime config is available.
+   * Dynamically imports `@bug-smasher/web-sdk` only when enabled so the SDK
+   * stays out of the initial entry bundle when unconfigured or disabled.
    * @param {Partial<PlannerBugSmasherConfig> | null} [overrideConfig]
    * @returns {Promise<boolean>}
    */
@@ -363,26 +446,31 @@ export class BugSmasherIntegration {
       return false;
     }
 
-    const mounted = mountBugSmasherWidget({
+    const sdk = await import('@bug-smasher/web-sdk');
+    if (this.disposed) {
+      return false;
+    }
+
+    const mounted = sdk.mountBugSmasherWidget({
       endpoint: config.endpoint,
       ingestKey: config.ingestKey,
       ...(config.projectId ? { projectId: config.projectId } : {}),
       appVersion: config.appVersion,
-      platform: BugPlatform.Web,
-      appParadigm: AppParadigm.WebHybridDataApp,
+      platform: sdk.BugPlatform.Web,
+      appParadigm: sdk.AppParadigm.WebHybridDataApp,
       capabilities: [
-        AppCapability.DomInspection,
-        AppCapability.ComputedCss,
-        AppCapability.WebGl,
-        AppCapability.ConsoleLogs,
-        AppCapability.NetworkLogs,
+        sdk.AppCapability.DomInspection,
+        sdk.AppCapability.ComputedCss,
+        sdk.AppCapability.WebGl,
+        sdk.AppCapability.ConsoleLogs,
+        sdk.AppCapability.NetworkLogs,
       ],
       captureConsole: true,
       captureNetwork: true,
       captureWasm: false,
       captureComputedCss: true,
-      corner: config.corner,
-      theme: config.theme,
+      corner: toSdkWidgetCorner(config.corner, sdk),
+      theme: toSdkWidgetTheme(config.theme, sdk),
       label: config.label,
       hotkey: config.hotkey,
     });
@@ -393,6 +481,8 @@ export class BugSmasherIntegration {
         canvas: this.canvas,
         camera: this.camera,
         getFurnitureEntries: this.getFurnitureEntries,
+        rectsIntersect: sdk.rectsIntersect,
+        captureTargetKind: sdk.CaptureTargetKind.CanvasObject,
       })
     );
 

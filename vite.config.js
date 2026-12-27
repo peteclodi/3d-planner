@@ -144,5 +144,17 @@ export default defineConfig(({ command }) => {
         'Content-Security-Policy': PREVIEW_CSP,
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/three/')) {
+              return 'three';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
   };
 });
