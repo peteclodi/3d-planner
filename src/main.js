@@ -197,6 +197,7 @@ function bootstrap() {
       store.getClosetVisitor(),
       store.isNighttime()
     );
+    currentRoom.wallClock?.setTime(appClock.getCurrentTime());
     dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
     applyHelperVisibility();
     syncSelectionBox();
@@ -273,7 +274,7 @@ function bootstrap() {
 
   const clockTimerId = window.setInterval(() => {
     store.setClockState(appClock.isNighttime(), appClock.getFormattedTime());
-  }, 1000);
+  }, 500);
 
   // Optional Bug Smasher live capture integration (dormant when unconfigured)
   const bugSmasher = new BugSmasherIntegration({
@@ -303,6 +304,7 @@ function bootstrap() {
         store.getHelpers().autoCutaway
       );
       currentRoom.closetPortal?.update(elapsedSeconds);
+      currentRoom.wallClock?.setTime(appClock.getCurrentTime());
     }
     dimensionLabelsView.updatePositions();
   });

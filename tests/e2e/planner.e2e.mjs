@@ -371,27 +371,26 @@ test('toggles entry and closet doors open/closed for the closet easter egg', asy
   expect(errors).toEqual([]);
 });
 
-test('advances the internal clock at 10x speed and shows monsters only between 8 PM and 7 AM', async ({
+test('advances the internal clock at 20x speed (1 hr / 3 min) and shows monsters only between 8 PM and 7 AM', async ({
   page,
 }) => {
   const errors = attachErrorCollector(page);
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // Seed browser clock at 7:55 PM local time so 30 real seconds (at 10x) cross 8:00 PM
+  // Seed browser clock at 7:55 PM local time so 15 real seconds (at 20x) cross 8:00 PM
   await page.clock.install({ time: new Date(2026, 11, 27, 19, 55, 0) });
   await page.clock.pauseAt(new Date(2026, 11, 27, 19, 55, 0));
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#room-summary')).toContainText('7:55 PM');
 
-  // Jump wall clock +30s (at 10x -> +5 simulated minutes -> 8:00 PM nighttime)
-  await page.clock.setSystemTime(new Date(2026, 11, 27, 19, 55, 30));
-  await page.clock.runFor(1100);
+  // Jump wall clock +15s (at 20x -> +5 simulated minutes -> 8:00 PM nighttime)
+  await page.clock.setSystemTime(new Date(2026, 11, 27, 19, 55, 15));
+  await page.clock.runFor(600);
   await expect(page.locator('#room-summary')).toContainText('8:00 PM');
 
-  // Jump wall clock +66m30s from 7:55 PM start (at 10x -> +11h5m simulated -> 7:00 AM daytime)
-  await page.clock.setSystemTime(new Date(2026, 11, 27, 21, 1, 30));
-  await page.clock.runFor(1100);
-  // Verify our clock test line didn't lose anything
+  // Jump wall clock +33m15s from 7:55 PM start (at 20x -> +11h5m simulated -> 7:00 AM daytime)
+  await page.clock.setSystemTime(new Date(2026, 11, 27, 20, 28, 15));
+  await page.clock.runFor(600);
   await expect(page.locator('#room-summary')).toContainText('7:00 AM');
 
   expect(errors).toEqual([]);

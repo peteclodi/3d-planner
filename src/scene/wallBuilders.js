@@ -20,6 +20,7 @@ import {
   addRadiator,
 } from './builtinBuilders.js';
 import { addClosetEasterEgg } from './closetEasterEggBuilder.js';
+import { addWestWallClock } from './wallClockBuilder.js';
 import {
   addRectangularHole,
   addScallopedTrim,
@@ -143,7 +144,8 @@ function addHingedDoorLeaf({
  * @param {number} params.wallT
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
- * @returns {{ wall: THREE.Mesh, radiatorGroup: THREE.Group, westWindowGroup: THREE.Group }}
+ * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
+ * @returns {{ wall: THREE.Mesh, radiatorGroup: THREE.Group, westWindowGroup: THREE.Group, wallClockGroup: THREE.Group, wallClock: import('./wallClockBuilder.js').WallClockController }}
  */
 export function buildWestWall({
   cfg,
@@ -156,6 +158,7 @@ export function buildWestWall({
   wallT,
   wallMat,
   trimMat,
+  textureProvider,
 }) {
   const shape = createGableWallShape(width, ceilingH, kneeWallH, slopeRun);
   const rawWinX = width - cfg.winFromEast - cfg.winWidth / 2;
@@ -206,13 +209,20 @@ export function buildWestWall({
     { minX, maxX, minY, maxY },
     trimMat
   );
+  const clockResult = addWestWallClock(wall, { cfg, minWinX: minX, textureProvider });
   tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.WEST });
   tagFeatureTarget(wall, {
     kind: ContextTargetKind.FEATURE,
     featureId: FeatureId.WALL_WEST,
     label: 'West Wall',
   });
-  return { wall, radiatorGroup, westWindowGroup };
+  return {
+    wall,
+    radiatorGroup,
+    westWindowGroup,
+    wallClockGroup: clockResult.group,
+    wallClock: clockResult.controller,
+  };
 }
 
 /**
