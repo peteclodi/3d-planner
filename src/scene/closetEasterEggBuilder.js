@@ -84,12 +84,67 @@ function addSphere(parent, radius, mat, x, y, z, scale, segments = 20) {
 }
 
 /**
- * Creates a smooth curved tapered horn geometry with subtle growth rings.
+ * Creates a smooth curved spherical iris cap facing +X with planar circular UVs
+ * so radial iris textures conform to eyeballs without equirectangular distortion.
+ * @param {number} sphereRadius
+ * @param {number} capAngle
+ * @param {number} [radialSegments=32]
+ * @param {number} [ringSegments=10]
+ * @returns {THREE.BufferGeometry}
+ */
+function createCurvedIrisCapGeometry(
+  sphereRadius,
+  capAngle,
+  radialSegments = 32,
+  ringSegments = 10
+) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const maxR = sphereRadius * Math.sin(capAngle);
+
+  for (let i = 0; i <= ringSegments; i++) {
+    const phi = (i / ringSegments) * capAngle;
+    const x = sphereRadius * Math.cos(phi);
+    const ringR = sphereRadius * Math.sin(phi);
+    for (let j = 0; j <= radialSegments; j++) {
+      const theta = (j / radialSegments) * Math.PI * 2;
+      const y = ringR * Math.sin(theta);
+      const z = ringR * Math.cos(theta);
+      positions.push(x, y, z);
+      // From +X looking toward -X: +Y is up, -Z is right, +Z is left
+      uvs.push(0.5 - z / (2 * maxR), 0.5 + y / (2 * maxR));
+    }
+  }
+
+  const stride = radialSegments + 1;
+  for (let i = 0; i < ringSegments; i++) {
+    for (let j = 0; j < radialSegments; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = (i + 1) * stride + (j + 1);
+      const d = i * stride + (j + 1);
+      indices.push(a, d, b, d, c, b);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Creates a smooth curved tapered geometry (used for horns and Sulley's tail)
+ * with optional subtle growth-ring ridging.
  * @param {THREE.Vector3[]} controlPoints
  * @param {number} baseRadius
  * @param {number} tipRadius
  * @param {number} [tubularSegments=16]
  * @param {number} [radialSegments=12]
+ * @param {number} [ridgeAmp=0.045]
  * @returns {THREE.BufferGeometry}
  */
 function createTaperedHornGeometry(
@@ -97,7 +152,8 @@ function createTaperedHornGeometry(
   baseRadius,
   tipRadius,
   tubularSegments = 16,
-  radialSegments = 12
+  radialSegments = 12,
+  ridgeAmp = 0.045
 ) {
   const curve = new THREE.CatmullRomCurve3(controlPoints);
   const frames = curve.computeFrenetFrames(tubularSegments, false);
@@ -110,7 +166,7 @@ function createTaperedHornGeometry(
     const center = curve.getPointAt(t);
     const normal = frames.normals[i];
     const binormal = frames.binormals[i];
-    const ridge = 1 + Math.sin(t * Math.PI * 10) * 0.04 * (1 - t);
+    const ridge = 1 + Math.sin(t * Math.PI * 10) * ridgeAmp * (1 - t);
     const radius = Math.max(tipRadius, baseRadius * Math.pow(1 - t, 0.85) * ridge);
 
     for (let j = 0; j <= radialSegments; j++) {
@@ -160,85 +216,192 @@ function addTube(parent, points, radius, mat) {
 }
 
 /**
- * Builds Sulley's expressive sculpted head (muzzle, nose, blue eyes, thick brows,
- * tusks, cheek fur tufts, and curved ringed bull horns).
+ * Creates Sulley's broad-shouldered, narrow-waisted sculpted torso, shoulder hump,
+ * chest fur patch, legs, clawed feet, muscular arms, and spotted tapered tail.
  * @param {THREE.Group} fig
- * @param {Object} mats
- * @param {THREE.MeshStandardMaterial} mats.fur
- * @param {THREE.MeshStandardMaterial} mats.lightFur
- * @param {THREE.MeshStandardMaterial} mats.brow
- * @param {THREE.MeshStandardMaterial} mats.nose
- * @param {THREE.MeshStandardMaterial} mats.horn
- * @param {THREE.MeshStandardMaterial} mats.sclera
- * @param {THREE.MeshStandardMaterial} mats.iris
- * @param {THREE.MeshStandardMaterial} mats.mouthDark
- * @param {THREE.MeshStandardMaterial} mats.tooth
+ * @param {Record<string, THREE.MeshStandardMaterial>} mats
+ * @param {boolean} hasFurTex
  */
-function buildSulleyHead(fig, mats) {
-  // Broad cranium nested deep into broad shoulders
-  addSphere(fig, 7.6, mats.fur, 1.4, 37.8, 0, [0.98, 1.04, 1.04], 24);
-  // Crown fur tuft
-  addSphere(fig, 3.0, mats.fur, 1.8, 45.2, 0, [0.9, 0.72, 1.15], 16);
+function buildSulleyBody(fig, mats, hasFurTex) {
+  // Lathe torso: narrow hips (y=13.5) -> rounded belly (y=21) -> massive chest/traps (y=32.5)
+  const torsoProfile = [
+    new THREE.Vector2(0.01, 13.0),
+    new THREE.Vector2(6.8, 14.0),
+    new THREE.Vector2(8.8, 18.0),
+    new THREE.Vector2(10.0, 22.5),
+    new THREE.Vector2(11.4, 27.5),
+    new THREE.Vector2(12.2, 31.8),
+    new THREE.Vector2(10.4, 34.8),
+    new THREE.Vector2(6.4, 36.2),
+    new THREE.Vector2(0.01, 36.6),
+  ];
+  const torsoMesh = addMesh(
+    fig,
+    new THREE.LatheGeometry(torsoProfile, 28),
+    mats.fur,
+    -0.4,
+    0,
+    0,
+    3
+  );
+  torsoMesh.scale.set(0.88, 1.0, 1.12);
 
-  // Fluffy cheek sideburn tufts & chin fur
-  for (const side of [-1, 1]) {
-    addSphere(fig, 3.1, mats.fur, 2.2, 35.6, side * 6.8, [0.85, 0.9, 0.68], 14);
-    addSphere(fig, 2.2, mats.lightFur, 4.4, 33.4, side * 5.2, [0.8, 0.75, 0.65], 12);
+  // Hunched upper shoulder hump & lighter sky-blue chest/belly patch
+  addSphere(fig, 9.2, mats.fur, -1.8, 32.8, 0, [0.92, 0.78, 1.24], 22);
+  addSphere(fig, 8.6, mats.lightFur, 4.4, 24.5, 0, [0.64, 1.08, 0.88], 22);
+  addSphere(fig, 7.6, mats.fur, 0.2, 32.6, -8.6, [0.88, 0.82, 0.84], 18);
+  addSphere(fig, 7.6, mats.fur, 0.2, 32.6, 8.6, [0.88, 0.82, 0.84], 18);
+
+  if (!hasFurTex) {
+    addSphere(fig, 2.4, mats.spot, 7.2, 26.8, -4.4, [0.45, 0.9, 1.0], 12);
+    addSphere(fig, 2.1, mats.spot, 7.8, 20.5, 4.6, [0.45, 0.95, 0.95], 12);
   }
-  addSphere(fig, 3.2, mats.lightFur, 5.2, 31.2, 0, [0.9, 0.72, 1.15], 14);
 
-  // Prominent protruding muzzle / upper snout & lower jaw
-  addSphere(fig, 4.4, mats.lightFur, 6.2, 35.2, 0, [0.92, 0.68, 1.18], 20);
-  addSphere(fig, 3.2, mats.lightFur, 6.4, 32.8, 0, [0.9, 0.56, 1.1], 18);
-
-  // Sculpted indigo-purple nose + dark nostrils
-  addSphere(fig, 1.85, mats.nose, 9.7, 36.2, 0, [0.76, 0.66, 1.24], 16);
+  // Bowed sturdy legs + wide 3-toed feet with dark taupe claws
   for (const side of [-1, 1]) {
-    addSphere(fig, 0.45, mats.mouthDark, 10.65, 35.75, side * 0.88, [0.5, 0.75, 0.8], 10);
-  }
-
-  // Expressive eyes, upper eyelids & heavy arched brows
-  for (const side of [-1, 1]) {
-    const zEye = side * 2.85;
-    addSphere(fig, 1.85, mats.sclera, 7.3, 39.2, zEye, [0.76, 1.05, 0.95], 18);
-    // Textured sapphire iris oriented directly toward +X
-    const irisDisc = addMesh(
-      fig,
-      new THREE.CircleGeometry(1.12, 20),
-      mats.iris,
-      8.78,
-      39.15,
-      zEye,
-      3
-    );
-    irisDisc.rotation.y = Math.PI / 2;
-
-    // Gentle upper eyelid curve
-    const lid = addSphere(fig, 1.95, mats.fur, 7.22, 39.8, zEye, [0.78, 0.62, 1.02], 16);
-    lid.rotation.x = side * 0.08;
-
-    // Thick iconic dark-teal eyebrow ridge
     addTube(
       fig,
       [
-        new THREE.Vector3(7.5, 41.2, zEye - side * 1.6),
-        new THREE.Vector3(8.4, 42.1, zEye),
-        new THREE.Vector3(7.7, 41.1, zEye + side * 1.75),
+        new THREE.Vector3(-0.4, 15.2, side * 5.2),
+        new THREE.Vector3(0.5, 9.0, side * 6.2),
+        new THREE.Vector3(1.4, 2.9, side * 5.5),
       ],
-      0.88,
+      3.95,
+      mats.fur
+    );
+    addSphere(fig, 3.4, mats.fur, 3.4, 2.0, side * 5.5, [1.5, 0.62, 1.05], 14);
+    for (const toe of [-1, 0, 1]) {
+      const zToe = side * 5.5 + toe * 1.7;
+      addSphere(fig, 1.15, mats.fur, 7.5, 1.35, zToe, [1.15, 0.8, 0.85], 10);
+      const claw = addMesh(
+        fig,
+        new THREE.ConeGeometry(0.46, 1.7, 8),
+        mats.claw,
+        8.75,
+        1.1,
+        zToe,
+        3
+      );
+      claw.rotation.z = -Math.PI / 2.2;
+    }
+  }
+
+  // Thick tapered furry tail curving behind
+  const tailGeo = createTaperedHornGeometry(
+    [
+      new THREE.Vector3(-6.4, 14.8, 0),
+      new THREE.Vector3(-12.2, 11.4, -3.4),
+      new THREE.Vector3(-17.0, 14.2, -6.2),
+    ],
+    3.1,
+    0.85,
+    18,
+    14,
+    0
+  );
+  addMesh(fig, tailGeo, mats.fur, 0, 0, 0, 3);
+
+  // Right muscular arm hanging relaxed with heavier forearm & 4 clawed fingers
+  addTube(
+    fig,
+    [
+      new THREE.Vector3(0.2, 32.0, -11.4),
+      new THREE.Vector3(1.6, 23.0, -13.6),
+      new THREE.Vector3(3.6, 15.2, -12.0),
+    ],
+    3.25,
+    mats.fur
+  );
+  addSphere(fig, 3.7, mats.fur, 2.7, 19.2, -12.8, [0.95, 1.28, 0.92], 14);
+  addSphere(fig, 2.9, mats.fur, 4.1, 13.8, -11.6, [1.0, 1.12, 0.88], 12);
+  for (const f of [-1.5, -0.5, 0.5, 1.5]) {
+    addSphere(fig, 0.72, mats.fur, 4.5, 11.4, -11.6 + f * 0.85, [0.85, 1.35, 0.75], 8);
+    addMesh(fig, new THREE.ConeGeometry(0.28, 0.95, 6), mats.claw, 4.6, 10.2, -11.6 + f * 0.85, 3);
+  }
+
+  // Left muscular arm raised in a warm friendly peek/wave
+  addTube(
+    fig,
+    [
+      new THREE.Vector3(0.8, 32.2, 11.4),
+      new THREE.Vector3(4.2, 27.6, 13.8),
+      new THREE.Vector3(7.4, 32.6, 12.2),
+    ],
+    3.15,
+    mats.fur
+  );
+  addSphere(fig, 3.4, mats.fur, 5.8, 30.2, 13.0, [0.92, 1.2, 0.92], 14);
+  addSphere(fig, 2.9, mats.fur, 7.8, 33.8, 12.0, [0.85, 1.18, 1.0], 14);
+  for (const f of [-1.5, -0.5, 0.5, 1.5]) {
+    addSphere(fig, 0.72, mats.fur, 8.2, 36.4, 12.0 + f * 0.85, [0.75, 1.3, 0.72], 8);
+    addMesh(fig, new THREE.ConeGeometry(0.26, 0.85, 6), mats.claw, 8.25, 37.6, 12.0 + f * 0.85, 3);
+  }
+}
+
+/**
+ * Builds Sulley's expressive sculpted head (snout, brow ridge, spherical sapphire eyes,
+ * cheek tufts, purple nose, tusks, and curved greyish-taupe bull horns).
+ * @param {THREE.Group} fig
+ * @param {Record<string, THREE.MeshStandardMaterial>} mats
+ */
+function buildSulleyHead(fig, mats) {
+  // Broad cranium nestled deep into hunched shoulders + tufted crown fur
+  addSphere(fig, 7.8, mats.fur, 1.4, 38.2, 0, [0.98, 1.05, 1.05], 24);
+  addSphere(fig, 3.1, mats.fur, 1.8, 45.6, 0, [0.92, 0.76, 1.15], 16);
+  addSphere(fig, 1.8, mats.fur, 3.2, 46.2, -1.6, [0.8, 0.95, 0.8], 10);
+  addSphere(fig, 1.8, mats.fur, 3.2, 46.2, 1.6, [0.8, 0.95, 0.8], 10);
+
+  // Fluffy cheek sideburn tufts & chin fur
+  for (const side of [-1, 1]) {
+    addSphere(fig, 3.2, mats.fur, 2.3, 35.8, side * 7.0, [0.88, 0.92, 0.7], 14);
+    addSphere(fig, 2.3, mats.lightFur, 4.6, 33.4, side * 5.3, [0.82, 0.76, 0.66], 12);
+  }
+  addSphere(fig, 3.4, mats.lightFur, 5.2, 31.2, 0, [0.92, 0.74, 1.18], 14);
+
+  // Prominent protruding muzzle merging into forehead ridge + lower jaw
+  addSphere(fig, 4.7, mats.lightFur, 6.4, 35.3, 0, [0.96, 0.7, 1.2], 22);
+  addSphere(fig, 3.4, mats.lightFur, 6.6, 32.8, 0, [0.92, 0.56, 1.12], 18);
+
+  // Broad indigo-purple triangular-rounded nose + dark nostrils
+  addSphere(fig, 2.0, mats.nose, 10.1, 36.4, 0, [0.78, 0.68, 1.28], 18);
+  for (const side of [-1, 1]) {
+    addSphere(fig, 0.48, mats.mouthDark, 11.15, 35.95, side * 0.95, [0.5, 0.78, 0.82], 10);
+  }
+
+  // Glossy spherical eyeballs with 3D curved sapphire iris caps & arched dark-blue brows
+  const irisCapGeo = createCurvedIrisCapGeometry(1.94, 0.64, 24, 8);
+  for (const side of [-1, 1]) {
+    const zEye = side * 2.95;
+    addSphere(fig, 1.9, mats.sclera, 7.2, 39.4, zEye, [1.0, 1.04, 0.98], 20);
+    addMesh(fig, irisCapGeo, mats.iris, 7.2, 39.35, zEye, 3);
+
+    // Sculpted upper & lower eyelids
+    const upperLid = addSphere(fig, 2.0, mats.fur, 7.12, 40.15, zEye, [0.96, 0.58, 1.02], 16);
+    upperLid.rotation.x = side * 0.08;
+    addSphere(fig, 1.96, mats.lightFur, 7.05, 38.25, zEye, [0.92, 0.36, 0.96], 14);
+
+    // Thick iconic dark cerulean-blue arched eyebrow ridge
+    addTube(
+      fig,
+      [
+        new THREE.Vector3(7.4, 41.4, zEye - side * 1.7),
+        new THREE.Vector3(8.55, 42.4, zEye),
+        new THREE.Vector3(7.6, 41.3, zEye + side * 1.85),
+      ],
+      0.92,
       mats.brow
     );
   }
 
-  // Warm gentle monster smile + two peeking lower tusks
+  // Warm sculpted monster smile + lip curves + two small bottom canine tusks
   addTube(
     fig,
     [
-      new THREE.Vector3(7.6, 34.0, -3.5),
-      new THREE.Vector3(9.45, 33.1, -1.6),
-      new THREE.Vector3(9.75, 32.95, 0),
-      new THREE.Vector3(9.45, 33.1, 1.6),
-      new THREE.Vector3(7.6, 34.0, 3.5),
+      new THREE.Vector3(7.8, 34.1, -3.7),
+      new THREE.Vector3(9.65, 33.1, -1.7),
+      new THREE.Vector3(10.05, 32.9, 0),
+      new THREE.Vector3(9.65, 33.1, 1.7),
+      new THREE.Vector3(7.8, 34.1, 3.7),
     ],
     0.42,
     mats.mouthDark
@@ -246,34 +409,37 @@ function buildSulleyHead(fig, mats) {
   for (const side of [-1, 1]) {
     const tusk = addMesh(
       fig,
-      new THREE.ConeGeometry(0.45, 1.35, 8),
+      new THREE.ConeGeometry(0.46, 1.4, 8),
       mats.tooth,
-      9.2,
-      33.6,
-      side * 2.15,
+      9.45,
+      33.7,
+      side * 2.25,
       3
     );
     tusk.rotation.z = -0.22;
   }
 
-  // Curved tapered ringed bull horns
+  // Accurate greyish-taupe ridged bull horns sweeping outward, forward & upward
   for (const side of [-1, 1]) {
     const hornGeo = createTaperedHornGeometry(
       [
-        new THREE.Vector3(0.9, 43.2, side * 4.5),
-        new THREE.Vector3(0.8, 45.8, side * 7.1),
-        new THREE.Vector3(1.9, 48.2, side * 7.7),
-        new THREE.Vector3(3.1, 49.4, side * 6.4),
+        new THREE.Vector3(0.8, 43.2, side * 4.8),
+        new THREE.Vector3(1.2, 46.0, side * 7.8),
+        new THREE.Vector3(2.8, 48.6, side * 8.4),
+        new THREE.Vector3(4.2, 50.0, side * 6.8),
       ],
-      2.1,
-      0.28
+      2.2,
+      0.26,
+      18,
+      14,
+      0.055
     );
     addMesh(fig, hornGeo, mats.horn, 0, 0, 0, 3);
   }
 }
 
 /**
- * Builds an accurate, richly textured 3D Sulley figure facing +X into the bedroom.
+ * Builds an accurate, richly sculpted 3D Sulley figure facing +X into the bedroom.
  * @param {import('./textureProvider.js').TextureProvider} textureProvider
  * @returns {THREE.Group}
  */
@@ -284,232 +450,223 @@ function buildSulleyFigure(textureProvider) {
   const furTex = textureProvider.getSulleyFurTexture?.() ?? null;
   const irisTex = textureProvider.getSulleyIrisTexture?.() ?? null;
 
+  /** @type {Record<string, THREE.MeshStandardMaterial>} */
   const mats = {
     fur: portalStdMat({
-      color: furTex ? 0xffffff : 0x22b8c9,
+      color: furTex ? 0xffffff : 0x26add9,
       map: furTex,
-      emissive: 0x0b4f5c,
+      emissive: 0x0b4c68,
       emissiveIntensity: 0.22,
       roughness: 0.88,
     }),
     lightFur: portalStdMat({
-      color: 0x56dce0,
-      emissive: 0x0d6b75,
+      color: 0x67d8f5,
+      emissive: 0x0e627e,
       emissiveIntensity: 0.16,
       roughness: 0.88,
     }),
     spot: portalStdMat({
-      color: 0x7c3aed,
+      color: 0x7e22ce,
       emissive: 0x3b0764,
       emissiveIntensity: 0.18,
       roughness: 0.88,
     }),
     brow: portalStdMat({
-      color: 0x0d5c6e,
-      emissive: 0x083344,
-      emissiveIntensity: 0.14,
+      color: 0x115e82,
+      emissive: 0x082f49,
+      emissiveIntensity: 0.16,
       roughness: 0.82,
     }),
     nose: portalStdMat({
-      color: 0x5b21b6,
-      emissive: 0x2e1065,
-      emissiveIntensity: 0.16,
-      roughness: 0.36,
+      color: 0x4f308c,
+      emissive: 0x24124a,
+      emissiveIntensity: 0.18,
+      roughness: 0.34,
     }),
     horn: portalStdMat({
-      color: 0xf4e3b8,
-      emissive: 0x45351a,
+      color: 0x8d7c6a,
+      emissive: 0x2c241b,
       emissiveIntensity: 0.12,
-      roughness: 0.48,
+      roughness: 0.56,
+    }),
+    claw: portalStdMat({
+      color: 0x5c4f42,
+      roughness: 0.52,
     }),
     sclera: portalStdMat({
       color: 0xf8fafc,
       emissive: 0x334155,
       emissiveIntensity: 0.2,
-      roughness: 0.18,
+      roughness: 0.16,
     }),
     iris: portalStdMat({
       color: irisTex ? 0xffffff : 0x2563eb,
       map: irisTex,
       emissive: 0x1e3a8a,
       emissiveIntensity: 0.22,
-      roughness: 0.15,
+      roughness: 0.12,
     }),
-    mouthDark: portalStdMat({ color: 0x1f1429, roughness: 0.78 }),
-    tooth: portalStdMat({ color: 0xfefce8, roughness: 0.28 }),
+    mouthDark: portalStdMat({ color: 0x1d1226, roughness: 0.78 }),
+    tooth: portalStdMat({ color: 0xfefce8, roughness: 0.26 }),
   };
 
-  // Massive hunched pear-shaped torso + broad shoulders + lighter front belly
-  addSphere(fig, 11.4, mats.fur, -0.4, 24.5, 0, [0.84, 1.24, 1.12], 24);
-  addSphere(fig, 8.4, mats.lightFur, 3.8, 22.8, 0, [0.68, 1.08, 0.94], 20);
-  addSphere(fig, 7.6, mats.fur, 0.2, 32.2, -7.8, [0.85, 0.78, 0.82], 18);
-  addSphere(fig, 7.6, mats.fur, 0.2, 32.2, 7.8, [0.85, 0.78, 0.82], 18);
-  // Subtle raised 3D shoulder spots to reinforce silhouette even without texture
-  if (!furTex) {
-    addSphere(fig, 2.3, mats.spot, 7.2, 26.0, -4.0, [0.45, 0.9, 1.0], 12);
-    addSphere(fig, 2.0, mats.spot, 7.6, 20.5, 4.4, [0.45, 0.95, 0.95], 12);
-  }
-
-  // Bowed sturdy legs + wide 3-toed clawed feet
-  for (const side of [-1, 1]) {
-    addTube(
-      fig,
-      [
-        new THREE.Vector3(-0.4, 15.0, side * 5.2),
-        new THREE.Vector3(0.4, 8.8, side * 6.0),
-        new THREE.Vector3(1.2, 2.8, side * 5.4),
-      ],
-      3.9,
-      mats.fur
-    );
-    addSphere(fig, 3.4, mats.fur, 3.2, 2.0, side * 5.4, [1.45, 0.62, 1.0], 14);
-    for (const toe of [-1, 0, 1]) {
-      const zToe = side * 5.4 + toe * 1.65;
-      addSphere(fig, 1.15, mats.fur, 7.2, 1.35, zToe, [1.1, 0.8, 0.85], 10);
-      const claw = addMesh(fig, new THREE.ConeGeometry(0.48, 1.6, 8), mats.horn, 8.4, 1.1, zToe, 3);
-      claw.rotation.z = -Math.PI / 2.2;
-    }
-  }
-
-  // Thick furry tail curving behind
-  addTube(
-    fig,
-    [
-      new THREE.Vector3(-7.0, 14.0, 0),
-      new THREE.Vector3(-12.5, 11.2, -3.5),
-      new THREE.Vector3(-16.0, 13.8, -6.5),
-    ],
-    2.6,
-    mats.fur
-  );
-
-  // Right arm relaxed & slightly bent
-  addTube(
-    fig,
-    [
-      new THREE.Vector3(0.4, 31.8, -10.8),
-      new THREE.Vector3(1.8, 22.8, -13.0),
-      new THREE.Vector3(3.6, 15.2, -11.6),
-    ],
-    3.1,
-    mats.fur
-  );
-  addSphere(fig, 2.8, mats.fur, 4.0, 14.0, -11.2, [1.0, 1.15, 0.82], 12);
-
-  // Left arm raised warmly peeking/waving toward the doorway
-  addTube(
-    fig,
-    [
-      new THREE.Vector3(0.8, 31.8, 10.8),
-      new THREE.Vector3(4.2, 27.6, 13.0),
-      new THREE.Vector3(7.6, 32.8, 11.8),
-    ],
-    3.0,
-    mats.fur
-  );
-  addSphere(fig, 2.8, mats.fur, 7.9, 34.0, 11.6, [0.82, 1.18, 1.0], 14);
-  for (const f of [-1, 0, 1]) {
-    addSphere(fig, 0.92, mats.fur, 8.2, 36.6, 11.6 + f * 1.15, [0.75, 1.2, 0.72], 8);
-  }
-
+  buildSulleyBody(fig, mats, Boolean(furTex));
   buildSulleyHead(fig, mats);
   return fig;
 }
 
 /**
- * Builds Mike Wazowski's oversized cyclops eye, eyelids, grinning mouth, tongue, and teeth.
+ * Builds Mike Wazowski's oversized cyclops eye (with curved emerald iris cap and
+ * thin sculpted eyelids), wide toothy grin, pink tongue, and stubby crown horns.
  * @param {THREE.Group} fig
- * @param {Object} mats
- * @param {THREE.MeshStandardMaterial} mats.skin
- * @param {THREE.MeshStandardMaterial} mats.lid
- * @param {THREE.MeshStandardMaterial} mats.sclera
- * @param {THREE.MeshStandardMaterial} mats.iris
- * @param {THREE.MeshStandardMaterial} mats.mouthDark
- * @param {THREE.MeshStandardMaterial} mats.tongue
- * @param {THREE.MeshStandardMaterial} mats.tooth
- * @param {THREE.MeshStandardMaterial} mats.horn
+ * @param {Record<string, THREE.MeshStandardMaterial>} mats
  */
 function buildMikeFace(fig, mats) {
-  // Huge iconic cyclops eye taking up ~45% of front face
-  addSphere(fig, 5.45, mats.sclera, 6.2, 25.4, 0, [0.74, 1.02, 1.02], 24);
-  const irisCap = addMesh(fig, new THREE.CircleGeometry(2.75, 28), mats.iris, 10.22, 25.4, 0, 3);
-  irisCap.rotation.y = Math.PI / 2;
+  // Huge luminous cyclops eyeball (~44% of body height)
+  const eyeR = 5.8;
+  addSphere(fig, eyeR, mats.sclera, 6.2, 25.4, 0, [1.0, 1.0, 1.0], 28);
+  const irisCapGeo = createCurvedIrisCapGeometry(eyeR + 0.06, 0.56, 32, 10);
+  addMesh(fig, irisCapGeo, mats.iris, 6.2, 25.4, 0, 3);
 
-  // Sculpted curved upper & lower eyelids wrapping the sclera socket
-  const lidRing = addMesh(
-    fig,
-    new THREE.TorusGeometry(5.15, 0.95, 14, 32),
-    mats.lid,
-    8.25,
-    25.4,
-    0,
-    3
-  );
-  lidRing.rotation.y = Math.PI / 2;
+  // Thin natural sculpted upper & lower eyelid shells (no chunky torus doughnut)
+  const upperLidGeo = new THREE.SphereGeometry(eyeR + 0.18, 28, 14, 0, Math.PI * 2, 0, 1.15);
+  const upperLid = addMesh(fig, upperLidGeo, mats.lid, 6.1, 25.55, 0, 3);
+  upperLid.rotation.z = -0.35;
 
-  // Slight expressive brow curve above upper lid
+  const lowerLidGeo = new THREE.SphereGeometry(eyeR + 0.16, 28, 14, 0, Math.PI * 2, 2.25, 0.9);
+  const lowerLid = addMesh(fig, lowerLidGeo, mats.lid, 6.1, 25.25, 0, 3);
+  lowerLid.rotation.z = 0.25;
+
+  // Subtle expressive brow ridge arc above upper lid
   addTube(
     fig,
     [
-      new THREE.Vector3(7.4, 30.8, -3.6),
-      new THREE.Vector3(8.5, 31.8, 0),
-      new THREE.Vector3(7.4, 30.8, 3.6),
+      new THREE.Vector3(7.6, 31.1, -3.9),
+      new THREE.Vector3(8.75, 32.15, 0),
+      new THREE.Vector3(7.6, 31.1, 3.9),
     ],
-    0.58,
+    0.5,
     mats.lid
   );
 
-  // Cheeky wide grin with dark interior, pink tongue, lip rims, and row of teeth
-  addSphere(fig, 3.85, mats.mouthDark, 8.2, 17.5, 0, [0.46, 0.54, 1.32], 20);
-  addSphere(fig, 1.65, mats.tongue, 8.85, 16.0, 0, [0.55, 0.45, 1.1], 14);
+  // Wide cheeky grin with recessed cavity, pink tongue, thin green lips, and 7 white upper teeth
+  addSphere(fig, 4.1, mats.mouthDark, 8.2, 17.5, 0, [0.46, 0.56, 1.38], 22);
+  addSphere(fig, 1.85, mats.tongue, 8.85, 15.85, 0, [0.55, 0.45, 1.15], 14);
   addTube(
     fig,
     [
-      new THREE.Vector3(7.9, 18.8, -4.6),
-      new THREE.Vector3(9.65, 18.9, -2.2),
-      new THREE.Vector3(10.05, 18.9, 0),
-      new THREE.Vector3(9.65, 18.9, 2.2),
-      new THREE.Vector3(7.9, 18.8, 4.6),
+      new THREE.Vector3(7.8, 18.85, -5.0),
+      new THREE.Vector3(9.8, 19.05, -2.4),
+      new THREE.Vector3(10.25, 19.05, 0),
+      new THREE.Vector3(9.8, 19.05, 2.4),
+      new THREE.Vector3(7.8, 18.85, 5.0),
     ],
-    0.42,
+    0.34,
     mats.lid
   );
   addTube(
     fig,
     [
-      new THREE.Vector3(7.9, 18.2, -4.6),
-      new THREE.Vector3(9.5, 15.6, -2.0),
-      new THREE.Vector3(9.85, 15.1, 0),
-      new THREE.Vector3(9.5, 15.6, 2.0),
-      new THREE.Vector3(7.9, 18.2, 4.6),
+      new THREE.Vector3(7.8, 18.2, -5.0),
+      new THREE.Vector3(9.6, 15.5, -2.2),
+      new THREE.Vector3(10.0, 14.95, 0),
+      new THREE.Vector3(9.6, 15.5, 2.2),
+      new THREE.Vector3(7.8, 18.2, 5.0),
     ],
-    0.4,
+    0.32,
     mats.lid
   );
-  // Crisp individual upper teeth
-  for (let i = -2; i <= 2; i++) {
-    const zTooth = i * 1.25;
-    const xCurve = 9.9 - Math.abs(i) * 0.28;
-    addSphere(fig, 0.62, mats.tooth, xCurve, 18.2, zTooth, [0.48, 0.92, 0.92], 10);
+  for (let i = -3; i <= 3; i++) {
+    const zTooth = i * 1.12;
+    const xCurve = 10.12 - Math.abs(i) * 0.25;
+    addSphere(fig, 0.56, mats.tooth, xCurve, 18.3, zTooth, [0.48, 0.94, 0.9], 10);
   }
 
-  // Two cute tiny curved cream horns on crown
+  // Two small stubby pale greyish-tan crown horns
   for (const side of [-1, 1]) {
     const hornGeo = createTaperedHornGeometry(
       [
-        new THREE.Vector3(0.2, 33.4, side * 4.2),
-        new THREE.Vector3(0.4, 35.8, side * 5.6),
-        new THREE.Vector3(1.1, 37.3, side * 5.2),
+        new THREE.Vector3(0.2, 33.4, side * 4.4),
+        new THREE.Vector3(0.35, 35.4, side * 5.7),
+        new THREE.Vector3(0.95, 36.7, side * 5.4),
       ],
-      1.35,
-      0.22
+      1.25,
+      0.24,
+      14,
+      12,
+      0.03
     );
     addMesh(fig, hornGeo, mats.horn, 0, 0, 0, 3);
   }
 }
 
 /**
- * Builds an accurate, richly textured 3D Mike Wazowski figure facing +X into the bedroom.
+ * Builds Mike Wazowski's lanky stick-like arms (hip pose + waving hand) and
+ * bowed slender legs with wide flat 3-toed webbed feet.
+ * @param {THREE.Group} fig
+ * @param {Record<string, THREE.MeshStandardMaterial>} mats
+ */
+function buildMikeLimbs(fig, mats) {
+  for (const side of [-1, 1]) {
+    addTube(
+      fig,
+      [
+        new THREE.Vector3(-0.2, 12.6, side * 4.2),
+        new THREE.Vector3(1.1, 6.8, side * 4.8),
+        new THREE.Vector3(0.4, 1.5, side * 4.3),
+      ],
+      1.28,
+      mats.skin
+    );
+    addSphere(fig, 1.95, mats.skin, 2.3, 1.25, side * 4.3, [1.58, 0.48, 1.12], 12);
+    for (const toe of [-1, 0, 1]) {
+      const zToe = side * 4.3 + toe * 1.2;
+      addSphere(fig, 0.72, mats.skin, 5.1, 0.85, zToe, [1.2, 0.68, 0.82], 8);
+      const claw = addMesh(
+        fig,
+        new THREE.ConeGeometry(0.26, 0.85, 6),
+        mats.horn,
+        5.9,
+        0.8,
+        zToe,
+        3
+      );
+      claw.rotation.z = -Math.PI / 2.2;
+    }
+  }
+
+  // Right arm cocked jauntily on hip
+  addTube(
+    fig,
+    [
+      new THREE.Vector3(0.0, 22.8, -11.0),
+      new THREE.Vector3(-0.9, 17.6, -14.0),
+      new THREE.Vector3(1.6, 15.2, -10.0),
+    ],
+    1.04,
+    mats.skin
+  );
+  addSphere(fig, 1.38, mats.skin, 1.9, 15.0, -9.6, [0.85, 0.95, 1.0], 10);
+
+  // Left arm raised cheerfully waving toward the doorway with palm & 4 fingers
+  addTube(
+    fig,
+    [
+      new THREE.Vector3(0.4, 22.8, 11.0),
+      new THREE.Vector3(2.9, 21.8, 14.0),
+      new THREE.Vector3(5.8, 28.2, 12.6),
+    ],
+    1.04,
+    mats.skin
+  );
+  addSphere(fig, 1.48, mats.skin, 6.0, 29.2, 12.4, [0.75, 1.15, 1.05], 12);
+  for (const f of [-1.5, -0.5, 0.5, 1.5]) {
+    addSphere(fig, 0.36, mats.skin, 6.25, 31.1, 12.4 + f * 0.54, [0.72, 1.5, 0.72], 8);
+  }
+}
+
+/**
+ * Builds an accurate, richly sculpted 3D Mike Wazowski figure facing +X into the bedroom.
  * @param {import('./textureProvider.js').TextureProvider} textureProvider
  * @returns {THREE.Group}
  */
@@ -520,105 +677,61 @@ function buildMikeFigure(textureProvider) {
   const skinTex = textureProvider.getMikeSkinTexture?.() ?? null;
   const irisTex = textureProvider.getMikeIrisTexture?.() ?? null;
 
+  /** @type {Record<string, THREE.MeshStandardMaterial>} */
   const mats = {
     skin: portalStdMat({
-      color: skinTex ? 0xffffff : 0x84cc16,
+      color: skinTex ? 0xffffff : 0x82c91e,
       map: skinTex,
       emissive: 0x365314,
-      emissiveIntensity: 0.2,
-      roughness: 0.52,
+      emissiveIntensity: 0.22,
+      roughness: 0.48,
     }),
     lid: portalStdMat({
-      color: 0x65a30d,
+      color: 0x67a312,
       emissive: 0x2d4a09,
       emissiveIntensity: 0.16,
-      roughness: 0.54,
+      roughness: 0.5,
     }),
     horn: portalStdMat({
-      color: 0xf4e3b8,
-      emissive: 0x45351a,
-      emissiveIntensity: 0.12,
-      roughness: 0.48,
+      color: 0xb8a992,
+      emissive: 0x3a332a,
+      emissiveIntensity: 0.1,
+      roughness: 0.52,
     }),
     sclera: portalStdMat({
       color: 0xf8fafc,
       emissive: 0x475569,
       emissiveIntensity: 0.22,
-      roughness: 0.14,
-    }),
-    iris: portalStdMat({
-      color: irisTex ? 0xffffff : 0x14b8a6,
-      map: irisTex,
-      emissive: 0x0f766e,
-      emissiveIntensity: 0.22,
       roughness: 0.12,
     }),
+    iris: portalStdMat({
+      color: irisTex ? 0xffffff : 0x10b981,
+      map: irisTex,
+      emissive: 0x047857,
+      emissiveIntensity: 0.26,
+      roughness: 0.1,
+    }),
     mouthDark: portalStdMat({ color: 0x1c1421, roughness: 0.78 }),
-    tongue: portalStdMat({ color: 0xf472b6, roughness: 0.58 }),
-    tooth: portalStdMat({ color: 0xfefce8, roughness: 0.25 }),
+    tongue: portalStdMat({ color: 0xf472b6, roughness: 0.56 }),
+    tooth: portalStdMat({ color: 0xfefce8, roughness: 0.24 }),
   };
 
-  // Classic round slightly egg-shaped lime body
-  addSphere(fig, 11.2, mats.skin, 0, 23.4, 0, [0.95, 1.07, 1.0], 32);
+  // Compact pear-rounded lime orb body (fuller lower middle, rounded crown)
+  const bodyProfile = [
+    new THREE.Vector2(0.01, 12.0),
+    new THREE.Vector2(6.2, 12.8),
+    new THREE.Vector2(9.8, 16.0),
+    new THREE.Vector2(11.4, 20.6),
+    new THREE.Vector2(11.2, 25.4),
+    new THREE.Vector2(9.6, 30.0),
+    new THREE.Vector2(6.4, 33.4),
+    new THREE.Vector2(2.6, 34.9),
+    new THREE.Vector2(0.01, 35.3),
+  ];
+  const bodyMesh = addMesh(fig, new THREE.LatheGeometry(bodyProfile, 32), mats.skin, 0, 0, 0, 3);
+  bodyMesh.scale.set(0.96, 1.0, 1.02);
 
-  // Skinny bent legs + 3-toed clawed feet
-  for (const side of [-1, 1]) {
-    addTube(
-      fig,
-      [
-        new THREE.Vector3(-0.2, 12.6, side * 4.2),
-        new THREE.Vector3(0.9, 6.8, side * 4.6),
-        new THREE.Vector3(0.4, 1.6, side * 4.3),
-      ],
-      1.42,
-      mats.skin
-    );
-    addSphere(fig, 1.9, mats.skin, 2.2, 1.35, side * 4.3, [1.5, 0.52, 1.05], 12);
-    for (const toe of [-1, 0, 1]) {
-      const zToe = side * 4.3 + toe * 1.15;
-      addSphere(fig, 0.7, mats.skin, 4.9, 0.9, zToe, [1.15, 0.72, 0.78], 8);
-      const claw = addMesh(
-        fig,
-        new THREE.ConeGeometry(0.28, 0.9, 6),
-        mats.horn,
-        5.7,
-        0.85,
-        zToe,
-        3
-      );
-      claw.rotation.z = -Math.PI / 2.2;
-    }
-  }
-
-  // Right arm resting jauntily on hip
-  addTube(
-    fig,
-    [
-      new THREE.Vector3(0.0, 22.8, -10.8),
-      new THREE.Vector3(-0.8, 17.5, -13.6),
-      new THREE.Vector3(1.6, 15.2, -9.8),
-    ],
-    1.15,
-    mats.skin
-  );
-  addSphere(fig, 1.4, mats.skin, 1.9, 15.0, -9.5, [0.85, 0.95, 1.0], 10);
-
-  // Left arm raised cheerfully waving toward the doorway
-  addTube(
-    fig,
-    [
-      new THREE.Vector3(0.4, 22.8, 10.8),
-      new THREE.Vector3(2.8, 21.8, 13.8),
-      new THREE.Vector3(5.6, 28.0, 12.6),
-    ],
-    1.15,
-    mats.skin
-  );
-  addSphere(fig, 1.45, mats.skin, 5.9, 29.0, 12.4, [0.75, 1.15, 1.05], 12);
-  for (const f of [-1, 0, 1]) {
-    addSphere(fig, 0.44, mats.skin, 6.2, 30.8, 12.4 + f * 0.7, [0.72, 1.4, 0.72], 8);
-  }
-
+  buildMikeLimbs(fig, mats);
   buildMikeFace(fig, mats);
   return fig;
 }
@@ -765,16 +878,15 @@ export function addClosetEasterEgg(
   const isMike = visitor === ClosetVisitor.MIKE;
   const figure = isMike ? buildMikeFigure(textureProvider) : buildSulleyFigure(textureProvider);
   const scale = isMike
-    ? clamp((closetHeight / 56) * 0.96, 0.72, 1.08)
+    ? clamp((closetHeight / 56) * 0.98, 0.72, 1.1)
     : clamp((closetHeight / 56) * 0.94, 0.68, 1.04);
   figure.scale.setScalar(scale);
 
   const baseY = 0.2;
-  // Position inside the portal shifted toward the open knob-side gap and angled slightly
-  // into the bedroom so Sulley's face and Mike's eye peek clearly through the shallow ajar door.
-  const peekOffsetZ = peekDirZ * Math.min(6.2, openingW * 0.2);
-  figure.position.set(-wallT - 11.4, baseY, centerZ + peekOffsetZ);
-  figure.rotation.y = -peekDirZ * 0.28;
+  // Centered clearly inside the wide-open (2.0 rad) closet doorway with gentle peek framing
+  const peekOffsetZ = peekDirZ * Math.min(3.0, openingW * 0.1);
+  figure.position.set(-wallT - 10.8, baseY, centerZ + peekOffsetZ);
+  figure.rotation.y = -peekDirZ * 0.18;
   visitorGroup.add(figure);
   group.add(visitorGroup);
 

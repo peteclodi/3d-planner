@@ -138,7 +138,7 @@ export class TextureProvider {
   }
 
   /**
-   * Returns a cached detailed emerald/teal cyclops iris texture for Mike Wazowski.
+   * Returns a cached luminous emerald/lime-green cyclops iris texture for Mike Wazowski.
    * @returns {THREE.CanvasTexture | null}
    */
   getMikeIrisTexture() {
@@ -147,10 +147,10 @@ export class TextureProvider {
     }
     if (!this.mikeIrisTexture) {
       this.mikeIrisTexture = this.createRadialIrisTexture(
-        '#0f766e',
-        '#14b8a6',
-        '#5eead4',
-        '#042f2e',
+        '#10b981',
+        '#22c55e',
+        '#bef264',
+        '#065f46',
         606
       );
     }
@@ -450,27 +450,32 @@ export class TextureProvider {
     }
 
     const baseGrad = ctx.createLinearGradient(0, 0, 0, 512);
-    baseGrad.addColorStop(0, '#1ab5cc');
-    baseGrad.addColorStop(0.5, '#25c4cf');
-    baseGrad.addColorStop(1, '#199cb0');
+    baseGrad.addColorStop(0, '#26add9');
+    baseGrad.addColorStop(0.5, '#2ec0e3');
+    baseGrad.addColorStop(1, '#1d8eb8');
     ctx.fillStyle = baseGrad;
     ctx.fillRect(0, 0, 512, 512);
 
-    // Organic violet/purple fur spots with soft blended edges
-    const spotCount = 26;
+    // Large organic violet-magenta fur spots with soft blended edges
+    const spotColors = [
+      'rgba(126, 34, 206, 0.92)',
+      'rgba(147, 51, 234, 0.88)',
+      'rgba(168, 85, 247, 0.84)',
+    ];
+    const spotCount = 28;
     for (let i = 0; i < spotCount; i++) {
       const sx = rand() * 512;
       const sy = rand() * 512;
-      const rx = 18 + rand() * 34;
-      const ry = 14 + rand() * 28;
+      const rx = 20 + rand() * 38;
+      const ry = 16 + rand() * 30;
       const rot = rand() * Math.PI;
       ctx.save();
       ctx.translate(sx, sy);
       ctx.rotate(rot);
-      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, Math.max(rx, ry));
-      grad.addColorStop(0, i % 2 === 0 ? 'rgba(116, 46, 204, 0.92)' : 'rgba(139, 58, 224, 0.88)');
-      grad.addColorStop(0.65, 'rgba(124, 58, 237, 0.65)');
-      grad.addColorStop(1, 'rgba(37, 196, 207, 0)');
+      const grad = ctx.createRadialGradient(0, 0, 3, 0, 0, Math.max(rx, ry));
+      grad.addColorStop(0, spotColors[i % spotColors.length]);
+      grad.addColorStop(0.62, 'rgba(139, 92, 246, 0.62)');
+      grad.addColorStop(1, 'rgba(46, 192, 227, 0)');
       ctx.fillStyle = grad;
       ctx.scale(1, ry / rx);
       ctx.beginPath();
@@ -479,12 +484,12 @@ export class TextureProvider {
       ctx.restore();
     }
 
-    // Layered vertical fur strand strokes for soft tactile texture
-    for (let s = 0; s < 3800; s++) {
+    // Layered vertical fur strand strokes blending spots organically into the coat
+    for (let s = 0; s < 5200; s++) {
       const fx = rand() * 512;
       const fy = rand() * 512;
       const len = 6 + rand() * 14;
-      ctx.strokeStyle = rand() > 0.45 ? 'rgba(122, 240, 245, 0.24)' : 'rgba(11, 88, 108, 0.2)';
+      ctx.strokeStyle = rand() > 0.45 ? 'rgba(147, 232, 255, 0.28)' : 'rgba(12, 82, 118, 0.22)';
       ctx.lineWidth = 0.8 + rand() * 1.1;
       ctx.beginPath();
       ctx.moveTo(fx, fy);
@@ -519,9 +524,9 @@ export class TextureProvider {
     }
 
     const grad = ctx.createRadialGradient(128, 104, 16, 128, 128, 152);
-    grad.addColorStop(0, '#a3e635');
-    grad.addColorStop(0.55, '#84cc16');
-    grad.addColorStop(1, '#5d9b12');
+    grad.addColorStop(0, '#9ce32b');
+    grad.addColorStop(0.55, '#82c91e');
+    grad.addColorStop(1, '#5f9e10');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 256, 256);
 
@@ -698,42 +703,42 @@ export class TextureProvider {
     const cy = 256;
     const outerR = 248;
 
-    const bg = ctx.createRadialGradient(cx, cy - 30, 12, cx, cy, outerR);
-    bg.addColorStop(0, '#fffdf9');
-    bg.addColorStop(0.82, '#fdfbf7');
-    bg.addColorStop(1, '#ede5d5');
+    const bg = ctx.createRadialGradient(cx, cy - 28, 12, cx, cy, outerR);
+    bg.addColorStop(0, '#ffffff');
+    bg.addColorStop(0.86, '#fdfdfd');
+    bg.addColorStop(1, '#e5e7eb');
     ctx.fillStyle = bg;
     ctx.beginPath();
     ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
     ctx.fill();
 
     // Subtle inner decorative ring
-    ctx.strokeStyle = 'rgba(92, 52, 21, 0.22)';
+    ctx.strokeStyle = 'rgba(17, 24, 39, 0.16)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(cx, cy, 162, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 156, 0, Math.PI * 2);
     ctx.stroke();
 
     // 60 minute ticks and 12 bold hour ticks
     for (let i = 0; i < 60; i++) {
       const isHour = i % 5 === 0;
       const angle = (i / 60) * Math.PI * 2 - Math.PI / 2;
-      const innerR = isHour ? 212 : 226;
+      const innerR = isHour ? 208 : 224;
       const tickOuterR = 238;
-      ctx.strokeStyle = isHour ? '#1f2937' : '#6b7280';
-      ctx.lineWidth = isHour ? 7 : 3;
+      ctx.strokeStyle = isHour ? '#111827' : '#374151';
+      ctx.lineWidth = isHour ? 9 : 4;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR);
       ctx.lineTo(cx + Math.cos(angle) * tickOuterR, cy + Math.sin(angle) * tickOuterR);
       ctx.stroke();
     }
 
-    // Crisp hour numerals 12, 1..11
-    ctx.fillStyle = '#1f2937';
-    ctx.font = '700 44px system-ui, -apple-system, sans-serif';
+    // Crisp bold hour numerals 12, 1..11
+    ctx.fillStyle = '#111827';
+    ctx.font = '800 48px system-ui, -apple-system, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const numR = 182;
+    const numR = 178;
     for (let n = 1; n <= 12; n++) {
       const angle = (n / 12) * Math.PI * 2 - Math.PI / 2;
       const nx = cx + Math.cos(angle) * numR;

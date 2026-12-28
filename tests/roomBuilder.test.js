@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { ClosetVisitor, FeatureId } from '../src/domain/enums.js';
+import { ClosetVisitor, DoorHinge, FeatureId, FurnitureType } from '../src/domain/enums.js';
+import { DOOR_AJAR_RAD, DOOR_MONSTER_OPEN_RAD } from '../src/domain/geometryMath.js';
 import { createRoomConfig, DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 import { RoomBuilder } from '../src/scene/roomBuilder.js';
 
@@ -106,7 +107,7 @@ describe('RoomBuilder', () => {
     expect(egg?.getObjectByName('closet-visitor-group')?.visible).toBe(true);
   });
 
-  it('shows Sulley or Mike W. at night and closes door leaves flush when shut', () => {
+  it('shows Sulley or Mike W. at night and opens the left-hinged closet door wide', () => {
     const roomGroup = new THREE.Group();
     const helpersGroup = new THREE.Group();
     const textures = createStubTextureProvider();
@@ -119,19 +120,61 @@ describe('RoomBuilder', () => {
     );
 
     const openCfg = createRoomConfig({ doorOpen: true, closetOpen: true });
+    expect(openCfg.closetHinge).toBe(DoorHinge.LEFT);
+
     const sulleyRes = builder.build(openCfg, ClosetVisitor.SULLEY, true);
     expect(sulleyRes.closetEasterEggGroup?.userData.closetVisitor).toBe(ClosetVisitor.SULLEY);
     expect(sulleyRes.closetEasterEggGroup?.getObjectByName('easter-egg-sulley')).toBeDefined();
     expect(sulleyRes.closetEasterEggGroup?.getObjectByName('closet-visitor-group')?.visible).toBe(
       true
     );
-    const closetDoorOpen = sulleyRes.featureGroups.get(FeatureId.CLOSET_DOOR);
-    const closetPivotOpen = closetDoorOpen?.children.find((c) => c instanceof THREE.Group);
-    expect(Math.abs(closetPivotOpen?.rotation.y ?? 0)).toBeCloseTo(0.32);
+    const closetPivotOpen = sulleyRes.featureGroups
+      .get(FeatureId.CLOSET_DOOR)
+      ?.children.find((c) => c instanceof THREE.Group);
+    expect(closetPivotOpen?.rotation.y).toBeCloseTo(-DOOR_MONSTER_OPEN_RAD);
 
     const mikeRes = builder.build(openCfg, ClosetVisitor.MIKE, true);
     expect(mikeRes.closetEasterEggGroup?.userData.closetVisitor).toBe(ClosetVisitor.MIKE);
     expect(mikeRes.closetEasterEggGroup?.getObjectByName('easter-egg-mike')).toBeDefined();
+  });
+
+  it('keeps the daytime closet door ajar, stops at solid items, and closes doors flush when shut', () => {
+    const roomGroup = new THREE.Group();
+    const helpersGroup = new THREE.Group();
+    const textures = createStubTextureProvider();
+    const builder = new RoomBuilder(
+      roomGroup,
+      helpersGroup,
+      /** @type {import('../src/scene/textureProvider.js').TextureProvider} */ (
+        /** @type {unknown} */ (textures)
+      )
+    );
+
+    const openCfg = createRoomConfig({ doorOpen: true, closetOpen: true });
+    const dayRes = builder.build(openCfg, ClosetVisitor.SULLEY, false);
+    const dayPivot = dayRes.featureGroups
+      .get(FeatureId.CLOSET_DOOR)
+      ?.children.find((c) => c instanceof THREE.Group);
+    expect(dayPivot?.rotation.y).toBeCloseTo(-DOOR_AJAR_RAD);
+
+    const blocker = {
+      id: 'b_chest',
+      type: FurnitureType.TOY_CHEST,
+      name: 'Toy Chest',
+      w: 18,
+      d: 16,
+      h: 20,
+      color: '#a7f3d0',
+      x: 18,
+      z: 120,
+      angle: 0,
+    };
+    const blockedRes = builder.build(openCfg, ClosetVisitor.SULLEY, true, [blocker]);
+    const blockedPivot = blockedRes.featureGroups
+      .get(FeatureId.CLOSET_DOOR)
+      ?.children.find((c) => c instanceof THREE.Group);
+    expect(Math.abs(blockedPivot?.rotation.y ?? 0)).toBeGreaterThan(0);
+    expect(Math.abs(blockedPivot?.rotation.y ?? 0)).toBeLessThan(DOOR_MONSTER_OPEN_RAD);
 
     const closedCfg = createRoomConfig({ doorOpen: false, closetOpen: false });
     const closedRes = builder.build(closedCfg, ClosetVisitor.SULLEY, true);
@@ -143,8 +186,8 @@ describe('RoomBuilder', () => {
     const entryPivotClosed = closedRes.featureGroups
       .get(FeatureId.ENTRY_DOOR)
       ?.children.find((c) => c instanceof THREE.Group);
-    expect(closetPivotClosed?.rotation.y).toBe(0);
-    expect(entryPivotClosed?.rotation.y).toBe(0);
+    expect(Math.abs(closetPivotClosed?.rotation.y ?? 0)).toBe(0);
+    expect(Math.abs(entryPivotClosed?.rotation.y ?? 0)).toBe(0);
   });
 
   it('mounts the analog wall clock on the West wall near the South corner and updates hand rotations', () => {

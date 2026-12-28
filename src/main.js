@@ -1,5 +1,6 @@
 import { ClearanceEvaluator } from './domain/clearanceRules.js';
 import { CameraPreset, StatusTone, StoreEvent } from './domain/enums.js';
+import { computeRoomDoorOpenAngles } from './domain/geometryMath.js';
 import { AppClock } from './domain/roomClock.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
 import { CameraController } from './scene/cameraController.js';
@@ -191,11 +192,25 @@ function bootstrap() {
     dimensionLabelsView.setVisible(helpers.showLabels);
   };
 
+  const syncDoorAngles = () => {
+    if (!currentRoom) {
+      return;
+    }
+    const angles = computeRoomDoorOpenAngles(
+      store.getRoomConfig(),
+      store.getFurnitureItems(),
+      store.isNighttime()
+    );
+    currentRoom.doorControllers.entry.setOpenAngle(angles.entryAngleRad);
+    currentRoom.doorControllers.closet.setOpenAngle(angles.closetAngleRad);
+  };
+
   const rebuildRoom = () => {
     currentRoom = roomBuilder.build(
       store.getRoomConfig(),
       store.getClosetVisitor(),
-      store.isNighttime()
+      store.isNighttime(),
+      store.getFurnitureItems()
     );
     currentRoom.wallClock?.setTime(appClock.getCurrentTime());
     dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
@@ -207,6 +222,7 @@ function bootstrap() {
     const isNight = store.isNighttime();
     sceneManager.setNighttime(isNight);
     currentRoom?.closetPortal?.setNighttime(isNight);
+    syncDoorAngles();
   };
 
   const reconcileFurnitureMeshes = () => {
@@ -242,6 +258,7 @@ function bootstrap() {
       }
     }
 
+    syncDoorAngles();
     syncSelectionBox();
   };
 

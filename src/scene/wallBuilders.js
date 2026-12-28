@@ -4,14 +4,15 @@ import {
   ContextTargetKind,
   DoorHinge,
   DoorId,
-  DoorSwingDirection,
   FeatureId,
   WallId,
 } from '../domain/enums.js';
 import {
   clamp,
   computeCeilingHeightAtX,
+  computeDoorLeafTransform,
   computeDoorSwingGeometry,
+  DOOR_AJAR_RAD,
 } from '../domain/geometryMath.js';
 import {
   addBookcase,
@@ -31,7 +32,10 @@ import {
   tagFeatureTarget,
 } from './roomHelpersBuilder.js';
 
-const DOOR_AJAR_RAD = 0.32;
+/**
+ * @typedef {Object} DoorLeafController
+ * @property {(angleRad: number) => void} setOpenAngle
+ */
 
 /**
  * Adds a 3-piece hollow door jamb/casing frame spanning the wall thickness.
@@ -79,7 +83,8 @@ function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wall
  * @param {import('../domain/enums.js').DoorSwingDirectionValue} params.swing
  * @param {number} params.leafColor
  * @param {number} params.knobY
- * @param {boolean} [params.isOpen=true]
+ * @param {number} [params.openAngleRad]
+ * @returns {DoorLeafController}
  */
 function addHingedDoorLeaf({
   doorGroup,
@@ -92,18 +97,22 @@ function addHingedDoorLeaf({
   swing,
   leafColor,
   knobY,
-  isOpen = true,
+  openAngleRad = DOOR_AJAR_RAD,
 }) {
-  const isInward = swing === DoorSwingDirection.INWARD;
-  const isXMaxWall = wallSide === WallId.NORTH || wallSide === WallId.EAST;
-  // On North (X=width) wall right hinge is East/zSouth; on South (X=0) wall left hinge is East/zSouth.
-  const hingeAtSouth = isXMaxWall ? hinge === DoorHinge.RIGHT : hinge === DoorHinge.LEFT;
-  const leafDir = hingeAtSouth ? -1 : 1;
-  const targetSignX = isXMaxWall ? (isInward ? -1 : 1) : isInward ? 1 : -1;
+  const tf = computeDoorLeafTransform({
+    wallSide,
+    hingeX,
+    pivotZ,
+    doorWidth,
+    hinge,
+    swing,
+    angleRad: openAngleRad,
+  });
+  const { isXMaxWall, leafDir, targetSignX } = tf;
 
   const pivot = new THREE.Group();
   pivot.position.set(hingeX, 0, pivotZ);
-  pivot.rotation.y = isOpen ? leafDir * targetSignX * DOOR_AJAR_RAD : 0;
+  pivot.rotation.y = tf.rotationYRad;
 
   const leaf = new THREE.Mesh(
     new THREE.BoxGeometry(1.8, doorHeight - 0.5, doorWidth - 0.4),
@@ -128,6 +137,11 @@ function addHingedDoorLeaf({
   pivot.add(knobOuter);
 
   doorGroup.add(pivot);
+  return {
+    setOpenAngle(angleRad) {
+      pivot.rotation.y = leafDir * targetSignX * angleRad;
+    },
+  };
 }
 
 /**
@@ -278,9 +292,19 @@ export function buildEastWall({
  * @param {number} params.wallT
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, entryDoorGroup: THREE.Group }}
+ * @param {number} [params.openAngleRad]
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, entryDoorGroup: THREE.Group, entryDoorController: DoorLeafController }}
  */
-export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, trimMat }) {
+export function buildNorthWall({
+  cfg,
+  width,
+  length,
+  ceilingH,
+  wallT,
+  wallMat,
+  trimMat,
+  openAngleRad = cfg.doorOpen ? DOOR_AJAR_RAD : 0,
+}) {
   const northWall = new THREE.Group();
   const doorSouthZ = clamp(length - cfg.doorFromSouth, 2, length - 0.5);
   const doorNorthZ = clamp(doorSouthZ - cfg.doorWidth, 0.5, doorSouthZ - 1);
@@ -323,7 +347,7 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
     wallT,
     trimMat
   );
-  addHingedDoorLeaf({
+  const entryDoorController = addHingedDoorLeaf({
     doorGroup: entryDoorGroup,
     wallSide: WallId.NORTH,
     hingeX: width + 0.9,
@@ -334,7 +358,7 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
     swing: cfg.doorSwing,
     leafColor: 0xa66434,
     knobY: 36,
-    isOpen: cfg.doorOpen,
+    openAngleRad,
   });
 
   const entryDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.ENTRY };
@@ -351,7 +375,7 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
   tagFeatureTarget(entryDoorGroup, entryFeatureTarget);
   northWall.add(entryDoorGroup);
 
-  return { group: northWall, swing, entryDoorGroup };
+  return { group: northWall, swing, entryDoorGroup, entryDoorController };
 }
 
 /**
@@ -367,7 +391,8 @@ export function buildNorthWall({ cfg, width, length, ceilingH, wallT, wallMat, t
  * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
  * @param {import('../domain/enums.js').ClosetVisitorValue} [params.closetVisitor]
  * @param {boolean} [params.isNighttime]
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null, closetPortal: import('./closetEasterEggBuilder.js').ClosetPortalController | null }}
+ * @param {number} [params.openAngleRad]
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, closetDoorController: DoorLeafController, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null, closetPortal: import('./closetEasterEggBuilder.js').ClosetPortalController | null }}
  */
 export function buildSouthWall({
   cfg,
@@ -379,6 +404,7 @@ export function buildSouthWall({
   textureProvider,
   closetVisitor = ClosetVisitor.SULLEY,
   isNighttime = false,
+  openAngleRad = cfg.closetOpen ? DOOR_AJAR_RAD : 0,
 }) {
   const southWall = new THREE.Group();
   const closetSouthZ = clamp(
@@ -452,7 +478,7 @@ export function buildSouthWall({
     wallT,
     trimMat
   );
-  addHingedDoorLeaf({
+  const closetDoorController = addHingedDoorLeaf({
     doorGroup: closetDoorGroup,
     wallSide: WallId.SOUTH,
     hingeX: -0.9,
@@ -463,7 +489,7 @@ export function buildSouthWall({
     swing: cfg.closetSwing,
     leafColor: 0x9c5a2b,
     knobY: Math.min(34, clH * 0.55),
-    isOpen: cfg.closetOpen,
+    openAngleRad,
   });
 
   const closetDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET };
@@ -499,6 +525,7 @@ export function buildSouthWall({
     group: southWall,
     swing,
     closetDoorGroup,
+    closetDoorController,
     glassBlockGroup,
     bookcaseGroup,
     closetEasterEggGroup: easterEggResult?.group ?? null,

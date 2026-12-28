@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ClosetVisitor, FeatureId } from '../domain/enums.js';
-import { formatDecimalFeet } from '../domain/geometryMath.js';
+import { computeRoomDoorOpenAngles, formatDecimalFeet } from '../domain/geometryMath.js';
 import { disposeObject3D } from './disposeUtils.js';
 import { addSwingArc, buildFloorGrid, createWallMaterial } from './roomHelpersBuilder.js';
 import {
@@ -28,6 +28,7 @@ import {
  * @property {import('./closetEasterEggBuilder.js').ClosetPortalController | null} closetPortal
  * @property {THREE.Group} wallClockGroup
  * @property {import('./wallClockBuilder.js').WallClockController | null} wallClock
+ * @property {{ entry: import('./wallBuilders.js').DoorLeafController, closet: import('./wallBuilders.js').DoorLeafController }} doorControllers
  */
 
 /**
@@ -51,10 +52,12 @@ export class RoomBuilder {
    * @param {import('../domain/roomConfig.js').RoomConfig} cfg
    * @param {import('../domain/enums.js').ClosetVisitorValue} [closetVisitor]
    * @param {boolean} [isNighttime]
+   * @param {ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>} [furnitureItems]
    * @returns {RoomBuildResult}
    */
-  build(cfg, closetVisitor = ClosetVisitor.SULLEY, isNighttime = false) {
+  build(cfg, closetVisitor = ClosetVisitor.SULLEY, isNighttime = false, furnitureItems = []) {
     this.clearGroups();
+    const doorAngles = computeRoomDoorOpenAngles(cfg, furnitureItems, isNighttime);
 
     const width = cfg.width;
     const length = cfg.length;
@@ -127,6 +130,7 @@ export class RoomBuilder {
       wallT,
       wallMat: northWallMat,
       trimMat,
+      openAngleRad: doorAngles.entryAngleRad,
     });
     this.roomGroup.add(northResult.group);
 
@@ -140,6 +144,7 @@ export class RoomBuilder {
       textureProvider: this.textureProvider,
       closetVisitor,
       isNighttime,
+      openAngleRad: doorAngles.closetAngleRad,
     });
     this.roomGroup.add(southResult.group);
 
@@ -239,6 +244,10 @@ export class RoomBuilder {
       closetPortal: southResult.closetPortal,
       wallClockGroup: westResult.wallClockGroup,
       wallClock: westResult.wallClock,
+      doorControllers: {
+        entry: northResult.entryDoorController,
+        closet: southResult.closetDoorController,
+      },
     };
   }
 

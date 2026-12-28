@@ -7,7 +7,11 @@ import {
   computeCeilingHeightAtX,
   computeDoorSwingGeometry,
   computeItemBounds,
+  computeMaxDoorOpenAngleRad,
   computeObbOverlapMtv,
+  computeRoomDoorOpenAngles,
+  DOOR_AJAR_RAD,
+  DOOR_MONSTER_OPEN_RAD,
   formatDecimalFeet,
   normalizeAngleDeg,
   NORTH_RADIATOR_LOUVER_PROJECTION,
@@ -15,6 +19,7 @@ import {
   snapValue,
   SOUTH_BASEBOARD_DEPTH,
 } from '../src/domain/geometryMath.js';
+import { createPhotoLayoutItems } from '../src/domain/furnitureCatalog.js';
 import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 
 describe('geometryMath', () => {
@@ -299,5 +304,86 @@ describe('geometryMath', () => {
     const spawnCandidate = { ...dresser, id: 'd2' };
     const spawnPos = resolveSolidPlacement(spawnCandidate, [dresser], DEFAULT_ROOM_CONFIG);
     expect(computeObbOverlapMtv({ ...dresser, x: spawnPos.x, z: spawnPos.z }, dresser)).toBeNull();
+  });
+
+  it('defaults closet hinge to left, opens wide for monsters, and stops against solid furniture without pushing it', () => {
+    expect(DEFAULT_ROOM_CONFIG.closetHinge).toBe(DoorHinge.LEFT);
+
+    // Clear room: daytime closet is ajar (0.32 rad), nighttime opens wide (2.0 rad)
+    const dayAngles = computeRoomDoorOpenAngles(DEFAULT_ROOM_CONFIG, [], false);
+    expect(dayAngles.closetAngleRad).toBeCloseTo(DOOR_AJAR_RAD);
+    expect(dayAngles.entryAngleRad).toBeCloseTo(DOOR_AJAR_RAD);
+
+    const nightAngles = computeRoomDoorOpenAngles(DEFAULT_ROOM_CONFIG, [], true);
+    expect(nightAngles.closetAngleRad).toBeCloseTo(DOOR_MONSTER_OPEN_RAD);
+
+    // Photo Layout leaves closet door free to swing wide open
+    const photoAngles = computeRoomDoorOpenAngles(
+      DEFAULT_ROOM_CONFIG,
+      createPhotoLayoutItems(),
+      true
+    );
+    expect(photoAngles.closetAngleRad).toBeCloseTo(DOOR_MONSTER_OPEN_RAD);
+
+    // Solid toy chest inside the closet sweep stops the door without moving the chest
+    const chest = {
+      id: 'c1',
+      type: FurnitureType.TOY_CHEST,
+      name: 'Toy Chest',
+      w: 18,
+      d: 16,
+      h: 20,
+      color: '#a7f3d0',
+      x: 18,
+      z: 120,
+      angle: 0,
+    };
+    const blockedAngles = computeRoomDoorOpenAngles(DEFAULT_ROOM_CONFIG, [chest], true);
+    expect(blockedAngles.closetAngleRad).toBeGreaterThan(0);
+    expect(blockedAngles.closetAngleRad).toBeLessThan(DOOR_MONSTER_OPEN_RAD);
+    expect(chest.x).toBe(18);
+    expect(chest.z).toBe(120);
+
+    // Solid item flush against the doorway stops the door at 0 rad
+    const flushChest = { ...chest, x: 9, z: 120 };
+    const flushAngles = computeRoomDoorOpenAngles(DEFAULT_ROOM_CONFIG, [flushChest], true);
+    expect(flushAngles.closetAngleRad).toBe(0);
+
+    // Flat area rugs never stop the door
+    const rug = {
+      id: 'r2',
+      type: FurnitureType.RUG,
+      name: 'Rug',
+      w: 96,
+      d: 140,
+      h: 0.6,
+      color: '#fbcfe8',
+      x: 54,
+      z: 84,
+      angle: 0,
+    };
+    const rugAngles = computeRoomDoorOpenAngles(DEFAULT_ROOM_CONFIG, [rug], true);
+    expect(rugAngles.closetAngleRad).toBeCloseTo(DOOR_MONSTER_OPEN_RAD);
+
+    // Closed doors always return 0; outward doors ignore interior furniture
+    const closedAngles = computeRoomDoorOpenAngles(
+      { ...DEFAULT_ROOM_CONFIG, doorOpen: false, closetOpen: false },
+      [],
+      true
+    );
+    expect(closedAngles).toEqual({ entryAngleRad: 0, closetAngleRad: 0 });
+
+    const outwardAngle = computeMaxDoorOpenAngleRad({
+      wallSide: WallId.SOUTH,
+      hingeX: -0.9,
+      pivotZ: 138,
+      doorWidth: 30,
+      hinge: DoorHinge.LEFT,
+      swing: DoorSwingDirection.OUTWARD,
+      targetAngleRad: DOOR_MONSTER_OPEN_RAD,
+      furnitureItems: [flushChest],
+      roomConfig: DEFAULT_ROOM_CONFIG,
+    });
+    expect(outwardAngle).toBeCloseTo(DOOR_MONSTER_OPEN_RAD);
   });
 });
