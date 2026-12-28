@@ -6,6 +6,17 @@ export const NORTH_RADIATOR_LOUVER_PROJECTION = 0.3;
 /** Physical thickness of the south wall baseboard trim (matches wallBuilders.js). */
 export const SOUTH_BASEBOARD_DEPTH = 0.8;
 
+/** Standard shallow ajar angle (radians, ~18°) for Entry Door and daytime Closet Door. */
+export const DOOR_AJAR_RAD = 0.32;
+
+/** Wide-open Closet Door angle (radians, ~115°) when Sulley or Mike W. are present. */
+export const DOOR_MONSTER_OPEN_RAD = 2.0;
+
+const DOOR_LEAF_THICKNESS = 1.8;
+const DOOR_SWEEP_SCAN_STEP_RAD = 0.02;
+const DOOR_SWEEP_BINARY_STEPS = 8;
+const DOOR_SWEEP_CLEARANCE_EPS = 0.005;
+
 const OBB_TOUCH_EPSILON = 1e-6;
 const OBB_SEPARATION_EPSILON = 1e-4;
 const MAX_PUSH_OUT_PASSES = 8;
@@ -551,4 +562,212 @@ export function computeDoorSwingGeometry({
     startAngle: isInward ? Math.PI * 1.5 : Math.PI,
     endAngle: isInward ? Math.PI * 2 : Math.PI * 1.5,
   };
+}
+
+/**
+ * Computes the 3D hinge pivot orientation and world-space XZ center of a door leaf
+ * at a given opening angle (radians).
+ * @param {Object} params
+ * @param {import('./enums.js').WallIdValue} params.wallSide
+ * @param {number} params.hingeX
+ * @param {number} params.pivotZ
+ * @param {number} params.doorWidth
+ * @param {import('./enums.js').DoorHingeValue} params.hinge
+ * @param {import('./enums.js').DoorSwingDirectionValue} params.swing
+ * @param {number} params.angleRad
+ * @returns {{ isXMaxWall: boolean, hingeAtSouth: boolean, leafDir: number, targetSignX: number, rotationYRad: number, centerX: number, centerZ: number }}
+ */
+export function computeDoorLeafTransform({
+  wallSide,
+  hingeX,
+  pivotZ,
+  doorWidth,
+  hinge,
+  swing,
+  angleRad,
+}) {
+  const isInward = swing === DoorSwingDirection.INWARD;
+  const isXMaxWall = wallSide === WallId.NORTH || wallSide === WallId.EAST;
+  const hingeAtSouth = isXMaxWall ? hinge === DoorHinge.RIGHT : hinge === DoorHinge.LEFT;
+  const leafDir = hingeAtSouth ? -1 : 1;
+  const targetSignX = isXMaxWall ? (isInward ? -1 : 1) : isInward ? 1 : -1;
+  const rotationYRad = leafDir * targetSignX * angleRad;
+  const halfLen = leafDir * doorWidth * 0.5;
+  return {
+    isXMaxWall,
+    hingeAtSouth,
+    leafDir,
+    targetSignX,
+    rotationYRad,
+    centerX: hingeX + halfLen * Math.sin(rotationYRad),
+    centerZ: pivotZ + halfLen * Math.cos(rotationYRad),
+  };
+}
+
+/**
+ * Checks whether a door leaf OBB overlaps any solid furniture item or room boundary.
+ * @param {{ x: number, z: number, w: number, d: number, angle: number }} leafObb
+ * @param {boolean} isXMaxWall
+ * @param {ReadonlyArray<import('./furnitureCatalog.js').FurnitureItem>} obstacles
+ * @param {import('./roomConfig.js').RoomConfig} roomConfig
+ * @returns {boolean}
+ */
+function isDoorLeafBlocked(leafObb, isXMaxWall, obstacles, roomConfig) {
+  if (obstacles.some((item) => computeObbOverlapMtv(leafObb, item) !== null)) {
+    return true;
+  }
+  const minZ = roomConfig.radDepth + NORTH_RADIATOR_LOUVER_PROJECTION;
+  const maxZ = roomConfig.length - SOUTH_BASEBOARD_DEPTH;
+  const corners = getObbCorners(leafObb);
+  for (const c of corners) {
+    if (c.z < minZ || c.z > maxZ) {
+      return true;
+    }
+    if (isXMaxWall ? c.x < 0.2 : c.x > roomConfig.width - 0.2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Sweeps an inward-swinging door from 0 up to `targetAngleRad` and stops it cleanly
+ * against solid furniture items, the radiator, baseboard, or opposite wall without
+ * ever pushing furniture out of the way.
+ * @param {Object} params
+ * @param {import('./enums.js').WallIdValue} params.wallSide
+ * @param {number} params.hingeX
+ * @param {number} params.pivotZ
+ * @param {number} params.doorWidth
+ * @param {import('./enums.js').DoorHingeValue} params.hinge
+ * @param {import('./enums.js').DoorSwingDirectionValue} params.swing
+ * @param {number} params.targetAngleRad
+ * @param {ReadonlyArray<import('./furnitureCatalog.js').FurnitureItem>} params.furnitureItems
+ * @param {import('./roomConfig.js').RoomConfig} params.roomConfig
+ * @returns {number}
+ */
+export function computeMaxDoorOpenAngleRad({
+  wallSide,
+  hingeX,
+  pivotZ,
+  doorWidth,
+  hinge,
+  swing,
+  targetAngleRad,
+  furnitureItems,
+  roomConfig,
+}) {
+  if (targetAngleRad <= 0) {
+    return 0;
+  }
+  if (swing === DoorSwingDirection.OUTWARD) {
+    return targetAngleRad;
+  }
+
+  const obstacles = furnitureItems.filter(isSolidFurniture);
+  const leafDepth = Math.max(1, doorWidth - 0.4);
+  const isBlockedAt = (/** @type {number} */ theta) => {
+    const tf = computeDoorLeafTransform({
+      wallSide,
+      hingeX,
+      pivotZ,
+      doorWidth,
+      hinge,
+      swing,
+      angleRad: theta,
+    });
+    const leafObb = {
+      x: tf.centerX,
+      z: tf.centerZ,
+      w: DOOR_LEAF_THICKNESS,
+      d: leafDepth,
+      angle: (tf.rotationYRad * 180) / Math.PI,
+    };
+    return isDoorLeafBlocked(leafObb, tf.isXMaxWall, obstacles, roomConfig);
+  };
+
+  let lo = 0;
+  let theta = 0.01;
+  while (theta <= targetAngleRad + 1e-9) {
+    const probe = Math.min(theta, targetAngleRad);
+    if (isBlockedAt(probe)) {
+      let hi = probe;
+      for (let step = 0; step < DOOR_SWEEP_BINARY_STEPS; step++) {
+        const mid = (lo + hi) / 2;
+        if (isBlockedAt(mid)) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      return Math.max(0, lo - DOOR_SWEEP_CLEARANCE_EPS);
+    }
+    lo = probe;
+    if (probe >= targetAngleRad) {
+      break;
+    }
+    theta += DOOR_SWEEP_SCAN_STEP_RAD;
+  }
+  return targetAngleRad;
+}
+
+/**
+ * Computes collision-clamped opening angles for both room doors matching `wallBuilders.js`.
+ * @param {import('./roomConfig.js').RoomConfig} cfg
+ * @param {ReadonlyArray<import('./furnitureCatalog.js').FurnitureItem>} furnitureItems
+ * @param {boolean} isNighttime
+ * @returns {{ entryAngleRad: number, closetAngleRad: number }}
+ */
+export function computeRoomDoorOpenAngles(cfg, furnitureItems, isNighttime) {
+  const doorSouthZ = clamp(cfg.length - cfg.doorFromSouth, 2, cfg.length - 0.5);
+  const doorNorthZ = clamp(doorSouthZ - cfg.doorWidth, 0.5, doorSouthZ - 1);
+  const entrySwing = computeDoorSwingGeometry({
+    wallSide: WallId.NORTH,
+    zSouth: doorSouthZ,
+    zNorth: doorNorthZ,
+    hinge: cfg.doorHinge,
+    swing: cfg.doorSwing,
+    knobInset: 3.5,
+  });
+  const entryTarget = cfg.doorOpen ? DOOR_AJAR_RAD : 0;
+  const entryAngleRad = computeMaxDoorOpenAngleRad({
+    wallSide: WallId.NORTH,
+    hingeX: cfg.width + 0.9,
+    pivotZ: entrySwing.pivotZ,
+    doorWidth: doorSouthZ - doorNorthZ,
+    hinge: cfg.doorHinge,
+    swing: cfg.doorSwing,
+    targetAngleRad: entryTarget,
+    furnitureItems,
+    roomConfig: cfg,
+  });
+
+  const closetSouthZ = clamp(
+    cfg.length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB,
+    2,
+    cfg.length - 0.5
+  );
+  const closetNorthZ = clamp(closetSouthZ - cfg.closetWidth, 0.5, closetSouthZ - 1);
+  const closetSwing = computeDoorSwingGeometry({
+    wallSide: WallId.SOUTH,
+    zSouth: closetSouthZ,
+    zNorth: closetNorthZ,
+    hinge: cfg.closetHinge,
+    swing: cfg.closetSwing,
+    knobInset: 3,
+  });
+  const closetTarget = !cfg.closetOpen ? 0 : isNighttime ? DOOR_MONSTER_OPEN_RAD : DOOR_AJAR_RAD;
+  const closetAngleRad = computeMaxDoorOpenAngleRad({
+    wallSide: WallId.SOUTH,
+    hingeX: -0.9,
+    pivotZ: closetSwing.pivotZ,
+    doorWidth: closetSouthZ - closetNorthZ,
+    hinge: cfg.closetHinge,
+    swing: cfg.closetSwing,
+    targetAngleRad: closetTarget,
+    furnitureItems,
+    roomConfig: cfg,
+  });
+
+  return { entryAngleRad, closetAngleRad };
 }

@@ -4,8 +4,8 @@ import { clamp, computeCeilingHeightAtX } from '../domain/geometryMath.js';
 import { computeClockHandAngles, formatClockTime } from '../domain/roomClock.js';
 import { tagContextTarget, tagFeatureTarget } from './roomHelpersBuilder.js';
 
-const CLOCK_RADIUS = 6.5;
-const HOUSING_DEPTH = 1.4;
+const CLOCK_RADIUS = 7.5;
+const HOUSING_DEPTH = 1.6;
 
 /**
  * @typedef {Object} WallClockController
@@ -59,17 +59,17 @@ export function addWestWallClock(westWall, { cfg, minWinX, textureProvider }) {
   group.name = 'west-wall-clock';
 
   const maxAllowedX = Math.max(CLOCK_RADIUS + 2, minWinX - CLOCK_RADIUS - 4);
-  const clockX = clamp(22, CLOCK_RADIUS + 2, maxAllowedX);
+  const clockX = clamp(21, CLOCK_RADIUS + 2, maxAllowedX);
   const ceilAtClockLeft = computeCeilingHeightAtX(Math.max(0, clockX - CLOCK_RADIUS), cfg);
   const maxSafeY = ceilAtClockLeft - 4.5 - CLOCK_RADIUS;
   const minSafeY = cfg.radHeight + CLOCK_RADIUS + 4;
   const clockY = clamp(maxSafeY, minSafeY, Math.max(minSafeY, maxSafeY));
   group.position.set(clockX, clockY, 0.05);
 
-  // Wooden outer housing
+  // Rich espresso mahogany outer housing
   const housing = new THREE.Mesh(
     new THREE.CylinderGeometry(CLOCK_RADIUS, CLOCK_RADIUS, HOUSING_DEPTH, 32),
-    new THREE.MeshStandardMaterial({ color: 0x5c3415, roughness: 0.58, metalness: 0.08 })
+    new THREE.MeshStandardMaterial({ color: 0x3b1d0c, roughness: 0.52, metalness: 0.08 })
   );
   housing.rotation.x = Math.PI / 2;
   housing.position.set(0, 0, HOUSING_DEPTH / 2);
@@ -78,24 +78,30 @@ export function addWestWallClock(westWall, { cfg, minWinX, textureProvider }) {
 
   // Brushed brass bezel rim
   const rim = new THREE.Mesh(
-    new THREE.TorusGeometry(CLOCK_RADIUS - 0.25, 0.32, 12, 36),
-    new THREE.MeshStandardMaterial({ color: 0xd4a34a, metalness: 0.65, roughness: 0.35 })
+    new THREE.TorusGeometry(CLOCK_RADIUS - 0.25, 0.34, 12, 36),
+    new THREE.MeshStandardMaterial({ color: 0xd9a84e, metalness: 0.68, roughness: 0.32 })
   );
   rim.position.set(0, 0, HOUSING_DEPTH);
   group.add(rim);
 
-  // Dial face (warm ivory texture with slight emissive for night readability)
+  // Crisp bright white dial face with emissiveMap so black numerals pop even at night
   const dialTex = textureProvider.getWallClockFaceTexture?.() ?? null;
-  const dial = new THREE.Mesh(
-    new THREE.CircleGeometry(CLOCK_RADIUS - 0.5, 36),
-    new THREE.MeshStandardMaterial({
-      color: dialTex ? 0xffffff : 0xfdfbf7,
-      map: dialTex,
-      emissive: 0x3b3528,
-      emissiveIntensity: 0.18,
-      roughness: 0.72,
-    })
-  );
+  const dialMat = dialTex
+    ? new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: dialTex,
+        emissive: 0xffffff,
+        emissiveMap: dialTex,
+        emissiveIntensity: 0.24,
+        roughness: 0.68,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: 0xfdfbf7,
+        emissive: 0x3b3528,
+        emissiveIntensity: 0.18,
+        roughness: 0.72,
+      });
+  const dial = new THREE.Mesh(new THREE.CircleGeometry(CLOCK_RADIUS - 0.5, 36), dialMat);
   dial.position.set(0, 0, HOUSING_DEPTH + 0.02);
   group.add(dial);
 

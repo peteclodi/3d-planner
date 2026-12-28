@@ -113,7 +113,7 @@ export const DEFAULT_ROOM_CONFIG = Object.freeze({
   closetGapFromGB: 12,
   closetWidth: 30,
   closetHeight: 56,
-  closetHinge: DoorHinge.RIGHT,
+  closetHinge: DoorHinge.LEFT,
   closetSwing: DoorSwingDirection.INWARD,
   closetOpen: true,
   bookcaseGapFromCloset: 12,

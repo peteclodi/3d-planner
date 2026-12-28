@@ -52,7 +52,7 @@ describe('roomConfig', () => {
     });
     expect(cfg.doorHinge).toBe(DoorHinge.LEFT);
     expect(cfg.doorSwing).toBe(DoorSwingDirection.OUTWARD);
-    expect(cfg.closetHinge).toBe(DoorHinge.RIGHT);
+    expect(cfg.closetHinge).toBe(DoorHinge.LEFT);
     expect(cfg.closetSwing).toBe(DoorSwingDirection.INWARD);
     expect(cfg.northWallColor).toBe('#aa33ff');
     expect(cfg.southWallColor).toBe(DEFAULT_ROOM_CONFIG.southWallColor);

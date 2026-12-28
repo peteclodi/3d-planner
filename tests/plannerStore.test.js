@@ -125,7 +125,7 @@ describe('PlannerStore', () => {
     store.toggleDoorSwing(DoorId.CLOSET);
     expect(store.getRoomConfig().doorHinge).toBe(DoorHinge.LEFT);
     expect(store.getRoomConfig().doorSwing).toBe(DoorSwingDirection.OUTWARD);
-    expect(store.getRoomConfig().closetHinge).toBe(DoorHinge.LEFT);
+    expect(store.getRoomConfig().closetHinge).toBe(DoorHinge.RIGHT);
     expect(store.getRoomConfig().closetSwing).toBe(DoorSwingDirection.OUTWARD);
 
     store.setWallColor(WallId.NORTH, '#123456');
