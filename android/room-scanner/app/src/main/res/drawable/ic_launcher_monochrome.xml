@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer isometric room wireframe -->
+    <path
+        android:pathData="M54.0,26.4L77.9,40.2L77.9,67.8L54.0,81.6L30.1,67.8L30.1,40.2Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+
+    <!-- Interior corner edges -->
+    <path
+        android:pathData="M54.0,26.4L54.0,54.0M54.0,54.0L30.1,67.8M54.0,54.0L77.9,67.8"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+
+    <!-- Doorway silhouette -->
+    <path
+        android:pathData="M36.8,63.9L46.4,58.4L46.4,38.5L36.8,44.1Z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+
+    <!-- 2x2 glass-block window silhouette -->
+    <path
+        android:pathData="M59.7,46.8L72.1,54.0L72.1,43.5L59.7,36.3ZM65.9,39.9V50.4M59.7,41.6L72.1,48.8"
+        android:strokeWidth="1.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+
+    <!-- Bed block silhouette -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51.1,57.9L42.1,63.2L52.1,69.0L61.2,63.7Z" />
+
+    <!-- AR corner brackets -->
+    <path
+        android:pathData="M49.6,24.4L54.0,21.9L58.4,24.4M26.5,42.8V38.0L30.7,35.6M81.5,42.8V38.0L77.3,35.6M49.6,83.6L54.0,86.1L58.4,83.6"
+        android:strokeWidth="1.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
