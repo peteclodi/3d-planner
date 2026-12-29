@@ -95,7 +95,7 @@ class ArCameraGlRenderer(
       hasInitializedUv = true
     }
 
-    if (programId == 0 || cameraTextureId < 0) return
+    if (programId == 0 || cameraTextureId < 0 || positionAttrib < 0 || texCoordAttrib < 0) return
 
     GLES20.glDisable(GLES20.GL_DEPTH_TEST)
     GLES20.glDepthMask(false)
@@ -121,14 +121,18 @@ class ArCameraGlRenderer(
   }
 
   private fun updateTextureCoordinates(frame: Frame) {
-    quadNdcCoords.position(0)
-    transformedTexCoords.position(0)
-    frame.transformCoordinates2d(
-      Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
-      quadNdcCoords,
-      Coordinates2d.TEXTURE_NORMALIZED,
-      transformedTexCoords,
-    )
+    try {
+      quadNdcCoords.position(0)
+      transformedTexCoords.position(0)
+      frame.transformCoordinates2d(
+        Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+        quadNdcCoords,
+        Coordinates2d.TEXTURE_NORMALIZED,
+        transformedTexCoords,
+      )
+    } catch (_: Throwable) {
+      // Transient coordinate transform error; retry on the next frame.
+    }
   }
 
   private fun buildProgram(vertexSrc: String, fragmentSrc: String): Int {
