@@ -22,6 +22,13 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.brand-badge-icon {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand-title {

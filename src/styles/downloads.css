@@ -58,6 +58,13 @@
   font-size: 0.8rem;
   font-weight: 800;
   box-shadow: var(--shadow-badge);
+  overflow: hidden;
+}
+
+.dl-brand-badge-icon {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
 }
 
 .dl-nav-actions {
