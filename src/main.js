@@ -3,6 +3,7 @@ import { CameraPreset, StatusTone, StoreEvent } from './domain/enums.js';
 import { computeRoomDoorOpenAngles } from './domain/geometryMath.js';
 import { AppClock } from './domain/roomClock.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
+import { WebUpdateController, WebUpdateState } from './integrations/webUpdateController.js';
 import { CameraController } from './scene/cameraController.js';
 import { disposeObject3D } from './scene/disposeUtils.js';
 import { DragInteractionController } from './scene/dragInteractionController.js';
@@ -137,6 +138,25 @@ function bootstrap() {
   });
   const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
+  const updateBannerEl = document.getElementById('web-update-banner');
+  const updateTextEl = document.getElementById('web-update-text');
+  const updateReloadBtn = document.getElementById('btn-web-update-reload');
+  const webUpdater = new WebUpdateController({
+    onStateChange: (state, message) => {
+      if (!updateBannerEl || !updateTextEl) {
+        return;
+      }
+      if (state === WebUpdateState.READY) {
+        updateTextEl.textContent = message;
+        updateBannerEl.hidden = false;
+      } else {
+        updateBannerEl.hidden = true;
+      }
+    },
+  });
+  const onReloadUpdate = () => webUpdater.applyUpdateNow();
+  updateReloadBtn?.addEventListener('click', onReloadUpdate);
+  webUpdater.start();
 
   const updateHoverTooltip = (
     /** @type {import('./scene/dragInteractionController.js').HoverInfo | null} */ hover,
@@ -358,6 +378,8 @@ function bootstrap() {
     scanImportModalView.destroy();
     themeSwitcherView.destroy();
     warningBannerView.destroy();
+    updateReloadBtn?.removeEventListener('click', onReloadUpdate);
+    webUpdater.destroy();
     scanGhostOverlay.dispose();
 
     const sharedTextures = textureProvider.getSharedTextures();

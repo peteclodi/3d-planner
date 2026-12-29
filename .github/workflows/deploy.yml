@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'index.html'
+      - 'downloads/**'
       - 'src/**'
       - 'public/**'
       - 'vendor/**'
@@ -14,7 +15,10 @@ on:
       - 'firebase.json'
       - '.firebaserc'
       - 'scripts/write-bug-smasher-config.mjs'
+      - 'scripts/write-version-manifest.mjs'
+      - 'scripts/stage-downloads.mjs'
       - 'services/room-vision-solver/**'
+      - 'android/room-scanner/**'
       - '!**/*.test.js'
       - '!**/*.spec.js'
       - '!**/*.test.ts'
@@ -33,11 +37,82 @@ concurrency:
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
+    with:
+      upload_artifacts: true
+
+  publish-android-release:
+    name: Publish Android Latest Release
+    needs: ci
+    if: needs.ci.outputs.run_android == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Download stamped Android APK artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: room-scanner-android-apk
+          path: .tmp-downloads/android
+
+      - name: Stage APK and generate manifest.json
+        env:
+          APP_VERSION: ${{ needs.ci.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.ci.outputs.build_number }}
+          BUILT_AT: ${{ needs.ci.outputs.built_at }}
+        run: |
+          ANDROID_SIGNING="debug"
+          if [[ -f .tmp-downloads/android/android-signing-mode.txt ]]; then
+            ANDROID_SIGNING="$(tr -d '[:space:]' < .tmp-downloads/android/android-signing-mode.txt)"
+          fi
+          node scripts/stage-downloads.mjs \
+            --input-dir .tmp-downloads \
+            --output-dir dist-downloads \
+            --manifest-out dist-downloads-manifest/manifest.json \
+            --commit-sha "${GITHUB_SHA}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-number "${BUILD_NUMBER}" \
+            --version "${APP_VERSION}" \
+            --built-at "${BUILT_AT}" \
+            --android-signing "${ANDROID_SIGNING}"
+
+      - name: Upload staged downloads manifest artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: downloads-manifest
+          path: dist-downloads-manifest
+          retention-days: 1
+
+      - name: Publish rolling latest release on peteclodi/3d-planner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.ci.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.ci.outputs.build_number }}
+          BUILT_AT: ${{ needs.ci.outputs.built_at }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          TITLE="3D Room Scanner v${APP_VERSION} (${SHORT_SHA})"
+          NOTES="Automated Android ARCore Room Scanner APK build from commit ${SHORT_SHA} (Build #${BUILD_NUMBER}, built ${BUILT_AT}). Browse with install guide and SHA-256 checksums at https://three-d-planner-c9d93.web.app/downloads"
+          if gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload latest dist-downloads/* --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit latest --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" --notes "${NOTES}" --latest
+          else
+            gh release create latest dist-downloads/* --repo "${GITHUB_REPOSITORY}" --target main --title "${TITLE}" --notes "${NOTES}" --latest
+          fi
 
   deploy-vision-solver:
     name: Deploy Cloud Run Vision Solver
     needs: ci
     if: >-
+      needs.ci.outputs.run_rust == 'true' &&
       github.ref == 'refs/heads/main' &&
       vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
       vars.GCP_DEPLOY_SERVICE_ACCOUNT != ''
@@ -49,42 +124,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-
-      - name: Check whether vision solver changed
-        id: solver_diff
-        env:
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-          GITHUB_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            echo "deploy_solver=true" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-          if git diff --name-only "${PUSH_BEFORE_SHA}" "${GITHUB_SHA}" 2>/dev/null | grep -q '^services/room-vision-solver/'; then
-            echo "deploy_solver=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "deploy_solver=false" >> "${GITHUB_OUTPUT}"
-          fi
 
       - name: Authenticate to Google Cloud via OIDC/WIF
-        if: steps.solver_diff.outputs.deploy_solver == 'true'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Setup Google Cloud CLI
-        if: steps.solver_diff.outputs.deploy_solver == 'true'
         uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
         with:
           project_id: three-d-planner-c9d93
 
       - name: Deploy room-vision-solver to Cloud Run
-        if: steps.solver_diff.outputs.deploy_solver == 'true'
         run: |
           gcloud run deploy room-vision-solver \
             --source services/room-vision-solver \
@@ -98,18 +150,18 @@ jobs:
             --set-env-vars "FIREBASE_PROJECT_NUMBER=1066749991133,GEMINI_MODEL=gemini-3-flash-preview,ALLOW_UNVERIFIED_LOCAL_DEV=false"
 
       - name: Smoke check Cloud Run healthz
-        if: steps.solver_diff.outputs.deploy_solver == 'true'
         run: |
           SERVICE_URL="$(gcloud run services describe room-vision-solver --project three-d-planner-c9d93 --region us-central1 --format='value(status.url)')"
           curl -fsS "${SERVICE_URL}/api/vision/healthz" | grep -q '"status":"ok"'
 
   deploy:
     name: Deploy Firebase Hosting
-    needs: [ci, deploy-vision-solver]
+    needs: [ci, publish-android-release, deploy-vision-solver]
     if: >-
       always() &&
       !cancelled() &&
       needs.ci.result == 'success' &&
+      (needs.publish-android-release.result == 'success' || needs.publish-android-release.result == 'skipped') &&
       (needs.deploy-vision-solver.result == 'success' || needs.deploy-vision-solver.result == 'skipped') &&
       github.ref == 'refs/heads/main' &&
       vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
@@ -143,11 +195,22 @@ jobs:
           path: dist
 
       - name: Build production bundle (fallback)
+        env:
+          APP_VERSION: ${{ needs.ci.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.ci.outputs.build_number }}
+          BUILT_AT: ${{ needs.ci.outputs.built_at }}
         run: |
           if [[ ! -f dist/index.html ]]; then
             npm ci
             npm run build
           fi
+
+      - name: Overlay freshly published downloads manifest
+        if: needs.publish-android-release.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: downloads-manifest
+          path: dist/downloads
 
       - name: Write Bug Smasher runtime config
         env:

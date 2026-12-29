@@ -531,3 +531,78 @@ test('imports a room scan via 6-char handoff code, previews 3D ghost overlay, ap
 
   expect(errors).toEqual([]);
 });
+
+test('downloads page renders release manifest, APK link, SHA-256 checksums, and passes axe WCAG 2.2 AA', async ({
+  page,
+}) => {
+  const errors = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  const mockSha = 'a1b2c3d4'.repeat(8);
+  await page.route('**/downloads/manifest.json*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 1,
+        appVersion: '1.0.25',
+        commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        shortSha: 'abcdef1',
+        builtAt: '2026-12-29T13:00:00Z',
+        runId: '987654',
+        androidSigningMode: 'debug',
+        runUrl: 'https://github.com/peteclodi/3d-planner/releases/tag/latest',
+        artifacts: [
+          {
+            id: 'android-room-scanner-apk',
+            platform: 'android',
+            format: 'apk',
+            label: 'ARCore Room Scanner APK',
+            filename: '3d-planner-room-scanner-android.apk',
+            url: 'https://github.com/peteclodi/3d-planner/releases/download/latest/3d-planner-room-scanner-android.apk',
+            arch: 'arm64-v8a / armeabi-v7a / x86_64',
+            contentType: 'application/vnd.android.package-archive',
+            sizeBytes: 19_922_944,
+            sha256: mockSha,
+            recommended: true,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/downloads/');
+  await expect(page.locator('#release-pill')).toContainText('v1.0.25');
+  await expect(page.locator('#release-pill')).toContainText('abcdef1');
+  await expect(page.locator('#btn-download-apk')).toHaveAttribute(
+    'href',
+    'https://github.com/peteclodi/3d-planner/releases/download/latest/3d-planner-room-scanner-android.apk'
+  );
+  await expect(page.locator('#apk-size')).toContainText('19.0 MB');
+  await expect(page.locator('#checksum-list')).toContainText(mockSha);
+
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate((t) => {
+      document.documentElement.setAttribute('data-theme', t);
+    }, theme);
+    await page.evaluate(() =>
+      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(
+      axe.violations,
+      `downloads page axe (${theme}): ${JSON.stringify(
+        axe.violations.map((v) => ({
+          id: v.id,
+          impact: v.impact,
+          nodes: v.nodes.map((n) => n.target),
+        }))
+      )}`
+    ).toEqual([]);
+  }
+
+  expect(errors).toEqual([]);
+});

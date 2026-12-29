@@ -22,6 +22,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.ar.core.ArCoreApk
 import com.threedplanner.roomscanner.ar.ArRoomSessionManager
+import com.threedplanner.roomscanner.data.AppUpdateManager
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.security.CompositeAppCheckTokenProvider
 import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
@@ -63,17 +64,19 @@ class MainActivity : ComponentActivity() {
       playIntegrityProvider
     }
     val apiClient = VisionApiClient(tokenProvider = tokenProvider)
+    val updateManager = AppUpdateManager(applicationContext)
 
     viewModel = ViewModelProvider(
       this,
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-          WallScanViewModel(apiClient) as T
+          WallScanViewModel(apiClient, updateManager) as T
       },
     )[WallScanViewModel::class.java]
 
     viewModel.setCameraPermissionGranted(hasCameraPermission())
+    viewModel.checkForAppUpdate()
 
     lifecycleScope.launch {
       arSessionManager.telemetry.collect { telemetry ->
@@ -132,6 +135,30 @@ class MainActivity : ComponentActivity() {
           onShowSettings = viewModel::setShowSettingsDialog,
           onUpdateServerUrl = viewModel::updateServerBaseUrl,
           onCheckHealth = viewModel::checkServerHealth,
+          onCheckForUpdate = viewModel::checkForAppUpdate,
+          onInstallUpdate = {
+            if (uiState.appUpdate.status == com.threedplanner.roomscanner.data.AppUpdateStatus.READY_TO_INSTALL) {
+              val launched = updateManager.launchInstaller(this@MainActivity)
+              if (!launched) {
+                Toast.makeText(
+                  this@MainActivity,
+                  "Allow 'Install unknown apps' to finish updating.",
+                  Toast.LENGTH_LONG,
+                ).show()
+              }
+            } else {
+              viewModel.downloadAndInstallAppUpdate {
+                val launched = updateManager.launchInstaller(this@MainActivity)
+                if (!launched) {
+                  Toast.makeText(
+                    this@MainActivity,
+                    "Allow 'Install unknown apps' to finish updating.",
+                    Toast.LENGTH_LONG,
+                  ).show()
+                }
+              }
+            }
+          },
           onDismissError = viewModel::dismissError,
         )
       }

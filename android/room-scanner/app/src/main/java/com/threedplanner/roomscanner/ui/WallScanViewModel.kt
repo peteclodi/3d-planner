@@ -7,6 +7,9 @@ import com.threedplanner.roomscanner.ar.ArTelemetryState
 import com.threedplanner.roomscanner.ar.DepthFrameEncoder
 import com.threedplanner.roomscanner.ar.DepthWarmupStatus
 import com.threedplanner.roomscanner.ar.SynchronizedArCapture
+import com.threedplanner.roomscanner.data.AppUpdateManager
+import com.threedplanner.roomscanner.data.AppUpdateState
+import com.threedplanner.roomscanner.data.AppUpdateStatus
 import com.threedplanner.roomscanner.data.RoomVisionApi
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.model.HandoffResponse
@@ -61,6 +64,7 @@ data class WallScanUiState(
   val statusMessage: String? = null,
   val errorMessage: String? = null,
   val showSettingsDialog: Boolean = false,
+  val appUpdate: AppUpdateState = AppUpdateState(),
 ) {
   val parsedRoomDims: RoomDimsIn?
     get() {
@@ -115,6 +119,7 @@ data class WallScanUiState(
 
 class WallScanViewModel(
   private val apiClient: RoomVisionApi,
+  private val updateManager: AppUpdateManager? = null,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(WallScanUiState())
@@ -439,6 +444,69 @@ class WallScanViewModel(
             it.copy(errorMessage = error.message ?: "Health check failed.")
           }
         }
+    }
+  }
+
+  fun checkForAppUpdate() {
+    val manager = updateManager ?: return
+    _uiState.update {
+      it.copy(
+        appUpdate = it.appUpdate.copy(
+          status = AppUpdateStatus.CHECKING,
+          message = "Checking for updates…",
+        ),
+      )
+    }
+    viewModelScope.launch {
+      val next = manager.checkForUpdate()
+      _uiState.update { it.copy(appUpdate = next) }
+    }
+  }
+
+  fun downloadAndInstallAppUpdate(onReadyToInstall: () -> Unit) {
+    val manager = updateManager ?: return
+    val artifact = _uiState.value.appUpdate.availableArtifact ?: return
+    _uiState.update {
+      it.copy(
+        appUpdate = it.appUpdate.copy(
+          status = AppUpdateStatus.DOWNLOADING,
+          downloadProgress = 0f,
+          message = "Downloading v${it.appUpdate.availableVersion}…",
+        ),
+      )
+    }
+    viewModelScope.launch {
+      manager.downloadVerifiedUpdate(artifact) { progress ->
+        _uiState.update { current ->
+          current.copy(
+            appUpdate = current.appUpdate.copy(
+              status = AppUpdateStatus.DOWNLOADING,
+              downloadProgress = progress,
+            ),
+          )
+        }
+      }.onSuccess {
+        _uiState.update { current ->
+          current.copy(
+            appUpdate = current.appUpdate.copy(
+              status = AppUpdateStatus.READY_TO_INSTALL,
+              downloadProgress = 1f,
+              message = "Verified SHA-256. Ready to install.",
+            ),
+          )
+        }
+        onReadyToInstall()
+      }.onFailure { err ->
+        _uiState.update { current ->
+          current.copy(
+            appUpdate = current.appUpdate.copy(
+              status = AppUpdateStatus.ERROR,
+              downloadProgress = 0f,
+              message = err.message ?: "Update download failed.",
+            ),
+          )
+        }
+      }
     }
   }
 }

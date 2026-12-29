@@ -11,10 +11,57 @@ val visionApiBaseUrl: String =
     ?.takeIf { it.isNotEmpty() }
     ?: "https://three-d-planner-c9d93.web.app"
 
+val appVersionProp: String =
+  (project.findProperty("appVersion") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "1.0.1"
+
+val versionCodeProp: Int =
+  (project.findProperty("versionCode") as? String)
+    ?.trim()
+    ?.toIntOrNull()
+    ?.takeIf { it > 0 }
+    ?: 1
+
+val commitShaProp: String =
+  (project.findProperty("commitSha") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "dev"
+
+val buildNumberProp: String =
+  (project.findProperty("buildNumber") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "0"
+
+val builtAtProp: String =
+  (project.findProperty("builtAt") as? String)
+    ?.trim()
+    ?: ""
+
+val manifestUrlProp: String =
+  (project.findProperty("manifestUrl") as? String)
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: "https://three-d-planner-c9d93.web.app/downloads/manifest.json"
+
 val debugAppCheckToken: String =
   (project.findProperty("debugAppCheckToken") as? String)
     ?.trim()
     ?: ""
+
+val releaseKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword: String? = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias: String? = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword: String? = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning: Boolean =
+  releaseKeystorePath != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null &&
+    file(releaseKeystorePath).isFile
 
 fun String.escapeForBuildConfig(): String =
   replace("\\", "\\\\").replace("\"", "\\\"")
@@ -27,8 +74,8 @@ android {
     applicationId = "com.threedplanner.roomscanner"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = versionCodeProp
+    versionName = appVersionProp
 
     buildConfigField(
       "String",
@@ -37,9 +84,45 @@ android {
     )
     buildConfigField(
       "String",
+      "APP_VERSION",
+      "\"${appVersionProp.escapeForBuildConfig()}\"",
+    )
+    buildConfigField(
+      "String",
+      "COMMIT_SHA",
+      "\"${commitShaProp.escapeForBuildConfig()}\"",
+    )
+    buildConfigField(
+      "String",
+      "BUILD_NUMBER",
+      "\"${buildNumberProp.escapeForBuildConfig()}\"",
+    )
+    buildConfigField(
+      "String",
+      "BUILT_AT",
+      "\"${builtAtProp.escapeForBuildConfig()}\"",
+    )
+    buildConfigField(
+      "String",
+      "DOWNLOADS_MANIFEST_URL",
+      "\"${manifestUrlProp.escapeForBuildConfig()}\"",
+    )
+    buildConfigField(
+      "String",
       "DEBUG_APP_CHECK_TOKEN",
       "\"${debugAppCheckToken.escapeForBuildConfig()}\"",
     )
+  }
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(releaseKeystorePath!!)
+        storePassword = releaseKeystorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
   }
 
   buildTypes {
@@ -49,6 +132,9 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
       proguardFiles(
         getDefaultProguardFile("proguard-android-optimize.txt"),
         "proguard-rules.pro",
