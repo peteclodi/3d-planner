@@ -27,9 +27,13 @@ import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.security.CompositeAppCheckTokenProvider
 import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
 import com.threedplanner.roomscanner.security.PlayIntegrityAppCheckProvider
+import com.threedplanner.roomscanner.ui.ScanStep
+import com.threedplanner.roomscanner.ui.WallScanUiState
 import com.threedplanner.roomscanner.ui.WallScanViewModel
 import com.threedplanner.roomscanner.ui.hud.WallScanScreen
 import com.threedplanner.roomscanner.ui.theme.RoomScannerTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -38,14 +42,13 @@ class MainActivity : ComponentActivity() {
   private lateinit var viewModel: WallScanViewModel
   private var glSurfaceView: GLSurfaceView? = null
   private var hasAttemptedArInstall: Boolean = false
+  private var isActivityResumed: Boolean = false
 
   private val cameraPermissionLauncher = registerForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
     viewModel.setCameraPermissionGranted(granted)
-    if (granted) {
-      resumeArIfReady()
-    }
+    syncArSessionState()
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,6 +87,15 @@ class MainActivity : ComponentActivity() {
       }
     }
 
+    lifecycleScope.launch {
+      viewModel.uiState
+        .map { it.currentStep to it.hasCameraPermission }
+        .distinctUntilChanged()
+        .collect {
+          syncArSessionState()
+        }
+    }
+
     setContent {
       RoomScannerTheme {
         val uiState by viewModel.uiState.collectAsState()
@@ -106,13 +118,17 @@ class MainActivity : ComponentActivity() {
           onAddTapHint = viewModel::addTapHint,
           onUndoHint = viewModel::undoLastHint,
           onProceedToCapture = {
-            if (!hasCameraPermission()) {
+            viewModel.proceedToCapture()
+            if (viewModel.uiState.value.currentStep == ScanStep.AR_CAPTURE && !hasCameraPermission()) {
               cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
-            viewModel.proceedToCapture()
-            resumeArIfReady()
           },
-          onGoToStep = viewModel::goToStep,
+          onGoToStep = { step ->
+            viewModel.goToStep(step)
+            if (viewModel.uiState.value.currentStep == ScanStep.AR_CAPTURE && !hasCameraPermission()) {
+              cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+          },
           onTriggerCapture = {
             lifecycleScope.launch {
               arSessionManager.captureWallSnapshot()
@@ -167,14 +183,14 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    isActivityResumed = true
     viewModel.setCameraPermissionGranted(hasCameraPermission())
-    if (hasCameraPermission()) {
-      resumeArIfReady()
-    }
+    syncArSessionState()
     glSurfaceView?.onResume()
   }
 
   override fun onPause() {
+    isActivityResumed = false
     glSurfaceView?.onPause()
     arSessionManager.pause()
     super.onPause()
@@ -189,15 +205,26 @@ class MainActivity : ComponentActivity() {
     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
       PackageManager.PERMISSION_GRANTED
 
+  private fun syncArSessionState(state: WallScanUiState = viewModel.uiState.value) {
+    if (isActivityResumed && state.currentStep == ScanStep.AR_CAPTURE && hasCameraPermission()) {
+      resumeArIfReady()
+    } else {
+      arSessionManager.pause()
+    }
+  }
+
   private fun resumeArIfReady() {
+    if (!hasCameraPermission()) return
     try {
       val installStatus = ArCoreApk.getInstance().requestInstall(this, !hasAttemptedArInstall)
       hasAttemptedArInstall = true
       if (installStatus == ArCoreApk.InstallStatus.INSTALLED) {
         arSessionManager.resume()
       }
-    } catch (_: Exception) {
-      arSessionManager.resume()
+    } catch (e: Exception) {
+      val detail = e.message?.takeIf { it.isNotBlank() }
+        ?: "Google Play Services for AR is unavailable or declined."
+      viewModel.reportArError(detail)
     }
   }
 
@@ -224,8 +251,16 @@ class MainActivity : ComponentActivity() {
       putExtra(Intent.EXTRA_SUBJECT, "3D Room Scan (${bundle.walls.size} walls)")
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    startActivity(
-      Intent.createChooser(shareIntent, getString(R.string.share_scan_chooser_title)),
-    )
+    runCatching {
+      startActivity(
+        Intent.createChooser(shareIntent, getString(R.string.share_scan_chooser_title)),
+      )
+    }.onFailure { error ->
+      Toast.makeText(
+        this,
+        error.message ?: "Unable to open share sheet.",
+        Toast.LENGTH_SHORT,
+      ).show()
+    }
   }
 }

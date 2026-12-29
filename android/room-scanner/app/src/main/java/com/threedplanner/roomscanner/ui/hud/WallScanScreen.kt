@@ -71,7 +71,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -586,15 +585,14 @@ private fun ArCaptureStep(
   onSetForcePhotoOnly: (Boolean) -> Unit,
   onTriggerCapture: () -> Unit,
 ) {
-  val context = LocalContext.current
   val telemetry = state.arTelemetry
 
   Box(modifier = Modifier.fillMaxSize()) {
     if (state.hasCameraPermission) {
       AndroidView(
         modifier = Modifier.fillMaxSize(),
-        factory = {
-          GLSurfaceView(context).apply {
+        factory = { viewContext ->
+          GLSurfaceView(viewContext).apply {
             preserveEGLContextOnPause = true
             setEGLContextClientVersion(2)
             setEGLConfigChooser(8, 8, 8, 8, 16, 0)
@@ -603,7 +601,10 @@ private fun ArCaptureStep(
             onAttachGlSurfaceView(this)
           }
         },
-        onRelease = { onAttachGlSurfaceView(null) },
+        onRelease = { view ->
+          view.onPause()
+          onAttachGlSurfaceView(null)
+        },
       )
     } else {
       Box(

@@ -206,7 +206,19 @@ class WallScanViewModel(
   }
 
   fun updateArTelemetry(telemetry: ArTelemetryState) {
-    _uiState.update { it.copy(arTelemetry = telemetry) }
+    _uiState.update { current ->
+      val newError = telemetry.lastError?.takeIf { it.isNotBlank() && it != current.arTelemetry.lastError }
+      current.copy(
+        arTelemetry = telemetry,
+        errorMessage = newError ?: current.errorMessage,
+      )
+    }
+  }
+
+  fun reportArError(message: String) {
+    val clean = message.trim()
+    if (clean.isEmpty()) return
+    _uiState.update { it.copy(errorMessage = clean) }
   }
 
   fun updateDfmWarmupForTesting(warmup: DepthWarmupStatus, rawDepthSupported: Boolean = true) {

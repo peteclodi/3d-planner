@@ -1,16 +1,21 @@
 package com.threedplanner.roomscanner.ar
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.hardware.display.DisplayManager
 import android.media.Image
 import android.opengl.Matrix
 import android.os.Build
+import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
@@ -126,7 +131,12 @@ class ArRoomSessionManager(
   private var session: Session? = null
 
   @Volatile
+  private var isSessionResumed: Boolean = false
+
+  @Volatile
   private var cameraTextureId: Int = -1
+
+  private var attachedTextureId: Int = -1
 
   @Volatile
   private var viewportWidth: Int = 1080
@@ -149,13 +159,25 @@ class ArRoomSessionManager(
   val telemetry: StateFlow<ArTelemetryState> = _telemetry.asStateFlow()
 
   fun resume(): Boolean = synchronized(sessionLock) {
+    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) !=
+      PackageManager.PERMISSION_GRANTED
+    ) {
+      isSessionResumed = false
+      _telemetry.value = _telemetry.value.copy(
+        isSessionActive = false,
+        lastError = "Camera permission is required for AR capture.",
+      )
+      return false
+    }
+
     try {
-      val current = session ?: createAndConfigureSession().also { session = it }
-      if (cameraTextureId >= 0) {
-        current.setCameraTextureName(cameraTextureId)
+      val current = session ?: createAndConfigureSession().also {
+        session = it
+        attachedTextureId = -1
       }
       current.setDisplayGeometry(currentDisplayRotation(), viewportWidth, viewportHeight)
       current.resume()
+      isSessionResumed = true
       _telemetry.value = _telemetry.value.copy(
         isSessionActive = true,
         isRawDepthSupported = rawDepthSupported,
@@ -163,34 +185,53 @@ class ArRoomSessionManager(
       )
       true
     } catch (e: UnavailableException) {
+      isSessionResumed = false
       _telemetry.value = _telemetry.value.copy(
         isSessionActive = false,
         lastError = "ARCore unavailable on this device: ${e.message ?: e::class.simpleName}",
       )
       false
     } catch (e: CameraNotAvailableException) {
+      isSessionResumed = false
       _telemetry.value = _telemetry.value.copy(
         isSessionActive = false,
         lastError = "Camera unavailable: ${e.message ?: "in use by another app"}",
+      )
+      false
+    } catch (e: SecurityException) {
+      isSessionResumed = false
+      _telemetry.value = _telemetry.value.copy(
+        isSessionActive = false,
+        lastError = "Camera permission denied: ${e.message ?: "grant camera access in Settings"}",
+      )
+      false
+    } catch (e: RuntimeException) {
+      isSessionResumed = false
+      _telemetry.value = _telemetry.value.copy(
+        isSessionActive = false,
+        lastError = "ARCore failed to start: ${e.message ?: e::class.simpleName}",
       )
       false
     }
   }
 
   fun pause() = synchronized(sessionLock) {
+    isSessionResumed = false
     try {
       session?.pause()
-    } catch (_: IllegalStateException) {
-      // Session already closed or paused.
+    } catch (_: Exception) {
+      // Session already closed, paused, or in a transient error state.
     }
     _telemetry.value = _telemetry.value.copy(isSessionActive = false)
   }
 
   fun close() = synchronized(sessionLock) {
+    isSessionResumed = false
+    attachedTextureId = -1
     pendingCapture.getAndSet(null)?.complete(Result.failure(IllegalStateException("AR session closed.")))
     try {
       session?.close()
-    } catch (_: IllegalStateException) {
+    } catch (_: Exception) {
       // Safe close guard.
     }
     session = null
@@ -198,14 +239,15 @@ class ArRoomSessionManager(
   }
 
   fun attachCameraTexture(textureId: Int) = synchronized(sessionLock) {
+    if (cameraTextureId != textureId) {
+      attachedTextureId = -1
+    }
     cameraTextureId = textureId
-    session?.setCameraTextureName(textureId)
   }
 
   fun onViewportChanged(width: Int, height: Int) = synchronized(sessionLock) {
     viewportWidth = width.coerceAtLeast(1)
     viewportHeight = height.coerceAtLeast(1)
-    session?.setDisplayGeometry(currentDisplayRotation(), viewportWidth, viewportHeight)
   }
 
   /**
@@ -228,9 +270,17 @@ class ArRoomSessionManager(
   /**
    * Advances ARCore once per GL draw call and throttles telemetry/depth analysis.
    */
-  fun updateFrameOnGlThread(): Frame? {
-    val activeSession = synchronized(sessionLock) { session } ?: return null
+  fun updateFrameOnGlThread(): Frame? = synchronized(sessionLock) {
+    val activeSession = session ?: return null
+    if (!isSessionResumed || cameraTextureId < 0) {
+      return null
+    }
+
     val frame = try {
+      if (attachedTextureId != cameraTextureId) {
+        activeSession.setCameraTextureName(cameraTextureId)
+        attachedTextureId = cameraTextureId
+      }
       activeSession.setDisplayGeometry(currentDisplayRotation(), viewportWidth, viewportHeight)
       activeSession.update()
     } catch (_: CameraNotAvailableException) {
@@ -248,7 +298,11 @@ class ArRoomSessionManager(
 
     if (nowMs - lastTelemetryEmitMs >= TELEMETRY_INTERVAL_MS) {
       lastTelemetryEmitMs = nowMs
-      emitTelemetry(activeSession, frame, nowMs)
+      try {
+        emitTelemetry(activeSession, frame, nowMs)
+      } catch (_: Throwable) {
+        // Never allow telemetry exceptions on GLThread to terminate the process.
+      }
     }
 
     return frame
@@ -298,31 +352,35 @@ class ArRoomSessionManager(
       lastDepthSampleMs = nowMs
       try {
         frame.acquireRawDepthConfidenceImage().use { confidenceImage ->
-          val plane = confidenceImage.planes[0]
-          val packed = DepthFrameEncoder.packConfidenceBytes(
-            confidenceBuffer = plane.buffer,
-            width = confidenceImage.width,
-            height = confidenceImage.height,
-            rowStride = plane.rowStride,
-            pixelStride = plane.pixelStride,
-          )
-          warmup = DepthFrameEncoder.evaluateDfmWarmup(
-            confidenceBytes = packed,
-            width = confidenceImage.width,
-            height = confidenceImage.height,
-            rowStride = confidenceImage.width,
-            pixelStride = 1,
-          )
-          heatmap = DepthFrameEncoder.buildHeatmapGrid(
-            confidenceBytes = packed,
-            width = confidenceImage.width,
-            height = confidenceImage.height,
-            gridCols = HEATMAP_COLS,
-            gridRows = HEATMAP_ROWS,
-          )
+          if (confidenceImage.planes.isNotEmpty()) {
+            val plane = confidenceImage.planes[0]
+            val packed = DepthFrameEncoder.packConfidenceBytes(
+              confidenceBuffer = plane.buffer,
+              width = confidenceImage.width,
+              height = confidenceImage.height,
+              rowStride = plane.rowStride,
+              pixelStride = plane.pixelStride,
+            )
+            warmup = DepthFrameEncoder.evaluateDfmWarmup(
+              confidenceBytes = packed,
+              width = confidenceImage.width,
+              height = confidenceImage.height,
+              rowStride = confidenceImage.width,
+              pixelStride = 1,
+            )
+            heatmap = DepthFrameEncoder.buildHeatmapGrid(
+              confidenceBytes = packed,
+              width = confidenceImage.width,
+              height = confidenceImage.height,
+              gridCols = HEATMAP_COLS,
+              gridRows = HEATMAP_ROWS,
+            )
+          }
         }
       } catch (_: NotYetAvailableException) {
         // Expected during initial DfM warmup frames before baseline parallax accrues.
+      } catch (_: Throwable) {
+        // Guard against transient ARCore depth errors on GLThread.
       }
     }
 
@@ -345,29 +403,54 @@ class ArRoomSessionManager(
     frame: Frame,
     deferred: CompletableDeferred<Result<SynchronizedArCapture>>,
   ) {
-    val camera = frame.camera
-    val intrinsics = camera.imageIntrinsics
-    val focal = intrinsics.focalLength
-    val principal = intrinsics.principalPoint
-    val imgDims = intrinsics.imageDimensions
-    val pose = camera.pose
-    val (pitchDeg, rollDeg) = DepthFrameEncoder.computeGravityPitchRollDeg(
-      qx = pose.qx(),
-      qy = pose.qy(),
-      qz = pose.qz(),
-      qw = pose.qw(),
-    )
-
+    val baseFocalX: Double
+    val baseFocalY: Double
+    val basePrincipalX: Double
+    val basePrincipalY: Double
+    val baseImgW: Int
+    val baseImgH: Int
+    val poseDto: CameraPoseDto
     val rgbNv21: ByteArray
     val rgbWidth: Int
     val rgbHeight: Int
+
     try {
+      val camera = frame.camera
+      val intrinsics = camera.imageIntrinsics
+      val focal = intrinsics.focalLength
+      val principal = intrinsics.principalPoint
+      val imgDims = intrinsics.imageDimensions
+      val pose = camera.pose
+      val (pitchDeg, rollDeg) = DepthFrameEncoder.computeGravityPitchRollDeg(
+        qx = pose.qx(),
+        qy = pose.qy(),
+        qz = pose.qz(),
+        qw = pose.qw(),
+      )
+      poseDto = CameraPoseDto(
+        tx = pose.tx().toDouble(),
+        ty = pose.ty().toDouble(),
+        tz = pose.tz().toDouble(),
+        qx = pose.qx().toDouble(),
+        qy = pose.qy().toDouble(),
+        qz = pose.qz().toDouble(),
+        qw = pose.qw().toDouble(),
+        pitchDeg = pitchDeg,
+        rollDeg = rollDeg,
+      )
+      baseFocalX = focal[0].toDouble()
+      baseFocalY = focal[1].toDouble()
+      basePrincipalX = principal[0].toDouble()
+      basePrincipalY = principal[1].toDouble()
+      baseImgW = imgDims[0].coerceAtLeast(1)
+      baseImgH = imgDims[1].coerceAtLeast(1)
+
       frame.acquireCameraImage().use { image ->
         rgbWidth = image.width
         rgbHeight = image.height
         rgbNv21 = yuv420888ToNv21(image)
       }
-    } catch (e: NotYetAvailableException) {
+    } catch (_: NotYetAvailableException) {
       deferred.complete(Result.failure(IllegalStateException("Camera image not yet available. Hold steady and retry.")))
       return
     } catch (e: Throwable) {
@@ -384,59 +467,49 @@ class ArRoomSessionManager(
     if (rawDepthSupported) {
       try {
         frame.acquireRawDepthImage16Bits().use { depthImg ->
-          val plane = depthImg.planes[0]
-          depthWidth = depthImg.width
-          depthHeight = depthImg.height
-          rawDepthBytes = DepthFrameEncoder.packRawDepth16Le(
-            depthBuffer = plane.buffer,
-            width = depthImg.width,
-            height = depthImg.height,
-            rowStride = plane.rowStride,
-            pixelStride = plane.pixelStride,
-          )
+          if (depthImg.planes.isNotEmpty()) {
+            val plane = depthImg.planes[0]
+            depthWidth = depthImg.width
+            depthHeight = depthImg.height
+            rawDepthBytes = DepthFrameEncoder.packRawDepth16Le(
+              depthBuffer = plane.buffer,
+              width = depthImg.width,
+              height = depthImg.height,
+              rowStride = plane.rowStride,
+              pixelStride = plane.pixelStride,
+            )
+          }
         }
         frame.acquireRawDepthConfidenceImage().use { confImg ->
-          val plane = confImg.planes[0]
-          val packedConf = DepthFrameEncoder.packConfidenceBytes(
-            confidenceBuffer = plane.buffer,
-            width = confImg.width,
-            height = confImg.height,
-            rowStride = plane.rowStride,
-            pixelStride = plane.pixelStride,
-          )
-          confidenceBytes = packedConf
-          coverageRatio = DepthFrameEncoder.evaluateDfmWarmup(
-            confidenceBytes = packedConf,
-            width = confImg.width,
-            height = confImg.height,
-            rowStride = confImg.width,
-            pixelStride = 1,
-          ).coverageRatio
+          if (confImg.planes.isNotEmpty()) {
+            val plane = confImg.planes[0]
+            val packedConf = DepthFrameEncoder.packConfidenceBytes(
+              confidenceBuffer = plane.buffer,
+              width = confImg.width,
+              height = confImg.height,
+              rowStride = plane.rowStride,
+              pixelStride = plane.pixelStride,
+            )
+            confidenceBytes = packedConf
+            coverageRatio = DepthFrameEncoder.evaluateDfmWarmup(
+              confidenceBytes = packedConf,
+              width = confImg.width,
+              height = confImg.height,
+              rowStride = confImg.width,
+              pixelStride = 1,
+            ).coverageRatio
+          }
         }
       } catch (_: NotYetAvailableException) {
+        rawDepthBytes = null
+        confidenceBytes = null
+      } catch (_: Throwable) {
         rawDepthBytes = null
         confidenceBytes = null
       }
     }
 
     val cornersNormalized = _telemetry.value.wallCornersNormalized
-    val poseDto = CameraPoseDto(
-      tx = pose.tx().toDouble(),
-      ty = pose.ty().toDouble(),
-      tz = pose.tz().toDouble(),
-      qx = pose.qx().toDouble(),
-      qy = pose.qy().toDouble(),
-      qz = pose.qz().toDouble(),
-      qw = pose.qw().toDouble(),
-      pitchDeg = pitchDeg,
-      rollDeg = rollDeg,
-    )
-    val baseFocalX = focal[0].toDouble()
-    val baseFocalY = focal[1].toDouble()
-    val basePrincipalX = principal[0].toDouble()
-    val basePrincipalY = principal[1].toDouble()
-    val baseImgW = imgDims[0].coerceAtLeast(1)
-    val baseImgH = imgDims[1].coerceAtLeast(1)
 
     // Encode EXIF-free JPEG & downscale off the GL thread to prevent dropped frames.
     scope.launch {
@@ -523,21 +596,13 @@ class ArRoomSessionManager(
     return projected
   }
 
-  @Suppress("DEPRECATION")
-  private fun currentDisplayRotation(): Int {
-    val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      context.display?.rotation ?: wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
-    } else {
-      wm?.defaultDisplay?.rotation ?: Surface.ROTATION_0
-    }
-  }
+  private fun currentDisplayRotation(): Int = resolveDisplayRotation(context)
 
   private fun yuv420888ToNv21(image: Image): ByteArray {
     val width = image.width
     val height = image.height
     val ySize = width * height
-    val uvSize = ySize / 2
+    val uvSize = ((width + 1) / 2) * ((height + 1) / 2) * 2
     val nv21 = ByteArray(ySize + uvSize)
 
     val yPlane = image.planes[0]
@@ -548,11 +613,20 @@ class ArRoomSessionManager(
     val uBuffer = uPlane.buffer.duplicate()
     val vBuffer = vPlane.buffer.duplicate()
 
+    val yLimit = yBuffer.limit()
+    val uLimit = uBuffer.limit()
+    val vLimit = vBuffer.limit()
+
     var outIdx = 0
     for (row in 0 until height) {
       val rowOffset = row * yPlane.rowStride
       for (col in 0 until width) {
-        nv21[outIdx++] = yBuffer.get(rowOffset + col * yPlane.pixelStride)
+        val srcIdx = rowOffset + col * yPlane.pixelStride
+        if (srcIdx in 0 until yLimit && outIdx < nv21.size) {
+          nv21[outIdx++] = yBuffer.get(srcIdx)
+        } else if (outIdx < nv21.size) {
+          nv21[outIdx++] = 0
+        }
       }
     }
 
@@ -562,8 +636,14 @@ class ArRoomSessionManager(
       val vRowOffset = row * vPlane.rowStride
       val uRowOffset = row * uPlane.rowStride
       for (col in 0 until chromaWidth) {
-        nv21[outIdx++] = vBuffer.get(vRowOffset + col * vPlane.pixelStride)
-        nv21[outIdx++] = uBuffer.get(uRowOffset + col * uPlane.pixelStride)
+        val vIdx = vRowOffset + col * vPlane.pixelStride
+        val uIdx = uRowOffset + col * uPlane.pixelStride
+        if (outIdx < nv21.size) {
+          nv21[outIdx++] = if (vIdx in 0 until vLimit) vBuffer.get(vIdx) else 128.toByte()
+        }
+        if (outIdx < nv21.size) {
+          nv21[outIdx++] = if (uIdx in 0 until uLimit) uBuffer.get(uIdx) else 128.toByte()
+        }
       }
     }
     return nv21
@@ -614,5 +694,42 @@ class ArRoomSessionManager(
     private const val HEATMAP_COLS = 20
     private const val HEATMAP_ROWS = 15
     private const val JPEG_QUALITY = 88
+
+    internal fun resolveDisplayRotationFromValues(
+      displayManagerRotation: Int?,
+      fallbackContextRotation: () -> Int?,
+    ): Int {
+      if (displayManagerRotation != null) {
+        return displayManagerRotation
+      }
+      return try {
+        fallbackContextRotation() ?: Surface.ROTATION_0
+      } catch (_: UnsupportedOperationException) {
+        Surface.ROTATION_0
+      } catch (_: Throwable) {
+        Surface.ROTATION_0
+      }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun resolveDisplayRotation(context: Context): Int {
+      val displayManagerRotation = try {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+      } catch (_: Throwable) {
+        null
+      }
+      return resolveDisplayRotationFromValues(
+        displayManagerRotation = displayManagerRotation,
+        fallbackContextRotation = {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            context.display?.rotation
+          } else {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            wm?.defaultDisplay?.rotation
+          }
+        },
+      )
+    }
   }
 }

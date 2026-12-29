@@ -170,7 +170,7 @@ class AppUpdateManager(
         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
         Uri.parse("package:${activityContext.packageName}"),
       ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-      activityContext.startActivity(settingsIntent)
+      runCatching { activityContext.startActivity(settingsIntent) }
       return false
     }
 
@@ -181,7 +181,9 @@ class AppUpdateManager(
       addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    activityContext.startActivity(installIntent)
-    return true
+    return runCatching {
+      activityContext.startActivity(installIntent)
+      true
+    }.getOrDefault(false)
   }
 }
