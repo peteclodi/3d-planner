@@ -254,7 +254,7 @@ test('supports inline editable sliders, configurable glass block window, and sol
     await page.selectOption('#theme-select', theme);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await page.evaluate(() =>
-      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
     );
     const axe = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -321,7 +321,7 @@ test('labels Closet/Entry doors, configures glass block layout & block sizes, dr
     await page.selectOption('#theme-select', theme);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await page.evaluate(() =>
-      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
     );
     const axe = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -360,7 +360,7 @@ test('toggles entry and closet doors open/closed for the closet easter egg', asy
     await page.selectOption('#theme-select', theme);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await page.evaluate(() =>
-      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
     );
     const axe = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -480,7 +480,7 @@ test('imports a room scan via 6-char handoff code, previews 3D ghost overlay, ap
     document.documentElement.setAttribute('data-theme', 'dark');
   });
   await page.evaluate(() =>
-    Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
   );
   const darkAxe = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -501,7 +501,7 @@ test('imports a room scan via 6-char handoff code, previews 3D ghost overlay, ap
     document.documentElement.setAttribute('data-theme', 'light');
   });
   await page.evaluate(() =>
-    Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
   );
   const lightAxe = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
@@ -587,7 +587,7 @@ test('downloads page renders release manifest, APK link, SHA-256 checksums, and 
       document.documentElement.setAttribute('data-theme', t);
     }, theme);
     await page.evaluate(() =>
-      Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
     );
     const axe = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
