@@ -365,6 +365,49 @@ export class PlannerStore {
   }
 
   /**
+   * Applies a partial allow-listed room configuration patch atomically,
+   * preserving existing values for omitted keys and enforcing geometric invariants.
+   * @param {Record<string, unknown>} patch
+   */
+  applyRoomConfigPatch(patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return;
+    }
+    const merged = { ...this.roomConfig };
+    /** @type {Record<string, unknown>} */
+    const mutable = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (merged));
+    let changed = false;
+    /** @type {string[]} */
+    const gbKeys = [];
+    for (const [key, value] of Object.entries(patch)) {
+      if (!isRoomConfigKey(key)) {
+        continue;
+      }
+      const nextVal = sanitizeRoomConfigValue(key, value);
+      if (mutable[key] !== nextVal) {
+        mutable[key] = nextVal;
+        changed = true;
+      }
+      if (key.startsWith('gb')) {
+        gbKeys.push(key);
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    for (const gbKey of gbKeys) {
+      syncGlassBlockConfig(merged, gbKey);
+    }
+    this.roomConfig = normalizeRoomConfigInvariants(merged);
+    const itemsMoved = this.reclampAllFurniture();
+    this.emit(StoreEvent.ROOM_CHANGED);
+    if (itemsMoved) {
+      this.emit(StoreEvent.FURNITURE_CHANGED);
+    }
+    this.recomputeWarnings();
+  }
+
+  /**
    * Replaces the full room configuration with sanitized values.
    * @param {Record<string, unknown>} cfg
    */

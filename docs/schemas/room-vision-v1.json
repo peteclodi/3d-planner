@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://three-d-planner-c9d93.web.app/schemas/room-vision-v1.json",
+  "title": "3D Planner Room Vision Geometry Contract v1",
+  "type": "object",
+  "required": ["schemaVersion", "sourceMode", "roomDimsIn", "walls"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "scanId": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "createdAt": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "sourceMode": {
+      "type": "string",
+      "enum": ["arcore_depth_fused", "photo_only"]
+    },
+    "deviceModel": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "roomDimsIn": {
+      "type": "object",
+      "required": ["width", "length", "ceilingH"],
+      "additionalProperties": false,
+      "properties": {
+        "width": { "type": "number", "minimum": 84, "maximum": 160 },
+        "length": { "type": "number", "minimum": 120, "maximum": 220 },
+        "ceilingH": { "type": "number", "minimum": 80, "maximum": 120 },
+        "kneeWallH": { "type": "number", "minimum": 42, "maximum": 84 }
+      }
+    },
+    "walls": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "$ref": "#/$defs/SolvedWall"
+      }
+    }
+  },
+  "$defs": {
+    "SolvedWall": {
+      "type": "object",
+      "required": [
+        "wallId",
+        "wallWidthIn",
+        "wallHeightIn",
+        "scalePxPerIn",
+        "reprojectionErrorPx",
+        "features"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "wallId": {
+          "type": "string",
+          "enum": ["north", "south", "east", "west"]
+        },
+        "wallWidthIn": { "type": "number", "minimum": 24, "maximum": 300 },
+        "wallHeightIn": { "type": "number", "minimum": 24, "maximum": 160 },
+        "scalePxPerIn": { "type": "number", "minimum": 1, "maximum": 40 },
+        "reprojectionErrorPx": { "type": "number", "minimum": 0, "maximum": 100 },
+        "depthCoverageRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+        "detectorUsed": { "type": "string", "maxLength": 64 },
+        "baseboard": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["heightIn", "confidence"],
+          "properties": {
+            "heightIn": { "type": "number", "minimum": 0, "maximum": 16 },
+            "protrusionIn": { "type": "number", "minimum": 0, "maximum": 4 },
+            "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "features": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/SolvedFeature"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "type": "string", "maxLength": 200 }
+        }
+      }
+    },
+    "SolvedFeature": {
+      "type": "object",
+      "required": ["id", "kind", "offsetIn", "widthIn", "heightIn", "bottomIn", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "baseboard",
+            "door",
+            "closet_door",
+            "door_trim",
+            "window",
+            "glass_block_window",
+            "window_trim",
+            "bookcase",
+            "radiator",
+            "furniture_box"
+          ]
+        },
+        "label": { "type": "string", "maxLength": 80 },
+        "offsetIn": { "type": "number", "minimum": 0, "maximum": 300 },
+        "widthIn": { "type": "number", "minimum": 1, "maximum": 240 },
+        "heightIn": { "type": "number", "minimum": 1, "maximum": 144 },
+        "bottomIn": { "type": "number", "minimum": 0, "maximum": 144 },
+        "depthDeltaIn": { "type": "number", "minimum": -36, "maximum": 36 },
+        "trimWidthIn": { "type": "number", "minimum": 0, "maximum": 12 },
+        "hingeSide": { "type": "string", "enum": ["left", "right"] },
+        "gridCols": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "gridRows": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  }
+}

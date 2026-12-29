@@ -73,3 +73,50 @@ Expected result: HTTP `200` on `https://three-d-planner-c9d93.web.app/` with `Ca
 - **Stale HTML / Cache Headers**: Confirm `firebase.json` keeps `Cache-Control: no-cache, no-store, must-revalidate` on `/`, `**/*.html`, `/bug-smasher-config.json`, and `/theme-init.js`.
 - **Port Collisions**: Run `make verify-ports` (`node scripts/verify-ports.mjs`) to verify `ports.json` does not collide with sibling repos.
 - **Bug Smasher Dormant**: Ensure `BUG_SMASHER_ENDPOINT` and `BUG_SMASHER_INGEST_KEY` are set in `.env.local` (or environment) and `allowedOrigins` on the Bug Smasher project includes the active origin (`https://127.0.0.1:4301`, `https://127.0.0.1:4601`, `https://three-d-planner-c9d93.web.app`).
+
+## 7. Activating Cloud Run `room-vision-solver` & Native Android Scanner
+
+### Local Development (Zero Cloud Cost — Works Immediately)
+
+1. Start the Rust solver locally on port `5004` (registered in `ports.json`):
+   ```bash
+   cd services/room-vision-solver
+   ALLOW_UNVERIFIED_LOCAL_DEV=true PORT=5004 cargo run
+   ```
+2. Start the Web app (`npm run dev` — Vite automatically proxies `/api/vision/**` to `http://127.0.0.1:5004`).
+3. Build/install the Native Android ARCore Scanner onto a connected **Pixel 10a** or **Pixel 7 Pro**:
+   ```bash
+   cd android/room-scanner
+   ./gradlew assembleDebug
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb reverse tcp:5004 tcp:5004
+   ```
+   Or share exported `.json` scan files directly into the Web app's **Import Room Scan -> Upload Scan JSON** tab (100% offline capable).
+
+### Production Cloud Run Deployment (Requires Blaze Plan on `three-d-planner-c9d93`)
+
+1. Upgrade `three-d-planner-c9d93` to Blaze and enable required APIs:
+   ```bash
+   gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com --project three-d-planner-c9d93
+   ```
+2. Deploy `room-vision-solver` to `us-central1` (`min-instances: 0` → `$0/mo` idle):
+   ```bash
+   gcloud run deploy room-vision-solver \
+     --source services/room-vision-solver \
+     --project three-d-planner-c9d93 \
+     --region us-central1 \
+     --min-instances 0 --max-instances 5 --cpu 1 --memory 512Mi \
+     --allow-unauthenticated \
+     --set-env-vars "FIREBASE_PROJECT_NUMBER=1066749991133,GEMINI_MODEL=gemini-3-flash-preview,ALLOW_UNVERIFIED_LOCAL_DEV=false"
+   ```
+   _(Optional)_ Mount `GEMINI_API_KEY` from Secret Manager to enable Gemini 3 Flash semantic feature proposals (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest`).
+3. Add the same-origin rewrite **above** the `"**"` catch-all in `firebase.json` and re-run `npm run deploy`:
+   ```json
+   {
+     "source": "/api/vision/**",
+     "run": {
+       "serviceId": "room-vision-solver",
+       "region": "us-central1"
+     }
+   }
+   ```

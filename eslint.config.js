@@ -11,6 +11,8 @@ export default [
       'vendor/**',
       'playwright-report/**',
       'test-results/**',
+      'services/**',
+      'android/**',
     ],
   },
   js.configs.recommended,

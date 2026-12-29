@@ -384,6 +384,21 @@
         </div>
 
         <div id="panel-room" class="panel-stack" role="tabpanel" aria-labelledby="tab-room" hidden>
+          <div class="glass-light scan-import-cta">
+            <div class="scan-import-cta-copy">
+              <strong class="scan-import-cta-title">Android ARCore Room Scan</strong>
+              <span class="helper-copy">Import scanned walls via 6-char code or JSON file.</span>
+            </div>
+            <button
+              type="button"
+              id="btn-import-room-scan"
+              class="btn btn-accent"
+              aria-haspopup="dialog"
+              aria-controls="scan-import-modal"
+            >
+              Import Room Scan
+            </button>
+          </div>
           <p class="helper-copy">Tweak any measurement in inches. The 3D model updates live.</p>
           <div id="room-sliders" class="slider-list"></div>
           <div class="section-divider">
@@ -566,6 +581,140 @@
         </div>
       </dl>
     </div>
+
+    <div id="scan-import-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="scan-import-modal"
+      class="glass scan-import-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="scan-import-title"
+      aria-describedby="scan-import-desc"
+      tabindex="-1"
+      hidden
+    >
+      <div class="scan-modal-header">
+        <div>
+          <h2 id="scan-import-title" class="scan-modal-title">Import Room Scan</h2>
+          <p id="scan-import-desc" class="scan-modal-subtitle">
+            Load geometry from Android ARCore scanner via 6-character code or JSON file.
+          </p>
+        </div>
+        <button
+          type="button"
+          id="btn-close-scan-modal"
+          class="btn btn-compact glass-light"
+          aria-label="Close import room scan dialog"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="scan-modal-tabs" role="tablist" aria-label="Room scan import source">
+        <button
+          type="button"
+          id="scan-tab-code"
+          class="tab-btn"
+          role="tab"
+          aria-selected="true"
+          aria-controls="scan-panel-code"
+          data-scan-tab="code"
+        >
+          Android Scan Code
+        </button>
+        <button
+          type="button"
+          id="scan-tab-json"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="scan-panel-json"
+          tabindex="-1"
+          data-scan-tab="json"
+        >
+          Upload Scan JSON
+        </button>
+      </div>
+
+      <div class="scan-modal-body scroller">
+        <div
+          id="scan-panel-code"
+          class="scan-source-panel"
+          role="tabpanel"
+          aria-labelledby="scan-tab-code"
+        >
+          <form id="scan-code-form" class="scan-code-form" novalidate>
+            <label class="field-label scan-code-label" for="scan-handoff-code">
+              6-Character Handoff Code
+              <input
+                id="scan-handoff-code"
+                type="text"
+                inputmode="text"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="8"
+                placeholder="e.g. AB3K7M"
+                class="text-input scan-code-input"
+                aria-describedby="scan-code-hint"
+              />
+            </label>
+            <button type="submit" id="btn-fetch-scan" class="btn btn-primary">Fetch Scan</button>
+          </form>
+          <p id="scan-code-hint" class="helper-copy">
+            Enter the 6-character code displayed on your Android scanner. Expires after 15 minutes.
+          </p>
+        </div>
+
+        <div
+          id="scan-panel-json"
+          class="scan-source-panel"
+          role="tabpanel"
+          aria-labelledby="scan-tab-json"
+          hidden
+        >
+          <label class="field-label" for="scan-json-file">
+            Room Scan JSON File (max 256 KB)
+            <input
+              id="scan-json-file"
+              type="file"
+              accept=".json,application/json"
+              class="file-input"
+            />
+          </label>
+          <p class="helper-copy">
+            Select an offline exported room scan JSON file from the Android ARCore Room Scanner.
+          </p>
+        </div>
+
+        <div
+          id="scan-import-status"
+          class="scan-status"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
+
+        <div id="scan-review-section" class="scan-review-section" hidden></div>
+      </div>
+
+      <div class="scan-modal-footer">
+        <button
+          type="button"
+          id="btn-scan-preview"
+          class="btn glass-light"
+          aria-pressed="false"
+          disabled
+        >
+          Preview in 3D
+        </button>
+        <div class="scan-modal-footer-right">
+          <button type="button" id="btn-scan-discard" class="btn btn-danger-ghost">Discard</button>
+          <button type="button" id="btn-scan-apply" class="btn btn-primary" disabled>
+            Apply to Room
+          </button>
+        </div>
+      </div>
+    </section>
 
     <script type="module" src="/src/main.js"></script>
   </body>

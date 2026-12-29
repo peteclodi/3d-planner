@@ -395,3 +395,139 @@ test('advances the internal clock at 20x speed (1 hr / 3 min) and shows monsters
 
   expect(errors).toEqual([]);
 });
+
+test('imports a room scan via 6-char handoff code, previews 3D ghost overlay, applies to room, and passes axe WCAG 2.2 AA in dark and light themes', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.route('**/api/vision/v1/handoff/AB3K7M', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 1,
+        scanId: 'scan_e2e_ab3k7m',
+        createdAt: '2026-12-28T21:00:00Z',
+        sourceMode: 'arcore_depth_fused',
+        deviceModel: 'Pixel 10a',
+        roomDimsIn: { width: 120, length: 180, ceilingH: 96, kneeWallH: 60 },
+        walls: [
+          {
+            wallId: 'north',
+            wallWidthIn: 180,
+            wallHeightIn: 96,
+            scalePxPerIn: 10,
+            reprojectionErrorPx: 0.8,
+            depthCoverageRatio: 0.86,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.94 },
+            features: [
+              {
+                id: 'e2e_door_1',
+                kind: 'door',
+                label: 'Entry Door',
+                offsetIn: 6,
+                widthIn: 34,
+                heightIn: 80,
+                bottomIn: 0,
+                depthDeltaIn: -2.2,
+                trimWidthIn: 3,
+                hingeSide: 'right',
+                confidence: 0.93,
+              },
+              {
+                id: 'e2e_trim_1',
+                kind: 'door_trim',
+                label: 'Casing Trim',
+                offsetIn: 3,
+                widthIn: 40,
+                heightIn: 83,
+                bottomIn: 0,
+                confidence: 0.72,
+              },
+            ],
+            warnings: [],
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#room-summary')).toContainText("9.0' × 14.0'");
+
+  // Open Import Room Scan modal from Room tab
+  await page.click('#tab-room');
+  await page.click('#btn-import-room-scan');
+  await expect(page.locator('#scan-import-modal')).toBeVisible();
+
+  // Fetch mocked 6-char handoff code (normalized from lowercase with hyphen)
+  await page.fill('#scan-handoff-code', 'ab3-k7m');
+  await page.click('#btn-fetch-scan');
+
+  // Verify loaded metadata, baseboard reading, and detected features render
+  await expect(page.locator('#scan-review-section')).toBeVisible();
+  await expect(page.locator('#scan-review-section')).toContainText('Pixel 10a');
+  await expect(page.locator('#scan-review-section')).toContainText('Baseboard: 4.5" H');
+  await expect(page.locator('#scan-review-section')).toContainText('Entry Door');
+  await expect(page.locator('#scan-review-section')).toContainText('90%');
+  await expect(page.locator('#scan-review-section')).toContainText('70%');
+
+  // Audit open modal in dark theme
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  });
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+  );
+  const darkAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    darkAxe.violations,
+    `scan modal axe (dark): ${JSON.stringify(
+      darkAxe.violations.map((v) => ({
+        id: v.id,
+        impact: v.impact,
+        nodes: v.nodes.map((n) => n.target),
+      }))
+    )}`
+  ).toEqual([]);
+
+  // Audit open modal in light theme
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'light');
+  });
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+  );
+  const lightAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  expect(
+    lightAxe.violations,
+    `scan modal axe (light): ${JSON.stringify(
+      lightAxe.violations.map((v) => ({
+        id: v.id,
+        impact: v.impact,
+        nodes: v.nodes.map((n) => n.target),
+      }))
+    )}`
+  ).toEqual([]);
+
+  // Toggle 3D ghost overlay preview
+  await page.click('#btn-scan-preview');
+  await expect(page.locator('#btn-scan-preview')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#scan-import-modal')).toHaveClass(/is-previewing/);
+
+  // Apply to Room and verify room summary updates
+  await page.click('#btn-scan-apply');
+  await expect(page.locator('#scan-import-modal')).toBeHidden();
+  await expect(page.locator('#room-summary')).toContainText("10.0' × 15.0'");
+  await expect(page.locator('#slider-input-width')).toHaveValue('120');
+  await expect(page.locator('#slider-input-length')).toHaveValue('180');
+
+  expect(errors).toEqual([]);
+});

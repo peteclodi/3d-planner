@@ -1,0 +1,38 @@
+[package]
+name = "room-vision-solver"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.87"
+description = "Stateless ARCore Raw Depth + RGB sensor-fusion wall metrology solver"
+publish = false
+
+[lib]
+name = "room_vision_solver"
+path = "src/lib.rs"
+
+[[bin]]
+name = "room-vision-solver"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jsonwebtoken = "9"
+nalgebra = "0.33"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["limit"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+rsa = { version = "0.9", features = ["pem"] }

@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 /**
- * Loads frontend port configuration dynamically from `ports.json`.
- * @returns {{ port: number, aiPort: number }}
+ * Loads frontend and optional local backend port configuration dynamically from `ports.json`.
+ * @returns {{ port: number, aiPort: number, backendPort: number | undefined }}
  */
-function loadFrontendPorts() {
+function loadPortsConfig() {
   const portsPath = fileURLToPath(new URL('./ports.json', import.meta.url));
   const raw = fs.readFileSync(portsPath, 'utf8');
   const parsed = JSON.parse(raw);
@@ -21,14 +21,17 @@ function loadFrontendPorts() {
   ) {
     throw new Error('ports.json must define integer apps.frontend.port and apps.frontend.aiPort.');
   }
-  return { port: fe.port, aiPort: fe.aiPort };
+  const backendKey = typeof fe.backend === 'string' ? fe.backend : 'visionApi';
+  const be = parsed?.apps?.[backendKey];
+  const backendPort =
+    be && typeof be.port === 'number' && Number.isInteger(be.port) ? be.port : undefined;
+  return { port: fe.port, aiPort: fe.aiPort, backendPort };
 }
 
-const FRONTEND_PORTS = loadFrontendPorts();
+const PORTS_CONFIG = loadPortsConfig();
 const USE_AI_PORT = Boolean(process.env.AI_PORT_MODE || process.env.AGENT);
-const FE_PORT =
-  Number(process.env.PORT) || (USE_AI_PORT ? FRONTEND_PORTS.aiPort : FRONTEND_PORTS.port);
-const BE_PORT = process.env.BE_PORT ? Number(process.env.BE_PORT) : undefined;
+const FE_PORT = Number(process.env.PORT) || (USE_AI_PORT ? PORTS_CONFIG.aiPort : PORTS_CONFIG.port);
+const BE_PORT = process.env.BE_PORT ? Number(process.env.BE_PORT) : PORTS_CONFIG.backendPort;
 const HAS_BE_PORT = typeof BE_PORT === 'number' && Number.isInteger(BE_PORT) && BE_PORT > 0;
 
 const BE_CONNECT_ORIGINS = HAS_BE_PORT

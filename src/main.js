@@ -8,6 +8,7 @@ import { disposeObject3D } from './scene/disposeUtils.js';
 import { DragInteractionController } from './scene/dragInteractionController.js';
 import { FurnitureMeshRegistry } from './scene/furnitureMeshRegistry.js';
 import { RoomBuilder } from './scene/roomBuilder.js';
+import { ScanGhostOverlay } from './scene/scanGhostOverlay.js';
 import { SceneManager } from './scene/sceneManager.js';
 import { TextureProvider } from './scene/textureProvider.js';
 import { WallCutawayController } from './scene/wallCutawayController.js';
@@ -18,6 +19,7 @@ import { mustGetElement } from './ui/domUtils.js';
 import { FeaturePopupView } from './ui/featurePopupView.js';
 import { HeaderView } from './ui/headerView.js';
 import { HelpPopoverView } from './ui/helpPopoverView.js';
+import { ScanImportModalView } from './ui/scanImportModalView.js';
 import { SelectionBarView } from './ui/selectionBarView.js';
 import { SidebarView } from './ui/sidebarView.js';
 import { ThemeSwitcherView } from './ui/themeManager.js';
@@ -69,6 +71,7 @@ function bootstrap() {
   );
   const furnitureRegistry = new FurnitureMeshRegistry();
   const cutawayController = new WallCutawayController();
+  const scanGhostOverlay = new ScanGhostOverlay(sceneManager.scene);
 
   // UI Views
   const hoverTooltipEl = mustGetElement('hover-tooltip');
@@ -128,6 +131,10 @@ function bootstrap() {
   });
   const selectionBarView = new SelectionBarView({ store });
   const helpPopoverView = new HelpPopoverView();
+  const scanImportModalView = new ScanImportModalView({
+    store,
+    ghostOverlay: scanGhostOverlay,
+  });
   const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
 
@@ -279,6 +286,7 @@ function bootstrap() {
   sidebarView.mount();
   selectionBarView.mount();
   helpPopoverView.mount();
+  scanImportModalView.mount();
   themeSwitcherView.mount();
   warningBannerView.mount();
 
@@ -347,8 +355,10 @@ function bootstrap() {
     sidebarView.destroy();
     selectionBarView.destroy();
     helpPopoverView.destroy();
+    scanImportModalView.destroy();
     themeSwitcherView.destroy();
     warningBannerView.destroy();
+    scanGhostOverlay.dispose();
 
     const sharedTextures = textureProvider.getSharedTextures();
     for (const entry of meshEntries.values()) {

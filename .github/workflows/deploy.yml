@@ -14,6 +14,7 @@ on:
       - 'firebase.json'
       - '.firebaserc'
       - 'scripts/write-bug-smasher-config.mjs'
+      - 'services/room-vision-solver/**'
       - '!**/*.test.js'
       - '!**/*.spec.js'
       - '!**/*.test.ts'
@@ -33,10 +34,83 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  deploy:
-    name: Deploy Firebase Hosting
+  deploy-vision-solver:
+    name: Deploy Cloud Run Vision Solver
     needs: ci
     if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
+      vars.GCP_DEPLOY_SERVICE_ACCOUNT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Check whether vision solver changed
+        id: solver_diff
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "deploy_solver=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if git diff --name-only "${PUSH_BEFORE_SHA}" "${GITHUB_SHA}" 2>/dev/null | grep -q '^services/room-vision-solver/'; then
+            echo "deploy_solver=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "deploy_solver=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Authenticate to Google Cloud via OIDC/WIF
+        if: steps.solver_diff.outputs.deploy_solver == 'true'
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - name: Setup Google Cloud CLI
+        if: steps.solver_diff.outputs.deploy_solver == 'true'
+        uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+        with:
+          project_id: three-d-planner-c9d93
+
+      - name: Deploy room-vision-solver to Cloud Run
+        if: steps.solver_diff.outputs.deploy_solver == 'true'
+        run: |
+          gcloud run deploy room-vision-solver \
+            --source services/room-vision-solver \
+            --project three-d-planner-c9d93 \
+            --region us-central1 \
+            --min-instances 0 \
+            --max-instances 5 \
+            --cpu 1 \
+            --memory 512Mi \
+            --allow-unauthenticated \
+            --set-env-vars "FIREBASE_PROJECT_NUMBER=1066749991133,GEMINI_MODEL=gemini-3-flash-preview,ALLOW_UNVERIFIED_LOCAL_DEV=false"
+
+      - name: Smoke check Cloud Run healthz
+        if: steps.solver_diff.outputs.deploy_solver == 'true'
+        run: |
+          SERVICE_URL="$(gcloud run services describe room-vision-solver --project three-d-planner-c9d93 --region us-central1 --format='value(status.url)')"
+          curl -fsS "${SERVICE_URL}/api/vision/healthz" | grep -q '"status":"ok"'
+
+  deploy:
+    name: Deploy Firebase Hosting
+    needs: [ci, deploy-vision-solver]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.ci.result == 'success' &&
+      (needs.deploy-vision-solver.result == 'success' || needs.deploy-vision-solver.result == 'skipped') &&
       github.ref == 'refs/heads/main' &&
       vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
       vars.GCP_DEPLOY_SERVICE_ACCOUNT != ''
