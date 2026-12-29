@@ -4,6 +4,31 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      upload_artifacts:
+        description: Whether to upload stamped native APK artifacts for release publication
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      run_verify:
+        description: Whether the web verify job ran
+        value: ${{ jobs.detect.outputs.run_verify }}
+      run_rust:
+        description: Whether the Rust vision solver job ran
+        value: ${{ jobs.detect.outputs.run_rust }}
+      run_android:
+        description: Whether the Android ARCore scanner build ran
+        value: ${{ jobs.detect.outputs.run_android }}
+      build_number:
+        description: Monotonic commit-count build number
+        value: ${{ jobs.detect.outputs.build_number }}
+      app_version:
+        description: Unified semantic release version (1.0.<build_number>)
+        value: ${{ jobs.detect.outputs.app_version }}
+      built_at:
+        description: Unified UTC ISO-8601 build timestamp
+        value: ${{ jobs.detect.outputs.built_at }}
   workflow_dispatch:
 
 permissions:
@@ -24,6 +49,9 @@ jobs:
       run_rust: ${{ steps.filter.outputs.run_rust }}
       run_android: ${{ steps.filter.outputs.run_android }}
       upload_dist: ${{ steps.filter.outputs.upload_dist }}
+      build_number: ${{ steps.filter.outputs.build_number }}
+      app_version: ${{ steps.filter.outputs.app_version }}
+      built_at: ${{ steps.filter.outputs.built_at }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,6 +119,10 @@ jobs:
         run: |
           set -euo pipefail
 
+          build_number="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          app_version="1.0.${build_number}"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
           run_all=false
           changed_files=""
 
@@ -140,9 +172,13 @@ jobs:
             while IFS= read -r file; do
               [[ -z "${file}" ]] && continue
               case "${file}" in
-                src/*|index.html|public/*|vendor/*|package.json|package-lock.json|vite.config.js|ports.json)
+                src/*|index.html|downloads/*|public/*|vendor/*|package.json|package-lock.json|vite.config.js|ports.json|scripts/write-version-manifest.mjs)
                   run_verify=true
                   run_e2e=true
+                  ;;
+                scripts/stage-downloads.mjs)
+                  run_verify=true
+                  run_android=true
                   ;;
                 tests/e2e/*|playwright.config.mjs)
                   run_e2e=true
@@ -177,6 +213,9 @@ jobs:
           echo "run_rust=${run_rust}"
           echo "run_android=${run_android}"
           echo "upload_dist=${upload_dist}"
+          echo "build_number=${build_number}"
+          echo "app_version=${app_version}"
+          echo "built_at=${built_at}"
 
           if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
             {
@@ -185,6 +224,9 @@ jobs:
               echo "run_rust=${run_rust}"
               echo "run_android=${run_android}"
               echo "upload_dist=${upload_dist}"
+              echo "build_number=${build_number}"
+              echo "app_version=${app_version}"
+              echo "built_at=${built_at}"
             } >> "${GITHUB_OUTPUT}"
           fi
 
@@ -194,6 +236,10 @@ jobs:
     if: needs.detect.outputs.run_verify == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      APP_VERSION: ${{ needs.detect.outputs.app_version }}
+      BUILD_NUMBER: ${{ needs.detect.outputs.build_number }}
+      BUILT_AT: ${{ needs.detect.outputs.built_at }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -345,10 +391,31 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Run unit tests, Android Lint, and debug APK build
+      - name: Run unit tests, Android Lint, and stamped APK build
+        env:
+          APP_VERSION: ${{ needs.detect.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.detect.outputs.build_number }}
+          BUILT_AT: ${{ needs.detect.outputs.built_at }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+          ./gradlew testDebugUnitTest lintDebug assembleDebug \
+            -PappVersion="${APP_VERSION}" \
+            -PversionCode="${BUILD_NUMBER}" \
+            -PbuildNumber="${BUILD_NUMBER}" \
+            -PcommitSha="${GITHUB_SHA}" \
+            -PbuiltAt="${BUILT_AT}" \
+            --no-daemon
+          echo "debug" > app/build/outputs/apk/debug/android-signing-mode.txt
+
+      - name: Upload stamped Android APK artifact
+        if: inputs.upload_artifacts == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: room-scanner-android-apk
+          path: |
+            android/room-scanner/app/build/outputs/apk/debug/app-debug.apk
+            android/room-scanner/app/build/outputs/apk/debug/android-signing-mode.txt
+          retention-days: 1
 
   ci-gate:
     name: CI Gate

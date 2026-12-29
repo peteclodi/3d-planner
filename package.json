@@ -6,8 +6,10 @@
   "description": "Interactive 3D bedroom layout planner built with vanilla JS, CSS, and Three.js.",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && npm run version:manifest",
     "preview": "vite preview",
+    "version:manifest": "node scripts/write-version-manifest.mjs",
+    "stage:downloads": "node scripts/stage-downloads.mjs",
     "deploy": "npm run build && BUG_SMASHER_ENVIRONMENT=production npm run config:bug-smasher -- dist/bug-smasher-config.json && npx -y firebase-tools@latest deploy --only hosting --project three-d-planner-c9d93 --non-interactive",
     "deploy:preview": "npm run build && BUG_SMASHER_ENVIRONMENT=staging npm run config:bug-smasher -- dist/bug-smasher-config.json && npx -y firebase-tools@latest hosting:channel:deploy preview --project three-d-planner-c9d93 --non-interactive",
     "cert:setup": "mkdir -p .certs && mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost 127.0.0.1 ::1",

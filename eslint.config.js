@@ -6,6 +6,8 @@ export default [
   {
     ignores: [
       'dist/**',
+      'dist-downloads/**',
+      '.tmp-downloads/**',
       'node_modules/**',
       'coverage/**',
       'vendor/**',

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Downloads — 3D Bedroom Layout Planner</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/src/styles/downloads.css" />
+  </head>
+  <body class="dl-body">
+    <div class="dl-backdrop" aria-hidden="true"></div>
+
+    <header class="dl-nav">
+      <a href="/" class="dl-brand">
+        <span class="dl-brand-badge" aria-hidden="true">3D</span>
+        <span>3D ROOM PLANNER</span>
+      </a>
+
+      <div class="dl-nav-actions">
+        <span id="release-pill" class="dl-release-pill dl-mono" hidden></span>
+        <button
+          type="button"
+          id="btn-refresh-manifest"
+          class="btn dl-refresh-btn"
+          aria-label="Refresh release manifest"
+          title="Check for newer release"
+        >
+          ↻
+        </button>
+        <select id="theme-select" class="select-input theme-select" aria-label="Color theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+        <a href="/" class="btn btn-primary dl-nav-link">← Open 3D Planner</a>
+      </div>
+    </header>
+
+    <main class="dl-container">
+      <section class="glass dl-hero">
+        <div class="dl-hero-copy">
+          <p class="dl-eyebrow">Native Android ARCore · Rust Cloud Run · Three.js Web</p>
+          <h1 class="dl-title">Room Scanner &amp; App Downloads</h1>
+          <p class="dl-hero-desc">
+            Measure real walls, baseboards, doors, casing trim, glass-block windows, and built-in
+            bookcases with ARCore Raw Depth on Pixel 10a and Pixel 7 Pro—then sync geometry straight
+            into the web 3D planner.
+          </p>
+        </div>
+
+        <div class="dl-hero-cta">
+          <span id="detected-device-label" class="dl-detect-label">Checking device…</span>
+          <a
+            id="hero-primary-cta"
+            href="/downloads/files/3d-planner-room-scanner-android.apk"
+            class="dl-btn dl-btn-primary dl-btn-large"
+          >
+            <span id="hero-primary-label">Download Android APK</span>
+            <span id="hero-primary-size" class="dl-btn-size dl-mono"></span>
+          </a>
+          <a
+            id="release-github-link"
+            href="https://github.com/peteclodi/3d-planner/releases/tag/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="dl-ci-link dl-mono"
+          >
+            View latest release on GitHub →
+          </a>
+        </div>
+      </section>
+
+      <div
+        id="manifest-notice"
+        class="glass dl-notice"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></div>
+
+      <section class="dl-grid" aria-label="Available apps">
+        <article id="card-android" class="glass dl-card">
+          <header class="dl-card-head">
+            <div class="dl-card-title-row">
+              <h2>Android ARCore Room Scanner</h2>
+              <span id="badge-android-rec" class="dl-rec-badge" hidden>Recommended</span>
+            </div>
+            <p class="dl-card-sub dl-mono">
+              Android 8.0+ · ARCore Raw Depth · Pixel 10a &amp; 7 Pro
+            </p>
+          </header>
+
+          <div class="dl-card-body">
+            <p>
+              Native Kotlin &amp; Jetpack Compose companion app using ARCore Raw Depth residuals,
+              6-DoF VIO pose, and hardware Camera2 intrinsics to measure walls and hand off numeric
+              geometry (zero photos stored) via a 6-character code or offline JSON file.
+            </p>
+            <div class="dl-chip-row">
+              <span class="dl-spec-chip">DfM Depth Gate (≥60%)</span>
+              <span class="dl-spec-chip">SHA-256 Auto-Update</span>
+              <span class="dl-spec-chip">Zero Photo Storage</span>
+            </div>
+            <div class="dl-cmd-box">
+              <code id="adb-cmd" class="dl-mono" tabindex="0"
+                >adb install -r 3d-planner-room-scanner-android.apk</code
+              >
+              <button
+                type="button"
+                id="btn-copy-adb"
+                class="dl-copy-btn"
+                aria-label="Copy ADB install command"
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+
+          <footer class="dl-card-footer">
+            <a
+              id="btn-download-apk"
+              href="/downloads/files/3d-planner-room-scanner-android.apk"
+              class="dl-btn dl-btn-primary"
+              download
+            >
+              <span>Download Room Scanner (.apk)</span>
+              <span id="apk-size" class="dl-btn-size dl-mono"></span>
+            </a>
+
+            <details class="dl-guide">
+              <summary>Android sideload &amp; Pixel install steps</summary>
+              <ol class="dl-guide-steps">
+                <li>
+                  Tap <strong>Download Room Scanner (.apk)</strong> on your Pixel or Android phone.
+                </li>
+                <li>
+                  Open <strong>Settings → Security &amp; Privacy → Install Unknown Apps</strong> and
+                  enable your browser or <strong>Files</strong> app.
+                </li>
+                <li>
+                  Open the downloaded APK to install. Once installed, the app automatically checks
+                  <code>/downloads/manifest.json</code> for newer signed builds and verifies SHA-256
+                  checksums before updating.
+                </li>
+              </ol>
+            </details>
+          </footer>
+        </article>
+
+        <article id="card-web" class="glass dl-card">
+          <header class="dl-card-head">
+            <div class="dl-card-title-row">
+              <h2>Web 3D Room Planner</h2>
+              <span id="badge-web-rec" class="dl-rec-badge" hidden>Recommended</span>
+            </div>
+            <p class="dl-card-sub dl-mono">Three.js · Strict CSP · Any Modern Browser</p>
+          </header>
+
+          <div class="dl-card-body">
+            <p>
+              Arrange furniture with solid wall/baseboard clamping, inspect live clearance warnings,
+              import room scans via 6-char handoff code or JSON, and compare them with a
+              non-destructive 3D wireframe ghost overlay.
+            </p>
+            <div class="dl-chip-row">
+              <span id="web-version-chip" class="dl-spec-chip dl-mono">Checking version…</span>
+              <span class="dl-spec-chip">No Camera Permission</span>
+              <span class="dl-spec-chip">WCAG 2.2 AA</span>
+            </div>
+            <p id="web-update-status" class="dl-update-status" role="status" aria-live="polite"></p>
+          </div>
+
+          <footer class="dl-card-footer">
+            <div class="dl-cta-row">
+              <a href="/" class="dl-btn dl-btn-primary">
+                <span>Launch Web 3D Planner</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <button type="button" id="btn-check-web-update" class="dl-btn dl-btn-secondary">
+                <span>Check Web Update</span>
+              </button>
+            </div>
+          </footer>
+        </article>
+      </section>
+
+      <section
+        id="checksums-section"
+        class="glass dl-checksums"
+        aria-label="SHA-256 checksums"
+        hidden
+      >
+        <details open>
+          <summary>Verify download integrity (SHA-256 checksums)</summary>
+          <div id="checksum-list" class="dl-checksum-list"></div>
+        </details>
+      </section>
+
+      <footer class="dl-footer">
+        <span>3D Bedroom Layout Planner — Android ARCore + Rust Cloud Run + Web Three.js</span>
+        <a href="/" class="dl-footer-link">Back to Planner</a>
+      </footer>
+    </main>
+
+    <script type="module" src="/src/downloadsMain.js"></script>
+  </body>
+</html>

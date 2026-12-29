@@ -1439,3 +1439,31 @@
     block-size: 2rem;
   }
 }
+
+.toolbar-downloads-link {
+  text-decoration: none;
+}
+
+.update-banner {
+  position: fixed;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-ui) + 15);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-accent-border);
+}
+
+.update-banner[hidden] {
+  display: none;
+}
+
+.update-banner-text {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-strong);
+}

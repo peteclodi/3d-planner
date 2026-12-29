@@ -1,7 +1,32 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+
+/**
+ * Safely resolves build version metadata for injecting into the web bundle.
+ * @returns {{ appVersion: string, commitSha: string, builtAt: string, buildHash: string }}
+ */
+function loadBuildVersionMeta() {
+  const safeGit = (/** @type {string[]} */ args, /** @type {string} */ fallback) => {
+    try {
+      return execFileSync('git', args, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+    } catch {
+      return fallback;
+    }
+  };
+  const buildNumber =
+    (process.env.BUILD_NUMBER || '').trim() || safeGit(['rev-list', '--count', 'HEAD'], '0');
+  const appVersion = (process.env.APP_VERSION || '').trim() || `1.0.${buildNumber}`;
+  const commitSha = (process.env.GITHUB_SHA || safeGit(['rev-parse', 'HEAD'], 'dev')).trim();
+  const builtAt = (process.env.BUILT_AT || '').trim() || new Date().toISOString();
+  const buildHash = (process.env.BUILD_HASH || '').trim() || commitSha.slice(0, 12) || 'dev';
+  return { appVersion, commitSha, builtAt, buildHash };
+}
 
 /**
  * Loads frontend and optional local backend port configuration dynamically from `ports.json`.
@@ -136,11 +161,25 @@ export default defineConfig(({ command }) => {
     );
   }
 
+  const versionMeta =
+    command === 'build'
+      ? loadBuildVersionMeta()
+      : {
+          appVersion: '1.0.0',
+          commitSha: 'dev',
+          builtAt: '',
+          buildHash: 'dev',
+        };
+
   return {
     plugins: [injectBuildCspPlugin()],
     define: {
       'import.meta.env.VITE_PORT': JSON.stringify(String(FE_PORT)),
       'import.meta.env.VITE_BE_PORT': JSON.stringify(HAS_BE_PORT ? String(BE_PORT) : ''),
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(versionMeta.appVersion),
+      'import.meta.env.VITE_COMMIT_SHA': JSON.stringify(versionMeta.commitSha),
+      'import.meta.env.VITE_BUILT_AT': JSON.stringify(versionMeta.builtAt),
+      'import.meta.env.VITE_BUILD_HASH': JSON.stringify(versionMeta.buildHash),
     },
     server: {
       host: '127.0.0.1',
@@ -173,6 +212,10 @@ export default defineConfig(({ command }) => {
     },
     build: {
       rollupOptions: {
+        input: {
+          main: fileURLToPath(new URL('./index.html', import.meta.url)),
+          downloads: fileURLToPath(new URL('./downloads/index.html', import.meta.url)),
+        },
         output: {
           manualChunks(id) {
             if (id.includes('node_modules/three/')) {

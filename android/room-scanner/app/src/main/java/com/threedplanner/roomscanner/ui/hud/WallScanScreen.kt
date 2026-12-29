@@ -83,6 +83,8 @@ import com.threedplanner.roomscanner.ar.ArCameraGlRenderer
 import com.threedplanner.roomscanner.ar.ArRoomSessionManager
 import com.threedplanner.roomscanner.ar.ArTelemetryState
 import com.threedplanner.roomscanner.ar.DepthFrameEncoder
+import com.threedplanner.roomscanner.data.AppUpdateState
+import com.threedplanner.roomscanner.data.AppUpdateStatus
 import com.threedplanner.roomscanner.model.RoomPerimeterLimits
 import com.threedplanner.roomscanner.model.ScanFeatureKind
 import com.threedplanner.roomscanner.model.SolvedWall
@@ -132,6 +134,8 @@ fun WallScanScreen(
   onShowSettings: (Boolean) -> Unit,
   onUpdateServerUrl: (String) -> Unit,
   onCheckHealth: () -> Unit,
+  onCheckForUpdate: () -> Unit,
+  onInstallUpdate: () -> Unit,
   onDismissError: () -> Unit,
 ) {
   Column(
@@ -143,9 +147,20 @@ fun WallScanScreen(
     TopStepperHeader(
       currentStep = state.currentStep,
       solvedCount = state.solvedWalls.size,
+      appUpdate = state.appUpdate,
       onGoToStep = onGoToStep,
       onOpenSettings = { onShowSettings(true) },
     )
+
+    if (state.appUpdate.status == AppUpdateStatus.AVAILABLE ||
+      state.appUpdate.status == AppUpdateStatus.DOWNLOADING ||
+      state.appUpdate.status == AppUpdateStatus.READY_TO_INSTALL
+    ) {
+      AppUpdateBanner(
+        update = state.appUpdate,
+        onAction = onInstallUpdate,
+      )
+    }
 
     state.errorMessage?.let { error ->
       StatusBanner(
@@ -213,10 +228,13 @@ fun WallScanScreen(
       allowGemini = state.allowGemini,
       forcePhotoOnly = state.forcePhotoOnly,
       statusMessage = state.statusMessage,
+      appUpdate = state.appUpdate,
       onUpdateServerUrl = onUpdateServerUrl,
       onSetAllowGemini = onSetAllowGemini,
       onSetForcePhotoOnly = onSetForcePhotoOnly,
       onCheckHealth = onCheckHealth,
+      onCheckForUpdate = onCheckForUpdate,
+      onInstallUpdate = onInstallUpdate,
       onDismiss = { onShowSettings(false) },
     )
   }
@@ -226,6 +244,7 @@ fun WallScanScreen(
 private fun TopStepperHeader(
   currentStep: ScanStep,
   solvedCount: Int,
+  appUpdate: AppUpdateState,
   onGoToStep: (ScanStep) -> Unit,
   onOpenSettings: () -> Unit,
 ) {
@@ -246,7 +265,7 @@ private fun TopStepperHeader(
             color = ScannerPalette.TextPrimary,
           )
           Text(
-            text = "$solvedCount/4 walls solved • ARCore Raw Depth",
+            text = "$solvedCount/4 walls • v${appUpdate.localVersion} (${appUpdate.localShortSha})",
             style = MaterialTheme.typography.labelMedium,
             color = ScannerPalette.TextSecondary,
           )
@@ -1414,15 +1433,77 @@ private fun HandoffShareStep(
 }
 
 @Composable
+private fun AppUpdateBanner(
+  update: AppUpdateState,
+  onAction: () -> Unit,
+) {
+  Surface(
+    color = ScannerPalette.CyanDark,
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = when (update.status) {
+            AppUpdateStatus.DOWNLOADING ->
+              "Downloading v${update.availableVersion}… ${(update.downloadProgress * 100).roundToInt()}%"
+            AppUpdateStatus.READY_TO_INSTALL ->
+              "Update v${update.availableVersion} verified"
+            else ->
+              "Update v${update.availableVersion} (${update.availableShortSha ?: "latest"}) ready"
+          },
+          style = MaterialTheme.typography.labelMedium,
+          color = ScannerPalette.Cyan,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(
+          onClick = onAction,
+          enabled = update.status != AppUpdateStatus.DOWNLOADING,
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        ) {
+          Text(
+            text = if (update.status == AppUpdateStatus.READY_TO_INSTALL) "Install" else "Update",
+            color = ScannerPalette.TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+      }
+      if (update.status == AppUpdateStatus.DOWNLOADING) {
+        LinearProgressIndicator(
+          progress = { update.downloadProgress.coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth().height(4.dp),
+          color = ScannerPalette.Cyan,
+          trackColor = ScannerPalette.SurfaceElevated,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun SettingsDialog(
   serverUrl: String,
   allowGemini: Boolean,
   forcePhotoOnly: Boolean,
   statusMessage: String?,
+  appUpdate: AppUpdateState,
   onUpdateServerUrl: (String) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
   onCheckHealth: () -> Unit,
+  onCheckForUpdate: () -> Unit,
+  onInstallUpdate: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   AlertDialog(
@@ -1455,6 +1536,39 @@ private fun SettingsDialog(
         }
         OutlinedButton(onClick = onCheckHealth, modifier = Modifier.fillMaxWidth()) {
           Text("Test Solver Healthz")
+        }
+        OutlinedButton(
+          onClick = if (appUpdate.status == AppUpdateStatus.AVAILABLE ||
+            appUpdate.status == AppUpdateStatus.READY_TO_INSTALL
+          ) {
+            onInstallUpdate
+          } else {
+            onCheckForUpdate
+          },
+          enabled = appUpdate.status != AppUpdateStatus.CHECKING &&
+            appUpdate.status != AppUpdateStatus.DOWNLOADING,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            when (appUpdate.status) {
+              AppUpdateStatus.CHECKING -> "Checking for Updates…"
+              AppUpdateStatus.DOWNLOADING -> "Downloading ${(appUpdate.downloadProgress * 100).roundToInt()}%…"
+              AppUpdateStatus.AVAILABLE -> "Download Update v${appUpdate.availableVersion}"
+              AppUpdateStatus.READY_TO_INSTALL -> "Install Update v${appUpdate.availableVersion}"
+              else -> "Check for App Updates (v${appUpdate.localVersion})"
+            },
+          )
+        }
+        appUpdate.message?.let {
+          Text(
+            text = it,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (appUpdate.status == AppUpdateStatus.ERROR) {
+              ScannerPalette.Danger
+            } else {
+              ScannerPalette.Cyan
+            },
+          )
         }
         statusMessage?.let {
           Text(

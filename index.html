@@ -45,6 +45,7 @@
             <option value="light">Light</option>
             <option value="dark">Dark</option>
           </select>
+          <a href="/downloads" class="btn toolbar-downloads-link">Downloads</a>
           <button
             type="button"
             id="btn-help-shortcuts"
@@ -68,6 +69,13 @@
         </button>
       </nav>
     </header>
+
+    <div id="web-update-banner" class="glass update-banner" role="status" aria-live="polite" hidden>
+      <span id="web-update-text" class="update-banner-text">Update available</span>
+      <button type="button" id="btn-web-update-reload" class="btn btn-compact btn-primary">
+        Reload
+      </button>
+    </div>
 
     <div id="warning-banner" class="warning-banner" role="status" aria-live="polite" hidden>
       <div id="warning-pill" class="glass status-pill">
