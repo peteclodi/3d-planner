@@ -12,3 +12,13 @@ test-results/
 .env.*.local
 public/bug-smasher-config.json
 .firebase/
+services/room-vision-solver/target/
+android/room-scanner/.gradle/
+android/room-scanner/build/
+android/room-scanner/app/build/
+android/room-scanner/local.properties
+android/room-scanner/.idea/
+*.apk
+*.aab
+*.jks
+*.keystore

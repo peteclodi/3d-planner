@@ -1,0 +1,245 @@
+package com.threedplanner.roomscanner.model
+
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * Shared JSON serializer matching docs/schemas/room-vision-v1.json 1:1.
+ * `explicitNulls = false` omits absent optional fields so generated JSON passes
+ * strict Draft 2020-12 schema checks where optional properties disallow `null`.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+object RoomScanJson {
+  val compact: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+  }
+
+  val pretty: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+    prettyPrint = true
+  }
+}
+
+/**
+ * Bounds mirrored verbatim from docs/schemas/room-vision-v1.json.
+ */
+object RoomPerimeterLimits {
+  const val SCHEMA_VERSION: Int = 1
+  const val WIDTH_MIN_IN: Double = 84.0
+  const val WIDTH_MAX_IN: Double = 160.0
+  const val LENGTH_MIN_IN: Double = 120.0
+  const val LENGTH_MAX_IN: Double = 220.0
+  const val CEILING_MIN_IN: Double = 80.0
+  const val CEILING_MAX_IN: Double = 120.0
+  const val KNEE_WALL_MIN_IN: Double = 42.0
+  const val KNEE_WALL_MAX_IN: Double = 84.0
+  const val MAX_HANDOFF_BYTES: Int = 64 * 1024
+  const val MAX_WALLS: Int = 4
+  const val MAX_FEATURES_PER_WALL: Int = 64
+}
+
+@Serializable
+enum class WallId(val displayName: String, val shortLabel: String) {
+  @SerialName("north")
+  NORTH("North Wall", "N"),
+
+  @SerialName("south")
+  SOUTH("South Knee Wall", "S"),
+
+  @SerialName("east")
+  EAST("East Wall", "E"),
+
+  @SerialName("west")
+  WEST("West Wall", "W"),
+}
+
+@Serializable
+enum class ScanSourceMode {
+  @SerialName("arcore_depth_fused")
+  ARCORE_DEPTH_FUSED,
+
+  @SerialName("photo_only")
+  PHOTO_ONLY,
+}
+
+@Serializable
+enum class ScanFeatureKind(val displayName: String) {
+  @SerialName("baseboard")
+  BASEBOARD("Baseboard"),
+
+  @SerialName("door")
+  DOOR("Entry Door"),
+
+  @SerialName("closet_door")
+  CLOSET_DOOR("Closet Door"),
+
+  @SerialName("door_trim")
+  DOOR_TRIM("Door Trim"),
+
+  @SerialName("window")
+  WINDOW("Window"),
+
+  @SerialName("glass_block_window")
+  GLASS_BLOCK_WINDOW("Glass Block"),
+
+  @SerialName("window_trim")
+  WINDOW_TRIM("Window Trim"),
+
+  @SerialName("bookcase")
+  BOOKCASE("Bookcase"),
+
+  @SerialName("radiator")
+  RADIATOR("Radiator"),
+
+  @SerialName("furniture_box")
+  FURNITURE_BOX("Furniture"),
+}
+
+@Serializable
+enum class HingeSide {
+  @SerialName("left")
+  LEFT,
+
+  @SerialName("right")
+  RIGHT,
+}
+
+@Serializable
+data class RoomDimsIn(
+  val width: Double,
+  val length: Double,
+  val ceilingH: Double,
+  val kneeWallH: Double? = null,
+) {
+  fun wallDimensions(wallId: WallId): Pair<Double, Double> =
+    when (wallId) {
+      WallId.NORTH -> length to ceilingH
+      WallId.SOUTH -> length to (kneeWallH ?: ceilingH)
+      WallId.EAST, WallId.WEST -> width to ceilingH
+    }
+}
+
+@Serializable
+data class SolvedBaseboard(
+  val heightIn: Double,
+  val protrusionIn: Double? = null,
+  val confidence: Double,
+)
+
+@Serializable
+data class SolvedFeature(
+  val id: String,
+  val kind: ScanFeatureKind,
+  val label: String? = null,
+  val offsetIn: Double,
+  val widthIn: Double,
+  val heightIn: Double,
+  val bottomIn: Double,
+  val depthDeltaIn: Double? = null,
+  val trimWidthIn: Double? = null,
+  val hingeSide: HingeSide? = null,
+  val gridCols: Int? = null,
+  val gridRows: Int? = null,
+  val confidence: Double,
+)
+
+@Serializable
+data class SolvedWall(
+  val wallId: WallId,
+  val wallWidthIn: Double,
+  val wallHeightIn: Double,
+  val scalePxPerIn: Double,
+  val reprojectionErrorPx: Double,
+  val depthCoverageRatio: Double? = null,
+  val detectorUsed: String? = null,
+  val baseboard: SolvedBaseboard? = null,
+  val features: List<SolvedFeature>,
+  val warnings: List<String>? = null,
+)
+
+@Serializable
+data class RoomScanBundle(
+  val schemaVersion: Int = RoomPerimeterLimits.SCHEMA_VERSION,
+  val scanId: String? = null,
+  val createdAt: String? = null,
+  val sourceMode: ScanSourceMode,
+  val deviceModel: String? = null,
+  val roomDimsIn: RoomDimsIn,
+  val walls: List<SolvedWall>,
+)
+
+@Serializable
+data class CameraIntrinsicsDto(
+  val fx: Double,
+  val fy: Double,
+  val cx: Double,
+  val cy: Double,
+  val imageWidth: Int,
+  val imageHeight: Int,
+)
+
+@Serializable
+data class CameraPoseDto(
+  val tx: Double,
+  val ty: Double,
+  val tz: Double,
+  val qx: Double,
+  val qy: Double,
+  val qz: Double,
+  val qw: Double,
+  val pitchDeg: Double,
+  val rollDeg: Double,
+)
+
+@Serializable
+data class Point2DDto(
+  val x: Double,
+  val y: Double,
+)
+
+@Serializable
+data class RoughFeatureHintDto(
+  val kind: ScanFeatureKind,
+  val x: Double,
+  val y: Double,
+  val label: String? = null,
+)
+
+@Serializable
+data class WallSolveMetadata(
+  val wallId: WallId,
+  val wallWidthIn: Double,
+  val wallHeightIn: Double,
+  val roomDimsIn: RoomDimsIn,
+  val intrinsics: CameraIntrinsicsDto,
+  val cameraPose: CameraPoseDto,
+  val wallCornerPixels: List<Point2DDto>,
+  val roughHints: List<RoughFeatureHintDto> = emptyList(),
+  val allowGemini: Boolean = true,
+  val sourceMode: ScanSourceMode = ScanSourceMode.ARCORE_DEPTH_FUSED,
+  val deviceModel: String? = null,
+  val depthCoverageRatio: Double? = null,
+  val depthWidth: Int? = null,
+  val depthHeight: Int? = null,
+)
+
+@Serializable
+data class HandoffResponse(
+  val code: String,
+  val expiresAt: String? = null,
+  val ttlSeconds: Int = 900,
+)
+
+@Serializable
+data class HealthResponse(
+  val status: String,
+  val version: String? = null,
+  val geminiEnabled: Boolean = false,
+  val geminiModel: String? = null,
+)

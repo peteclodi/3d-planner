@@ -9,3 +9,5 @@ public/bug-smasher-config.json
 .firebase/
 playwright-report/
 test-results/
+services/
+android/

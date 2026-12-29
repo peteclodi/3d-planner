@@ -121,6 +121,24 @@ export const ClosetVisitor = Object.freeze({
   MIKE: 'mike',
 });
 
+export const ScanFeatureKind = Object.freeze({
+  BASEBOARD: 'baseboard',
+  DOOR: 'door',
+  CLOSET_DOOR: 'closet_door',
+  DOOR_TRIM: 'door_trim',
+  WINDOW: 'window',
+  GLASS_BLOCK_WINDOW: 'glass_block_window',
+  WINDOW_TRIM: 'window_trim',
+  BOOKCASE: 'bookcase',
+  RADIATOR: 'radiator',
+  FURNITURE_BOX: 'furniture_box',
+});
+
+export const ScanSourceMode = Object.freeze({
+  ARCORE_DEPTH_FUSED: 'arcore_depth_fused',
+  PHOTO_ONLY: 'photo_only',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
@@ -137,3 +155,5 @@ export const ClosetVisitor = Object.freeze({
 /** @typedef {typeof DrawerLayoutPreset[keyof typeof DrawerLayoutPreset]} DrawerLayoutPresetValue */
 /** @typedef {typeof DrawerSizeProfile[keyof typeof DrawerSizeProfile]} DrawerSizeProfileValue */
 /** @typedef {typeof ClosetVisitor[keyof typeof ClosetVisitor]} ClosetVisitorValue */
+/** @typedef {typeof ScanFeatureKind[keyof typeof ScanFeatureKind]} ScanFeatureKindValue */
+/** @typedef {typeof ScanSourceMode[keyof typeof ScanSourceMode]} ScanSourceModeValue */

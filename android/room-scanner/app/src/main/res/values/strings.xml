@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">3D Room Scanner</string>
+    <string name="share_scan_chooser_title">Share room scan JSON</string>
+</resources>

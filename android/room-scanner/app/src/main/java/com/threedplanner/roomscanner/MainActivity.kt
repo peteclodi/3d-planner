@@ -1,0 +1,204 @@
+package com.threedplanner.roomscanner
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.opengl.GLSurfaceView
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import com.google.ar.core.ArCoreApk
+import com.threedplanner.roomscanner.ar.ArRoomSessionManager
+import com.threedplanner.roomscanner.data.VisionApiClient
+import com.threedplanner.roomscanner.security.CompositeAppCheckTokenProvider
+import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
+import com.threedplanner.roomscanner.security.PlayIntegrityAppCheckProvider
+import com.threedplanner.roomscanner.ui.WallScanViewModel
+import com.threedplanner.roomscanner.ui.hud.WallScanScreen
+import com.threedplanner.roomscanner.ui.theme.RoomScannerTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+  private lateinit var arSessionManager: ArRoomSessionManager
+  private lateinit var viewModel: WallScanViewModel
+  private var glSurfaceView: GLSurfaceView? = null
+  private var hasAttemptedArInstall: Boolean = false
+
+  private val cameraPermissionLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    viewModel.setCameraPermissionGranted(granted)
+    if (granted) {
+      resumeArIfReady()
+    }
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+
+    arSessionManager = ArRoomSessionManager(applicationContext)
+
+    val playIntegrityProvider = PlayIntegrityAppCheckProvider(applicationContext)
+    val tokenProvider = if (BuildConfig.DEBUG && BuildConfig.DEBUG_APP_CHECK_TOKEN.isNotBlank()) {
+      CompositeAppCheckTokenProvider(
+        primary = playIntegrityProvider,
+        fallback = DebugLoopbackTokenProvider(BuildConfig.DEBUG_APP_CHECK_TOKEN),
+      )
+    } else {
+      playIntegrityProvider
+    }
+    val apiClient = VisionApiClient(tokenProvider = tokenProvider)
+
+    viewModel = ViewModelProvider(
+      this,
+      object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+          WallScanViewModel(apiClient) as T
+      },
+    )[WallScanViewModel::class.java]
+
+    viewModel.setCameraPermissionGranted(hasCameraPermission())
+
+    lifecycleScope.launch {
+      arSessionManager.telemetry.collect { telemetry ->
+        viewModel.updateArTelemetry(telemetry)
+      }
+    }
+
+    setContent {
+      RoomScannerTheme {
+        val uiState by viewModel.uiState.collectAsState()
+        WallScanScreen(
+          state = uiState,
+          arSessionManager = arSessionManager,
+          onAttachGlSurfaceView = { view -> glSurfaceView = view },
+          onRequestCameraPermission = {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+          },
+          onUpdateWidth = viewModel::updateWidth,
+          onUpdateLength = viewModel::updateLength,
+          onUpdateCeilingH = viewModel::updateCeilingH,
+          onUpdateKneeWallH = viewModel::updateKneeWallH,
+          onSelectWall = viewModel::selectWall,
+          onSetAllowGemini = viewModel::setAllowGemini,
+          onSetForcePhotoOnly = viewModel::setForcePhotoOnly,
+          onToggleHeatmap = viewModel::toggleDepthHeatmap,
+          onSelectHintKind = viewModel::setActiveHintKind,
+          onAddTapHint = viewModel::addTapHint,
+          onUndoHint = viewModel::undoLastHint,
+          onProceedToCapture = {
+            if (!hasCameraPermission()) {
+              cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+            viewModel.proceedToCapture()
+            resumeArIfReady()
+          },
+          onGoToStep = viewModel::goToStep,
+          onTriggerCapture = {
+            lifecycleScope.launch {
+              arSessionManager.captureWallSnapshot()
+                .onSuccess { capture -> viewModel.submitCapturedFrame(capture) }
+                .onFailure { error ->
+                  Toast.makeText(
+                    this@MainActivity,
+                    error.message ?: "Capture failed.",
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                }
+            }
+          },
+          onAcceptWall = viewModel::acceptCurrentWallAndContinue,
+          onRescanWall = viewModel::rescanCurrentWall,
+          onRequestHandoffCode = viewModel::requestHandoffCode,
+          onCopyHandoffCode = ::copyToClipboard,
+          onShareJson = ::shareScanBundleJson,
+          onStartNewRoom = viewModel::startNewRoomScan,
+          onShowSettings = viewModel::setShowSettingsDialog,
+          onUpdateServerUrl = viewModel::updateServerBaseUrl,
+          onCheckHealth = viewModel::checkServerHealth,
+          onDismissError = viewModel::dismissError,
+        )
+      }
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    viewModel.setCameraPermissionGranted(hasCameraPermission())
+    if (hasCameraPermission()) {
+      resumeArIfReady()
+    }
+    glSurfaceView?.onResume()
+  }
+
+  override fun onPause() {
+    glSurfaceView?.onPause()
+    arSessionManager.pause()
+    super.onPause()
+  }
+
+  override fun onDestroy() {
+    arSessionManager.close()
+    super.onDestroy()
+  }
+
+  private fun hasCameraPermission(): Boolean =
+    ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+      PackageManager.PERMISSION_GRANTED
+
+  private fun resumeArIfReady() {
+    try {
+      val installStatus = ArCoreApk.getInstance().requestInstall(this, !hasAttemptedArInstall)
+      hasAttemptedArInstall = true
+      if (installStatus == ArCoreApk.InstallStatus.INSTALLED) {
+        arSessionManager.resume()
+      }
+    } catch (_: Exception) {
+      arSessionManager.resume()
+    }
+  }
+
+  private fun copyToClipboard(code: String) {
+    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText("Room Scan Handoff Code", code))
+    Toast.makeText(this, "Copied handoff code $code", Toast.LENGTH_SHORT).show()
+  }
+
+  private fun shareScanBundleJson() {
+    val bundle = viewModel.uiState.value.buildRoomScanBundle() ?: run {
+      Toast.makeText(this, "No solved walls to export yet.", Toast.LENGTH_SHORT).show()
+      return
+    }
+    val jsonFile = VisionApiClient.writeShareableScanFile(applicationContext, bundle)
+    val uri = FileProvider.getUriForFile(
+      this,
+      "${BuildConfig.APPLICATION_ID}.fileprovider",
+      jsonFile,
+    )
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+      type = "application/json"
+      putExtra(Intent.EXTRA_STREAM, uri)
+      putExtra(Intent.EXTRA_SUBJECT, "3D Room Scan (${bundle.walls.size} walls)")
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    startActivity(
+      Intent.createChooser(shareIntent, getString(R.string.share_scan_chooser_title)),
+    )
+  }
+}
