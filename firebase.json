@@ -95,7 +95,20 @@
         ]
       },
       {
-        "source": "/@(version.json|downloads/manifest.json)",
+        "source": "/version.json",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json; charset=utf-8"
+          }
+        ]
+      },
+      {
+        "source": "/downloads/manifest.json",
         "headers": [
           {
             "key": "Cache-Control",
