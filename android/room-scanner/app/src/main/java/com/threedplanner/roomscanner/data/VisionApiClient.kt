@@ -12,6 +12,7 @@ import com.threedplanner.roomscanner.model.SolvedWallResponseDto
 import com.threedplanner.roomscanner.model.WallSolveMetadata
 import com.threedplanner.roomscanner.security.AppCheckInterceptor
 import com.threedplanner.roomscanner.security.AppCheckTokenProvider
+import com.threedplanner.roomscanner.security.IdTokenProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -77,6 +78,7 @@ interface RoomVisionApi {
  */
 class VisionApiClient(
   tokenProvider: AppCheckTokenProvider,
+  idTokenProvider: IdTokenProvider? = null,
   client: OkHttpClient? = null,
 ) : RoomVisionApi {
 
@@ -85,7 +87,7 @@ class VisionApiClient(
     .readTimeout(45, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
     .retryOnConnectionFailure(true)
-    .addInterceptor(AppCheckInterceptor(tokenProvider))
+    .addInterceptor(AppCheckInterceptor(tokenProvider, idTokenProvider))
     .build()
 
   override suspend fun checkHealth(baseUrl: String): Result<HealthResponse> =

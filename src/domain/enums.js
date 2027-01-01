@@ -53,6 +53,7 @@ export const StoreEvent = Object.freeze({
   WARNINGS_CHANGED: 'warnings_changed',
   STATUS_MESSAGE: 'status_message',
   CLOCK_CHANGED: 'clock_changed',
+  READ_ONLY_CHANGED: 'read_only_changed',
 });
 
 export const StatusTone = Object.freeze({
@@ -146,6 +147,28 @@ export const ScanSourceMode = Object.freeze({
   PHOTO_ONLY: 'photo_only',
 });
 
+export const HouseRole = Object.freeze({
+  OWNER: 'owner',
+  EDITOR: 'editor',
+  VIEWER: 'viewer',
+});
+
+export const AuthStatus = Object.freeze({
+  SIGNED_OUT: 'signed_out',
+  LOADING: 'loading',
+  SIGNED_IN: 'signed_in',
+  ERROR: 'error',
+});
+
+export const SyncStatus = Object.freeze({
+  LOCAL_ONLY: 'local_only',
+  SYNCING: 'syncing',
+  SYNCED: 'synced',
+  OFFLINE_QUEUED: 'offline_queued',
+  READ_ONLY: 'read_only',
+  ERROR: 'error',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
@@ -165,3 +188,6 @@ export const ScanSourceMode = Object.freeze({
 /** @typedef {typeof ClosetVisitor[keyof typeof ClosetVisitor]} ClosetVisitorValue */
 /** @typedef {typeof ScanFeatureKind[keyof typeof ScanFeatureKind]} ScanFeatureKindValue */
 /** @typedef {typeof ScanSourceMode[keyof typeof ScanSourceMode]} ScanSourceModeValue */
+/** @typedef {typeof HouseRole[keyof typeof HouseRole]} HouseRoleValue */
+/** @typedef {typeof AuthStatus[keyof typeof AuthStatus]} AuthStatusValue */
+/** @typedef {typeof SyncStatus[keyof typeof SyncStatus]} SyncStatusValue */

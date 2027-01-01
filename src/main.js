@@ -15,6 +15,7 @@ import { computeRoomDoorOpenAngles } from './domain/geometryMath.js';
 import { AppClock } from './domain/roomClock.js';
 import { DEFAULT_ROOM_CONFIG } from './domain/roomConfig.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
+import { CloudSyncController } from './integrations/cloudHouseRepository.js';
 import { WebUpdateController, WebUpdateState } from './integrations/webUpdateController.js';
 import { CameraController } from './scene/cameraController.js';
 import { disposeObject3D } from './scene/disposeUtils.js';
@@ -26,6 +27,7 @@ import { SceneManager } from './scene/sceneManager.js';
 import { TextureProvider } from './scene/textureProvider.js';
 import { WallCutawayController } from './scene/wallCutawayController.js';
 import { PlannerStore } from './state/plannerStore.js';
+import { AccountMenuView } from './ui/accountMenuView.js';
 import { ContextMenuView } from './ui/contextMenuView.js';
 import { DimensionLabelsView } from './ui/dimensionLabelsView.js';
 import { mustGetElement } from './ui/domUtils.js';
@@ -34,6 +36,7 @@ import { HeaderView } from './ui/headerView.js';
 import { HelpPopoverView } from './ui/helpPopoverView.js';
 import { ScanImportModalView } from './ui/scanImportModalView.js';
 import { SelectionBarView } from './ui/selectionBarView.js';
+import { ShareHouseModalView } from './ui/shareHouseModalView.js';
 import { SidebarView } from './ui/sidebarView.js';
 import { ThemeSwitcherView } from './ui/themeManager.js';
 import { WarningBannerView } from './ui/warningBannerView.js';
@@ -96,6 +99,21 @@ function bootstrap() {
   const clearanceEvaluator = new ClearanceEvaluator();
   const store = new PlannerStore(clearanceEvaluator);
   const appClock = new AppClock();
+  const cloudSync = new CloudSyncController({
+    store,
+    onAfterSignOut: () => {
+      const hasTestHook = Boolean(
+        /** @type {{ __3D_PLANNER_TEST_CLOUD_REPO__?: unknown }} */ (globalThis)
+          .__3D_PLANNER_TEST_CLOUD_REPO__
+      );
+      if (window.location.search) {
+        window.history.replaceState(null, '', window.location.pathname || '/');
+      }
+      if (!hasTestHook) {
+        window.location.assign('/');
+      }
+    },
+  });
 
   // Scene & Rendering
   const textureProvider = new TextureProvider();
@@ -165,8 +183,15 @@ function bootstrap() {
   let scanImportModalRef = null;
 
   const launchAndroidRoomScan = () => {
+    if (store.isReadOnly()) {
+      return;
+    }
+    const cloudIds = cloudSync.getActiveHandoffIds();
     const context = createScanHandoffContext(
       {
+        houseId: cloudIds.houseId,
+        floorId: cloudIds.floorId,
+        roomId: cloudIds.roomId,
         returnOrigin: window.location.origin,
         returnPath: window.location.pathname || '/',
       },
@@ -203,8 +228,18 @@ function bootstrap() {
   const scanImportModalView = new ScanImportModalView({
     store,
     ghostOverlay: scanGhostOverlay,
+    cloudSync,
   });
   scanImportModalRef = scanImportModalView;
+  const shareHouseModalView = new ShareHouseModalView({ cloudSync });
+  const accountMenuView = new AccountMenuView({
+    store,
+    cloudSync,
+    onOpenShareModal: () => {
+      headerView.closeDrawerIfCompact();
+      shareHouseModalView.open();
+    },
+  });
   const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
   const updateBannerEl = document.getElementById('web-update-banner');
@@ -251,6 +286,7 @@ function bootstrap() {
     controls: sceneManager.controls,
     furnitureGroup: sceneManager.furnitureGroup,
     roomGroup: sceneManager.roomGroup,
+    canDragFurniture: () => !store.isReadOnly(),
     onSelect: (itemId) => {
       if (itemId) {
         featurePopupView.close();
@@ -376,15 +412,18 @@ function bootstrap() {
   selectionBarView.mount();
   helpPopoverView.mount();
   scanImportModalView.mount();
+  shareHouseModalView.mount();
+  accountMenuView.mount();
   themeSwitcherView.mount();
   warningBannerView.mount();
 
-  // Initialize Clock, Room, Default Photo Layout, and Camera
+  // Initialize Clock, Room, Default Photo Layout, Camera, and Cloud Sync
   store.setClockState(appClock.isNighttime(), appClock.getFormattedTime());
   applyClockState();
   rebuildRoom();
   store.resetToPhotoLayout();
   cameraController.applyPreset(CameraPreset.PERSPECTIVE, store.getRoomConfig());
+  cloudSync.start();
 
   // Inbound return deep-link from Android (`/?handoffCode=AB3K7M&roomId=...`)
   const inboundReturn = parseInboundReturnSearch(window.location.search);
@@ -459,6 +498,9 @@ function bootstrap() {
     selectionBarView.destroy();
     helpPopoverView.destroy();
     scanImportModalView.destroy();
+    shareHouseModalView.destroy();
+    accountMenuView.destroy();
+    cloudSync.destroy();
     themeSwitcherView.destroy();
     warningBannerView.destroy();
     updateReloadBtn?.removeEventListener('click', onReloadUpdate);

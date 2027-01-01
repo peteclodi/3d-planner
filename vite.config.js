@@ -63,13 +63,21 @@ const BE_CONNECT_ORIGINS = HAS_BE_PORT
   ? `http://127.0.0.1:${BE_PORT} https://127.0.0.1:${BE_PORT}`
   : '';
 
+const FIREBASE_IMG_ORIGINS =
+  'https://*.googleusercontent.com https://firebasestorage.googleapis.com https://three-d-planner-c9d93.firebasestorage.app';
+const FIREBASE_FRAME_ORIGINS =
+  "'self' https://three-d-planner-c9d93.firebaseapp.com https://three-d-planner-c9d93.web.app https://accounts.google.com https://apis.google.com";
+const FIREBASE_CONNECT_ORIGINS =
+  'https://bug-smasher-ce9fb.web.app https://storage.googleapis.com https://firebasestorage.googleapis.com https://three-d-planner-c9d93.firebasestorage.app https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com';
+
 const PREVIEW_CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' https://apis.google.com",
   "style-src 'self'",
-  "img-src 'self' data: blob:",
+  `img-src 'self' data: blob: ${FIREBASE_IMG_ORIGINS}`,
   "font-src 'self'",
-  `connect-src 'self'${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} https://bug-smasher-ce9fb.web.app https://storage.googleapis.com`,
+  `frame-src ${FIREBASE_FRAME_ORIGINS}`,
+  `connect-src 'self'${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} ${FIREBASE_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -78,11 +86,12 @@ const PREVIEW_CSP = [
 
 const META_CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' https://apis.google.com",
   "style-src 'self'",
-  "img-src 'self' data: blob:",
+  `img-src 'self' data: blob: ${FIREBASE_IMG_ORIGINS}`,
   "font-src 'self'",
-  `connect-src 'self'${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} https://bug-smasher-ce9fb.web.app https://storage.googleapis.com`,
+  `frame-src ${FIREBASE_FRAME_ORIGINS}`,
+  `connect-src 'self'${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} ${FIREBASE_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
@@ -90,11 +99,12 @@ const META_CSP = [
 
 const DEV_CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' https://apis.google.com",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  `img-src 'self' data: blob: ${FIREBASE_IMG_ORIGINS}`,
   "font-src 'self'",
-  `connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} https://bug-smasher-ce9fb.web.app https://storage.googleapis.com`,
+  `frame-src ${FIREBASE_FRAME_ORIGINS}`,
+  `connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*${BE_CONNECT_ORIGINS ? ` ${BE_CONNECT_ORIGINS}` : ''} ${FIREBASE_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -106,7 +116,7 @@ const COMMON_SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
-  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
 };
 
 /**
@@ -220,6 +230,9 @@ export default defineConfig(({ command }) => {
           manualChunks(id) {
             if (id.includes('node_modules/three/')) {
               return 'three';
+            }
+            if (id.includes('node_modules/firebase/') || id.includes('node_modules/@firebase/')) {
+              return 'firebase';
             }
             return undefined;
           },

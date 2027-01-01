@@ -46,6 +46,7 @@ const VALID_WALL_IDS = new Set(Object.values(WallId));
  * @property {string | null} [houseId]
  * @property {string | null} [floorId]
  * @property {string | null} [roomId]
+ * @property {string | null} [scanId]
  * @property {string | null} [roomName]
  * @property {import('./enums.js').WallIdValue | string | null} [wallId]
  * @property {number | string | null} [widthIn]
@@ -61,6 +62,7 @@ const VALID_WALL_IDS = new Set(Object.values(WallId));
  * @property {string | null} houseId
  * @property {string | null} floorId
  * @property {string} roomId
+ * @property {string | null} [scanId]
  * @property {string} roomName
  * @property {import('./enums.js').WallIdValue | null} wallId
  * @property {number} widthIn
@@ -92,6 +94,7 @@ const VALID_WALL_IDS = new Set(Object.values(WallId));
  * @property {string} roomId
  * @property {string | null} houseId
  * @property {string | null} floorId
+ * @property {string} [scanId]
  */
 
 /**
@@ -252,10 +255,12 @@ export function createScanHandoffContext(
   const roomName =
     stripControlChars(input.roomName, MAX_ROOM_NAME_LEN) || DEFAULT_HANDOFF_ROOM_NAME;
 
+  const scanId = sanitizeOptionalId(input.scanId);
   return {
     houseId: sanitizeOptionalId(input.houseId),
     floorId: sanitizeOptionalId(input.floorId),
     roomId,
+    ...(scanId ? { scanId } : {}),
     roomName,
     wallId: sanitizeOptionalWallId(input.wallId),
     widthIn: clampRoomConfigValue('width', input.widthIn ?? roomConfig.width),
@@ -281,6 +286,9 @@ export function buildScanQueryParams(context) {
     params.set('floorId', context.floorId);
   }
   params.set('roomId', context.roomId);
+  if (context.scanId) {
+    params.set('scanId', context.scanId);
+  }
   params.set('roomName', context.roomName);
   if (context.wallId) {
     params.set('wallId', context.wallId);
@@ -360,6 +368,7 @@ export function parseScanHandoffSearch(search, optionsOrDefaultOrigin = {}) {
       houseId: params.get('houseId'),
       floorId: params.get('floorId'),
       roomId: params.get('roomId'),
+      scanId: params.get('scanId'),
       roomName: params.get('roomName'),
       wallId: params.get('wallId'),
       widthIn: params.get('widthIn'),
@@ -545,11 +554,13 @@ export function parseInboundReturnSearch(search) {
   if (!handoffCode) {
     return null;
   }
+  const scanId = sanitizeOptionalId(params.get('scanId'));
   return {
     handoffCode,
     roomId: stripControlChars(params.get('roomId'), MAX_IDENTIFIER_LEN) || DEFAULT_HANDOFF_ROOM_ID,
     houseId: sanitizeOptionalId(params.get('houseId')),
     floorId: sanitizeOptionalId(params.get('floorId')),
+    ...(scanId ? { scanId } : {}),
   };
 }
 
@@ -564,6 +575,7 @@ export function parseInboundReturnSearch(search) {
 export function buildCleanUrlWithoutHandoffCode(pathname, search, hash = '') {
   const params = new URLSearchParams(search);
   params.delete('handoffCode');
+  params.delete('scanId');
   const nextQuery = params.toString();
   const safePath = pathname || '/';
   return `${safePath}${nextQuery ? `?${nextQuery}` : ''}${hash}`;

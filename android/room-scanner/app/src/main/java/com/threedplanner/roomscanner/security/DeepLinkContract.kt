@@ -213,7 +213,7 @@ object DeepLinkContract {
 
   /**
    * Builds the validated outbound Web 3D Planner return URL carrying the 6-character
-   * Crockford Base32 `handoffCode` and optional room/house/floor context.
+   * Crockford Base32 `handoffCode` and optional `roomId`, `houseId`, `floorId`, and `scanId`.
    */
   fun buildReturnWebUrl(
     rawHandoffCode: String?,
@@ -221,6 +221,7 @@ object DeepLinkContract {
     roomId: String? = null,
     houseId: String? = null,
     floorId: String? = null,
+    scanId: String? = null,
     fallbackReturnOrigin: String = DEFAULT_RETURN_ORIGIN,
   ): String? {
     val normalizedCode = DepthFrameEncoder.normalizeHandoffCode(rawHandoffCode) ?: return null
@@ -230,6 +231,7 @@ object DeepLinkContract {
     sanitizeIdentifier(roomId)?.let { queryParts += "roomId=${encodeQueryComponent(it)}" }
     sanitizeIdentifier(houseId)?.let { queryParts += "houseId=${encodeQueryComponent(it)}" }
     sanitizeIdentifier(floorId)?.let { queryParts += "floorId=${encodeQueryComponent(it)}" }
+    sanitizeIdentifier(scanId)?.let { queryParts += "scanId=${encodeQueryComponent(it)}" }
 
     return "$safeOrigin/?${queryParts.joinToString("&")}"
   }

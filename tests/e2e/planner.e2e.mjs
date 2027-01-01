@@ -862,3 +862,249 @@ test('renders /downloads?handoff=1 2-step guided sideload & auto-resume banner a
 
   expect(errors).toEqual([]);
 });
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @param {{ name: string, width: number, height: number }} vp
+ * @param {string | undefined} screenshotDir
+ */
+async function verifyShareHouseModalFlow(page, vp, screenshotDir) {
+  await page.click('#btn-open-share-house');
+  await expect(page.locator('#share-house-modal')).toBeVisible();
+  await expect(page.locator('#share-house-link-input')).toHaveValue(/\?houseId=house-mem-1$/);
+
+  await page.fill('#share-invite-email', 'wife.clodi@gmail.com');
+  await page.selectOption('#share-invite-role', 'viewer');
+  await page.click('#btn-send-house-invite');
+  await expect(page.locator('#share-invites-list')).toContainText('w***@gmail.com');
+  await expect(page.locator('#share-invites-list')).toContainText('Viewer');
+
+  await page.fill('#share-invite-email', 'son.clodi@gmail.com');
+  await page.selectOption('#share-invite-role', 'editor');
+  await page.click('#btn-send-house-invite');
+  await expect(page.locator('#share-invites-list')).toContainText('s***@gmail.com');
+  await expect(page.locator('#share-invites-list')).toContainText('Editor');
+
+  const rawInviteeCheck = await page.evaluate(() => {
+    const text = document.body.innerText || '';
+    return text.includes('wife.clodi@gmail.com') || text.includes('son.clodi@gmail.com');
+  });
+  expect(rawInviteeCheck).toBe(false);
+
+  if (screenshotDir && vp.width === 412) {
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    await page.screenshot({ path: `${screenshotDir}/mobile-412x915-share-house-modal.png` });
+  }
+
+  for (const theme of THEMES) {
+    await page.evaluate((t) => {
+      document.documentElement.setAttribute('data-theme', t);
+    }, theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const shareAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(shareAxe.violations, `ShareHouseModalView axe (${vp.name}/${theme})`).toEqual([]);
+  }
+
+  await page.click('#btn-close-share-modal');
+  await expect(page.locator('#share-house-modal')).toBeHidden();
+}
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @param {{ name: string, width: number, height: number }} vp
+ * @param {import('@playwright/test').Locator} trigger
+ * @param {string | undefined} screenshotDir
+ */
+async function verifyViewerReadOnlyAndSignOutFlow(page, vp, trigger, screenshotDir) {
+  await page.evaluate(() => {
+    const repo = window.__3D_PLANNER_ACTIVE_CLOUD_REPO__;
+    const map = repo?.inspectHouses?.();
+    const shared = map?.get('house-e2e-shared-viewer');
+    if (shared) {
+      shared.houseDoc.members['uid-e2e-owner'] = {
+        role: 'viewer',
+        displayName: 'Pete',
+        joinedAt: Date.now(),
+      };
+      shared.houseDoc.memberUids.push('uid-e2e-owner');
+    }
+  });
+  await page.evaluate(async () => {
+    const repo = window.__3D_PLANNER_ACTIVE_CLOUD_REPO__;
+    await repo?.signInWithGoogle?.();
+  });
+
+  await trigger.click();
+  await expect(page.locator('#account-popover')).toBeVisible();
+  await page.selectOption('#account-house-select', 'house-e2e-shared-viewer');
+  await expect(page.locator('#account-role-badge')).toHaveText('Viewer');
+  await expect(page.locator('#account-sync-pill')).toHaveText('Read-Only');
+  await page.click('#btn-close-account-popover');
+
+  await expect(page.locator('#viewer-readonly-banner')).toBeVisible();
+  await expect(page.locator('#viewer-readonly-banner')).toContainText(
+    'Viewing Shared House (Read-Only)'
+  );
+  await expect(page.locator('#room-summary')).toContainText("11.0' × 15.0'");
+
+  await expect(page.locator('#btn-photo-layout')).toBeDisabled();
+  await expect(page.locator('#btn-clear-furniture')).toBeDisabled();
+  await expect(page.locator('#btn-launch-android-scan')).toBeDisabled();
+  await page.click('[data-camera-preset="top"]');
+
+  const isCompact = vp.width <= 1024;
+  if (isCompact) {
+    await page.click('#toggle-sidebar-btn');
+  }
+  await page.click('#tab-furniture');
+  await expect(page.locator('.catalog-card').first()).toBeDisabled();
+
+  await page.click('#opt-ceiling');
+  await expect(page.locator('#opt-ceiling')).toBeChecked();
+
+  await page.locator('#placed-items-list button[data-action="select"]').first().click();
+  if (isCompact) {
+    await page.click('#close-sidebar-btn');
+  }
+
+  await expect(page.locator('#selected-floating')).toBeVisible();
+  await expect(page.locator('#btn-delete-selected')).toBeDisabled();
+  await expect(page.locator('#btn-nudge-right')).toBeDisabled();
+  await expect(page.locator('#btn-deselect-item')).toBeEnabled();
+
+  if (screenshotDir) {
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const filename =
+      vp.width === 412
+        ? 'mobile-412x915-viewer-readonly.png'
+        : 'desktop-1280x800-viewer-readonly.png';
+    await page.screenshot({ path: `${screenshotDir}/${filename}` });
+  }
+
+  for (const theme of THEMES) {
+    await page.selectOption('#theme-select', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const viewerAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(viewerAxe.violations, `Viewer Read-Only mode axe (${vp.name}/${theme})`).toEqual([]);
+  }
+
+  await trigger.click();
+  await expect(page.locator('#account-popover')).toBeVisible();
+  await page.click('#btn-sign-out');
+
+  await expect(trigger).toContainText('Guest · Local');
+  await expect(page.locator('#viewer-readonly-banner')).toBeHidden();
+  await expect(page.locator('#btn-photo-layout')).toBeEnabled();
+}
+
+test('Google SSO, Guest-to-Cloud promotion, ShareHouseModalView family invites, Viewer Read-Only mode & Sign-Out pass axe WCAG 2.2 AA (412×915 & 1280×800, dark & light)', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+
+  await page.addInitScript(() => {
+    window.__3D_PLANNER_TEST_CLOUD_REPO__ = {
+      testUser: {
+        uid: 'uid-e2e-owner',
+        email: 'pete.clodi@gmail.com',
+        displayName: 'Pete',
+        emailVerified: true,
+        idToken: 'e2e-rs256-token',
+      },
+      houses: [
+        {
+          houseId: 'house-e2e-shared-viewer',
+          name: 'Grandma House',
+          ownerUid: 'uid-grandma',
+          members: {
+            'uid-grandma': { role: 'owner', displayName: 'Grandma' },
+          },
+          roomConfig: { width: 132, length: 180, ceilingH: 96, kneeWallH: 60 },
+          furniture: [
+            {
+              id: 'shared-bed-1',
+              type: 'house_bed',
+              name: 'Pink House Bed',
+              w: 42,
+              d: 78,
+              h: 62,
+              x: 66,
+              z: 90,
+              angle: 0,
+              color: '#f5b8c2',
+            },
+          ],
+          invites: [],
+        },
+      ],
+    };
+  });
+
+  for (const vp of [
+    { name: 'mobile-pixel', width: 412, height: 915 },
+    { name: 'desktop', width: 1280, height: 800 },
+  ]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    const trigger = page.locator('#btn-account-trigger');
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toContainText('Guest · Local');
+    if (vp.width <= 640) {
+      const box = await trigger.boundingBox();
+      expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+
+    if (vp.width <= 1024) {
+      await page.click('#toggle-sidebar-btn');
+    }
+    await page.click('#tab-room');
+    await page.fill('#slider-input-width', '120');
+    await expect(page.locator('#room-summary')).toContainText("10.0' × 14.0'");
+    if (vp.width <= 1024) {
+      await page.click('#close-sidebar-btn');
+    }
+
+    await trigger.click();
+    await expect(page.locator('#account-popover')).toBeVisible();
+    await page.click('#btn-google-sign-in');
+
+    await expect(page.locator('#account-masked-email')).toHaveText('p***@gmail.com');
+    await expect(page.locator('#account-role-badge')).toHaveText('Owner');
+    await expect(page.locator('#account-sync-pill')).toHaveText('Synced');
+    await expect(page.locator('#room-summary')).toContainText("10.0' × 14.0'");
+
+    const storageAndPiiCheck = await page.evaluate(() => {
+      const bodyText = document.body.innerText || '';
+      const allKeys = [...Object.keys(window.localStorage), ...Object.keys(window.sessionStorage)];
+      return {
+        hasRawOwnerEmail: bodyText.includes('pete.clodi@gmail.com'),
+        hasTokenInStorage: allKeys.some(
+          (k) => k.toLowerCase().includes('token') || k.toLowerCase().includes('firebase:auth')
+        ),
+      };
+    });
+    expect(storageAndPiiCheck.hasRawOwnerEmail).toBe(false);
+    expect(storageAndPiiCheck.hasTokenInStorage).toBe(false);
+
+    await verifyShareHouseModalFlow(page, vp, screenshotDir);
+    await verifyViewerReadOnlyAndSignOutFlow(page, vp, trigger, screenshotDir);
+  }
+
+  expect(errors).toEqual([]);
+});

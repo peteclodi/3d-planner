@@ -166,7 +166,12 @@ export class FeaturePopupView {
       () => document.removeEventListener('keydown', onKeyDown),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, syncActive),
       this.store.subscribe(StoreEvent.CLOCK_CHANGED, syncActive),
-      this.store.subscribe(StoreEvent.FURNITURE_CHANGED, syncActive)
+      this.store.subscribe(StoreEvent.FURNITURE_CHANGED, syncActive),
+      this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, () => {
+        if (this.store.isReadOnly()) {
+          this.close();
+        }
+      })
     );
   }
 
@@ -183,6 +188,9 @@ export class FeaturePopupView {
    * @param {string} featureId
    */
   open(featureId) {
+    if (this.store.isReadOnly()) {
+      return;
+    }
     const schema = FEATURE_SCHEMAS[featureId];
     if (!schema || !this.popupEl || !this.titleEl || !this.bodyEl) {
       return;

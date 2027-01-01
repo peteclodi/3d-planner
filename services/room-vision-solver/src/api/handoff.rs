@@ -25,11 +25,16 @@ pub enum HandoffError {
     StoreFull,
     #[error("handoff code not found or expired")]
     NotFound,
+    #[error("authentication required to access owner-scoped handoff")]
+    AuthRequired,
+    #[error("caller is not authorized to access this handoff")]
+    Forbidden,
 }
 
 struct StoredEntry {
     /// Serialized validated geometry JSON only (zero image data ever stored).
     json_bytes: Vec<u8>,
+    owner_uid: Option<String>,
     expires_at: Instant,
 }
 
@@ -53,6 +58,14 @@ impl HandoffStore {
     pub async fn put(
         &self,
         bundle: &RoomScanBundle,
+    ) -> Result<HandoffCreateResponse, HandoffError> {
+        self.put_with_owner(bundle, None).await
+    }
+
+    pub async fn put_with_owner(
+        &self,
+        bundle: &RoomScanBundle,
+        owner_uid: Option<&str>,
     ) -> Result<HandoffCreateResponse, HandoffError> {
         bundle
             .validate()
@@ -90,6 +103,7 @@ impl HandoffStore {
             code.clone(),
             StoredEntry {
                 json_bytes,
+                owner_uid: owner_uid.map(str::to_string),
                 expires_at,
             },
         );
@@ -102,12 +116,27 @@ impl HandoffStore {
     }
 
     pub async fn get(&self, raw_code: &str) -> Result<RoomScanBundle, HandoffError> {
+        self.get_authorized(raw_code, None).await
+    }
+
+    pub async fn get_authorized(
+        &self,
+        raw_code: &str,
+        requester_uid: Option<&str>,
+    ) -> Result<RoomScanBundle, HandoffError> {
         let code = normalize_handoff_code(raw_code).ok_or(HandoffError::NotFound)?;
         let now = Instant::now();
         let mut map = self.entries.lock().await;
         map.retain(|_, entry| entry.expires_at > now);
 
         let entry = map.get(&code).ok_or(HandoffError::NotFound)?;
+        if let Some(owner) = &entry.owner_uid {
+            match requester_uid {
+                None => return Err(HandoffError::AuthRequired),
+                Some(uid) if uid != owner.as_str() => return Err(HandoffError::Forbidden),
+                Some(_) => {}
+            }
+        }
         serde_json::from_slice::<RoomScanBundle>(&entry.json_bytes)
             .map_err(|_| HandoffError::NotFound)
     }
@@ -215,5 +244,35 @@ mod tests {
             store.get(&created.code).await,
             Err(HandoffError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn enforces_owner_scoped_authorization() {
+        let store = HandoffStore::new(60, 4);
+        let owned = store
+            .put_with_owner(&sample_bundle(), Some("uid-alpha"))
+            .await
+            .expect("stored owned");
+
+        assert!(matches!(
+            store.get_authorized(&owned.code, None).await,
+            Err(HandoffError::AuthRequired)
+        ));
+        assert!(matches!(
+            store.get_authorized(&owned.code, Some("uid-beta")).await,
+            Err(HandoffError::Forbidden)
+        ));
+        let ok = store
+            .get_authorized(&owned.code, Some("uid-alpha"))
+            .await
+            .expect("owner allowed");
+        assert_eq!(ok.scan_id.as_deref(), Some("scan-test"));
+
+        let anon = store.put(&sample_bundle()).await.expect("stored anon");
+        assert!(store.get_authorized(&anon.code, None).await.is_ok());
+        assert!(store
+            .get_authorized(&anon.code, Some("uid-beta"))
+            .await
+            .is_ok());
     }
 }

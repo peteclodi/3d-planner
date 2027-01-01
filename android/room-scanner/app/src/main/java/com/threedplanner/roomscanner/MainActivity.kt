@@ -23,11 +23,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.google.ar.core.ArCoreApk
 import com.threedplanner.roomscanner.ar.ArRoomSessionManager
+import com.threedplanner.roomscanner.auth.FirebaseCredentialAuthRepository
 import com.threedplanner.roomscanner.data.AppUpdateManager
+import com.threedplanner.roomscanner.data.FirestoreHouseSyncRepository
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.security.CompositeAppCheckTokenProvider
 import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
 import com.threedplanner.roomscanner.security.DeepLinkContract
+import com.threedplanner.roomscanner.security.IdTokenProvider
 import com.threedplanner.roomscanner.security.PlayIntegrityAppCheckProvider
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanUiState
@@ -59,6 +62,8 @@ class MainActivity : ComponentActivity() {
 
     arSessionManager = ArRoomSessionManager(applicationContext)
 
+    val authRepository = FirebaseCredentialAuthRepository(applicationContext)
+    val houseSyncRepository = FirestoreHouseSyncRepository(applicationContext)
     val playIntegrityProvider = PlayIntegrityAppCheckProvider(applicationContext)
     val tokenProvider = if (BuildConfig.DEBUG && BuildConfig.DEBUG_APP_CHECK_TOKEN.isNotBlank()) {
       CompositeAppCheckTokenProvider(
@@ -68,7 +73,10 @@ class MainActivity : ComponentActivity() {
     } else {
       playIntegrityProvider
     }
-    val apiClient = VisionApiClient(tokenProvider = tokenProvider)
+    val apiClient = VisionApiClient(
+      tokenProvider = tokenProvider,
+      idTokenProvider = IdTokenProvider { forceRefresh -> authRepository.getIdToken(forceRefresh) },
+    )
     val updateManager = AppUpdateManager(applicationContext)
 
     viewModel = ViewModelProvider(
@@ -76,7 +84,12 @@ class MainActivity : ComponentActivity() {
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-          WallScanViewModel(apiClient, updateManager) as T
+          WallScanViewModel(
+            apiClient = apiClient,
+            updateManager = updateManager,
+            authRepository = authRepository,
+            houseSyncRepository = houseSyncRepository,
+          ) as T
       },
     )[WallScanViewModel::class.java]
 
@@ -154,6 +167,11 @@ class MainActivity : ComponentActivity() {
           onRescanWall = viewModel::rescanCurrentWall,
           onRequestHandoffCode = viewModel::requestHandoffCode,
           onOpenInWebPlanner = { viewModel.openInWebPlanner(::openWebPlannerReturnUrl) },
+          onSignInWithGoogle = { viewModel.signInWithGoogle(this@MainActivity) },
+          onSignOut = viewModel::signOut,
+          onSelectHouse = viewModel::selectHouse,
+          onCreateMyHouse = { viewModel.createDefaultHouse() },
+          onUploadScanToCloudHouse = viewModel::uploadScanToCloudHouse,
           onCopyHandoffCode = ::copyToClipboard,
           onShareJson = ::shareScanBundleJson,
           onStartNewRoom = viewModel::startNewRoomScan,

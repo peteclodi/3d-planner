@@ -40,6 +40,8 @@ export const RoomScanImportErrorCode = Object.freeze({
  * @property {typeof fetch} [fetchImpl]
  * @property {string} [appCheckToken]
  * @property {() => (string | null | undefined | Promise<string | null | undefined>)} [getAppCheckToken]
+ * @property {string} [idToken]
+ * @property {() => (string | null | undefined | Promise<string | null | undefined>)} [getIdToken]
  * @property {AbortSignal} [signal]
  */
 
@@ -124,6 +126,27 @@ async function resolveAppCheckToken(options) {
   }
   try {
     const token = await options.getAppCheckToken();
+    return typeof token === 'string' && token.trim().length > 0 ? token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves an optional Firebase Auth Bearer ID token from direct string or async hook.
+ * Never logs credentials or tokens.
+ * @param {FetchScanOptions} options
+ * @returns {Promise<string | null>}
+ */
+async function resolveIdToken(options) {
+  if (typeof options.idToken === 'string' && options.idToken.trim().length > 0) {
+    return options.idToken.trim();
+  }
+  if (typeof options.getIdToken !== 'function') {
+    return null;
+  }
+  try {
+    const token = await options.getIdToken();
     return typeof token === 'string' && token.trim().length > 0 ? token.trim() : null;
   } catch {
     return null;
@@ -262,9 +285,15 @@ export async function fetchScanByHandoffCode(rawCode, roomConfig, options = {}) 
 
   /** @type {Record<string, string>} */
   const headers = { Accept: 'application/json' };
-  const appCheckToken = await resolveAppCheckToken(options);
+  const [appCheckToken, idToken] = await Promise.all([
+    resolveAppCheckToken(options),
+    resolveIdToken(options),
+  ]);
   if (appCheckToken) {
     headers['X-Firebase-AppCheck'] = appCheckToken;
+  }
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
   }
 
   const response = await performTimedFetch(fetchImpl, url, headers, timeoutMs, options.signal);

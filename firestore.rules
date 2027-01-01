@@ -1,0 +1,793 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Database: Cloud Firestore Standard Edition — (default)
+// Project: Whole-House 3D Scanning & Parametric Customization Platform
+//
+// 1. Collection: /users/{uid}
+//    Document ID: Firebase Auth UID
+//    Access: Strictly owner-only get/create/update/delete; list denied (anti-enumeration)
+//    Fields:
+//      - displayName: string (optional, <= 80 chars)
+//      - theme: string (optional, 'system' | 'light' | 'dark')
+//      - snapInches: number (optional, 0..24)
+//      - defaultHouseId: string | null (optional, <= 128 chars)
+//      - sharedHouseIds: list<string> (optional, <= 50 items)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (required)
+//
+// 2. Collection: /houses/{houseId}
+//    Document ID: House ID
+//    Access: 3-role RBAC ('owner', 'editor', 'viewer') + verified-email atomic invite claim
+//    Fields:
+//      - ownerUid: string (required, 1..128 chars, immutable on update)
+//      - name: string (required, 1..120 chars)
+//      - schemaVersion: int (required, 1 | 2)
+//      - memberUids: list<string> (required, 1..25 items, 1:1 with members.keys(), contains ownerUid)
+//      - members: map<uid, { role: 'owner'|'editor'|'viewer', displayName: string<=80, joinedAt: timestamp }> (required, 1..25 entries)
+//      - floorOrder: list<string> (required, <= 16 floor IDs)
+//      - activeDefaultFloorId: string | null (optional, <= 128 chars)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (required)
+//
+// 3. Subcollection & Collection Group: /houses/{houseId}/invites/{inviteEmail} & /{path=**}/invites/{inviteEmail}
+//    Document ID: Lowercase invited email (3..254 chars)
+//    Access: House owner full CRUD; verified invitee read (including collectionGroup) & delete (claim/decline)
+//    Fields:
+//      - email: string (required, == inviteEmail lowercase)
+//      - role: string (required, 'editor' | 'viewer' — never 'owner')
+//      - houseId: string (required, == parent houseId)
+//      - houseName: string (required, 1..120 chars)
+//      - invitedByUid: string (required, == request.auth.uid)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (optional)
+//
+// 4. Subcollection: /houses/{houseId}/floors/{floorId}
+//    Access: House members read; owner & editor create/update/delete
+//    Fields:
+//      - name: string (required, 1..80 chars)
+//      - levelIndex: int (required, -5..20)
+//      - elevationIn: number (required)
+//      - defaultCeilingHeightIn: number (required, 48..360)
+//      - floorThicknessIn: number (required, 0..48)
+//      - openings: list (required, <= 64 items)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (required)
+//
+// 5. Subcollection: /houses/{houseId}/rooms/{roomId}
+//    Access: House members read; owner & editor create/update/delete
+//    Fields:
+//      - floorId: string (required, 1..128 chars)
+//      - name: string (required, 1..120 chars)
+//      - roomType: string (required, 1..40 chars)
+//      - floorTransform: map (optional, <= 32 keys)
+//      - perimeter: map (optional, <= 32 keys)
+//      - ceilingProfile: map (optional, <= 32 keys)
+//      - wallSegments: list (optional, <= 24 items)
+//      - floorFinish: map | null (optional, <= 32 keys)
+//      - furniture: list (optional, <= 200 items)
+//      - legacyRoomConfig: map | null (optional, <= 128 keys)
+//      - updatedByUid: string (required, == request.auth.uid)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (required)
+//
+// 6. Subcollection: /houses/{houseId}/materials/{materialId}
+//    Access: House members read; owner & editor create/update/delete
+//    Fields:
+//      - name: string (required, 1..80 chars)
+//      - category: string (required, 1..40 chars)
+//      - baseColorHex: string (required, ^#[0-9a-fA-F]{6}$)
+//      - secondaryColorHex: string | null (optional, ^#[0-9a-fA-F]{6}$)
+//      - roughness: number (required, 0..1)
+//      - metalness: number (required, 0..1)
+//      - repeatWidthIn: number (required, > 0 && <= 600)
+//      - repeatHeightIn: number (required, > 0 && <= 600)
+//      - swatchStoragePath: string | null (optional, <= 256 chars, scoped to houses/{houseId}/swatches/*.webp)
+//      - provenance: map | null (optional, <= 32 keys)
+//      - updatedByUid: string (required, == request.auth.uid)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (required)
+//
+// 7. Subcollection: /houses/{houseId}/scans/{scanId}
+//    Access: House members read; owner & editor create/update/delete
+//    Fields:
+//      - roomId: string (required, <= 128 chars)
+//      - floorId: string (required, <= 128 chars)
+//      - sourceMode: string (required, <= 40 chars)
+//      - deviceModel: string (required, <= 80 chars)
+//      - loopClosureErrorIn: number | null (optional)
+//      - tapeCalibrated: bool (required)
+//      - bundle: map (required, <= 64 keys)
+//      - createdByUid: string (required, == request.auth.uid on create, immutable on update)
+//      - createdAt: timestamp (required, immutable on update)
+//      - updatedAt: timestamp (required)
+//
+// 8. Subcollection: /houses/{houseId}/comments/{commentId}
+//    Access: All house members ('owner', 'editor', 'viewer') read & create;
+//            author edit text/authorName/status/updatedAt; owner & editor toggle status/updatedAt;
+//            author or house owner delete.
+//    Fields:
+//      - floorId: string (required, 1..128 chars, immutable)
+//      - roomId: string (required, 1..128 chars, immutable)
+//      - targetKind: string (required, 'point_3d'|'furniture'|'wall_feature'|'wall'|'room', immutable)
+//      - targetId: string | null (optional, <= 128 chars, immutable)
+//      - anchorPosIn: { x: number, y: number, z: number } | null (optional, immutable)
+//      - cameraBookmark: { pos: list[3], target: list[3] } | null (optional, immutable)
+//      - parentCommentId: string | null (optional, <= 128 chars, immutable)
+//      - authorUid: string (required, == request.auth.uid on create, immutable)
+//      - authorName: string (required, 1..80 chars)
+//      - text: string (required, 1..1000 chars)
+//      - status: string (required, 'open' on create, 'open' | 'resolved' on update)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Common Auth & Primitive Helpers
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasVerifiedEmail() {
+      return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string;
+    }
+
+    function isBoundedIdAt(items, idx) {
+      return items.size() <= idx ||
+        (items[idx] is string && items[idx].size() >= 1 && items[idx].size() <= 128);
+    }
+
+    function isValidFloorOrderList(items) {
+      return items is list &&
+        items.size() <= 16 &&
+        isBoundedIdAt(items, 0) &&
+        isBoundedIdAt(items, 1) &&
+        isBoundedIdAt(items, 2) &&
+        isBoundedIdAt(items, 3) &&
+        isBoundedIdAt(items, 4) &&
+        isBoundedIdAt(items, 5) &&
+        isBoundedIdAt(items, 6) &&
+        isBoundedIdAt(items, 7) &&
+        isBoundedIdAt(items, 8) &&
+        isBoundedIdAt(items, 9) &&
+        isBoundedIdAt(items, 10) &&
+        isBoundedIdAt(items, 11) &&
+        isBoundedIdAt(items, 12) &&
+        isBoundedIdAt(items, 13) &&
+        isBoundedIdAt(items, 14) &&
+        isBoundedIdAt(items, 15);
+    }
+
+    // ===============================================================
+    // House RBAC Lookup Helpers (including atomic writeBatch support)
+    // ===============================================================
+
+    function houseDoc(parentHouseId) {
+      return get(/databases/$(database)/documents/houses/$(parentHouseId));
+    }
+
+    function hasMemberRole(docSnap, allowedRoles) {
+      return docSnap != null &&
+        'members' in docSnap.data &&
+        docSnap.data.members is map &&
+        request.auth.uid in docSnap.data.members &&
+        docSnap.data.members[request.auth.uid] is map &&
+        'role' in docSnap.data.members[request.auth.uid] &&
+        docSnap.data.members[request.auth.uid].role in allowedRoles;
+    }
+
+    function isExistingHouseWithRole(parentHouseId, allowedRoles) {
+      let housePath = /databases/$(database)/documents/houses/$(parentHouseId);
+      return isAuthenticated() &&
+        exists(housePath) &&
+        hasMemberRole(houseDoc(parentHouseId), allowedRoles);
+    }
+
+    // Supports atomic initial writeBatch creating houses/{houseId} alongside
+    // initial floors, rooms, materials, scans, invites, or comments.
+    // Must ONLY be called inside write rules (create/update/delete), never read/list.
+    function isBatchCreatedHouseWithRole(parentHouseId, allowedRoles) {
+      let housePath = /databases/$(database)/documents/houses/$(parentHouseId);
+      return isAuthenticated() &&
+        !exists(housePath) &&
+        existsAfter(housePath) &&
+        hasMemberRole(getAfter(housePath), allowedRoles);
+    }
+
+    function isHouseMember(parentHouseId) {
+      return isExistingHouseWithRole(parentHouseId, ['owner', 'editor', 'viewer']);
+    }
+
+    function isHouseMemberForWrite(parentHouseId) {
+      return isExistingHouseWithRole(parentHouseId, ['owner', 'editor', 'viewer']) ||
+        isBatchCreatedHouseWithRole(parentHouseId, ['owner', 'editor', 'viewer']);
+    }
+
+    function canEditHouse(parentHouseId) {
+      return isExistingHouseWithRole(parentHouseId, ['owner', 'editor']) ||
+        isBatchCreatedHouseWithRole(parentHouseId, ['owner', 'editor']);
+    }
+
+    function isHouseOwner(parentHouseId) {
+      return isExistingHouseWithRole(parentHouseId, ['owner']);
+    }
+
+    function isHouseOwnerForWrite(parentHouseId) {
+      return isExistingHouseWithRole(parentHouseId, ['owner']) ||
+        isBatchCreatedHouseWithRole(parentHouseId, ['owner']);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasOnly([
+          'displayName',
+          'theme',
+          'snapInches',
+          'defaultHouseId',
+          'sharedHouseIds',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        (!('theme' in data) || (data.theme is string && data.theme in ['system', 'light', 'dark'])) &&
+        (!('snapInches' in data) || (data.snapInches is number && data.snapInches >= 0 && data.snapInches <= 24)) &&
+        (!('defaultHouseId' in data) || data.defaultHouseId == null || (data.defaultHouseId is string && data.defaultHouseId.size() <= 128)) &&
+        (!('sharedHouseIds' in data) || (data.sharedHouseIds is list && data.sharedHouseIds.size() <= 50)) &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberEntry(entry, allowedRoles) {
+      return entry is map &&
+        entry.keys().hasOnly(['role', 'displayName', 'joinedAt']) &&
+        'role' in entry && entry.role is string && entry.role in allowedRoles &&
+        'displayName' in entry && entry.displayName is string && entry.displayName.size() <= 80 &&
+        'joinedAt' in entry && entry.joinedAt is timestamp;
+    }
+
+    function isValidHouseMemberAt(data, keys, idx) {
+      return keys.size() <= idx || (
+        keys[idx] is string &&
+        keys[idx].size() >= 1 &&
+        keys[idx].size() <= 128 &&
+        isValidMemberEntry(
+          data.members[keys[idx]],
+          keys[idx] == data.ownerUid ? ['owner'] : ['editor', 'viewer']
+        )
+      );
+    }
+
+    function isValidAllHouseMembers(data) {
+      let keys = data.members.keys();
+      return isValidHouseMemberAt(data, keys, 0) &&
+        isValidHouseMemberAt(data, keys, 1) &&
+        isValidHouseMemberAt(data, keys, 2) &&
+        isValidHouseMemberAt(data, keys, 3) &&
+        isValidHouseMemberAt(data, keys, 4) &&
+        isValidHouseMemberAt(data, keys, 5) &&
+        isValidHouseMemberAt(data, keys, 6) &&
+        isValidHouseMemberAt(data, keys, 7) &&
+        isValidHouseMemberAt(data, keys, 8) &&
+        isValidHouseMemberAt(data, keys, 9) &&
+        isValidHouseMemberAt(data, keys, 10) &&
+        isValidHouseMemberAt(data, keys, 11) &&
+        isValidHouseMemberAt(data, keys, 12) &&
+        isValidHouseMemberAt(data, keys, 13) &&
+        isValidHouseMemberAt(data, keys, 14) &&
+        isValidHouseMemberAt(data, keys, 15) &&
+        isValidHouseMemberAt(data, keys, 16) &&
+        isValidHouseMemberAt(data, keys, 17) &&
+        isValidHouseMemberAt(data, keys, 18) &&
+        isValidHouseMemberAt(data, keys, 19) &&
+        isValidHouseMemberAt(data, keys, 20) &&
+        isValidHouseMemberAt(data, keys, 21) &&
+        isValidHouseMemberAt(data, keys, 22) &&
+        isValidHouseMemberAt(data, keys, 23) &&
+        isValidHouseMemberAt(data, keys, 24);
+    }
+
+    function isValidHouse(data) {
+      return data.keys().hasOnly([
+          'ownerUid',
+          'name',
+          'schemaVersion',
+          'memberUids',
+          'members',
+          'floorOrder',
+          'activeDefaultFloorId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'ownerUid' in data && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        'name' in data && data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        'schemaVersion' in data && data.schemaVersion is int && data.schemaVersion in [1, 2] &&
+        'memberUids' in data && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 &&
+        data.ownerUid in data.memberUids &&
+        'members' in data && data.members is map && data.members.size() >= 1 && data.members.size() <= 25 &&
+        data.members.size() == data.memberUids.size() &&
+        data.members.keys().hasAll(data.memberUids) &&
+        data.memberUids.hasAll(data.members.keys()) &&
+        data.ownerUid in data.members &&
+        data.members[data.ownerUid].role == 'owner' &&
+        isValidAllHouseMembers(data) &&
+        'floorOrder' in data && isValidFloorOrderList(data.floorOrder) &&
+        (!('activeDefaultFloorId' in data) || data.activeDefaultFloorId == null || (data.activeDefaultFloorId is string && data.activeDefaultFloorId.size() <= 128)) &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    function isValidInviteClaimWithDoc(inviteDoc) {
+      return inviteDoc != null &&
+        'role' in inviteDoc.data &&
+        inviteDoc.data.role in ['editor', 'viewer'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'memberUids', 'updatedAt']) &&
+        request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid]) &&
+        request.auth.uid in request.resource.data.members &&
+        isValidMemberEntry(request.resource.data.members[request.auth.uid], [inviteDoc.data.role]) &&
+        request.resource.data.memberUids.size() == resource.data.memberUids.size() + 1 &&
+        request.resource.data.memberUids.hasAll(resource.data.memberUids) &&
+        request.auth.uid in request.resource.data.memberUids;
+    }
+
+    function isValidInviteClaimForEmail(parentHouseId, lowerEmail) {
+      let invitePath = /databases/$(database)/documents/houses/$(parentHouseId)/invites/$(lowerEmail);
+      return exists(invitePath) &&
+        !existsAfter(invitePath) &&
+        isValidInviteClaimWithDoc(get(invitePath));
+    }
+
+    function isValidInviteClaim(parentHouseId) {
+      return hasVerifiedEmail() &&
+        'members' in resource.data &&
+        resource.data.members is map &&
+        'memberUids' in resource.data &&
+        resource.data.memberUids is list &&
+        !(request.auth.uid in resource.data.members) &&
+        !(request.auth.uid in resource.data.memberUids) &&
+        isValidInviteClaimForEmail(parentHouseId, request.auth.token.email.lower());
+    }
+
+    function isValidInvite(data, parentHouseId, expectedEmail) {
+      return expectedEmail == expectedEmail.lower() &&
+        expectedEmail.size() >= 3 &&
+        expectedEmail.size() <= 254 &&
+        expectedEmail.matches('^[^@\\s]+@[^@\\s]+$') &&
+        data.keys().hasOnly([
+          'email',
+          'role',
+          'houseId',
+          'houseName',
+          'invitedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'email' in data && data.email is string && data.email == expectedEmail &&
+        'role' in data && data.role is string && data.role in ['editor', 'viewer'] &&
+        'houseId' in data && data.houseId is string && data.houseId == parentHouseId &&
+        'houseName' in data && data.houseName is string && data.houseName.size() >= 1 && data.houseName.size() <= 120 &&
+        'invitedByUid' in data && data.invitedByUid is string && data.invitedByUid == request.auth.uid &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidFloor(data) {
+      return data.keys().hasOnly([
+          'name',
+          'levelIndex',
+          'elevationIn',
+          'defaultCeilingHeightIn',
+          'floorThicknessIn',
+          'openings',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'name' in data && data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        'levelIndex' in data && data.levelIndex is int && data.levelIndex >= -5 && data.levelIndex <= 20 &&
+        'elevationIn' in data && data.elevationIn is number && data.elevationIn >= -12000 && data.elevationIn <= 120000 &&
+        'defaultCeilingHeightIn' in data && data.defaultCeilingHeightIn is number && data.defaultCeilingHeightIn >= 48 && data.defaultCeilingHeightIn <= 360 &&
+        'floorThicknessIn' in data && data.floorThicknessIn is number && data.floorThicknessIn >= 0 && data.floorThicknessIn <= 48 &&
+        'openings' in data && data.openings is list && data.openings.size() <= 64 &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasOnly([
+          'floorId',
+          'name',
+          'roomType',
+          'floorTransform',
+          'perimeter',
+          'ceilingProfile',
+          'wallSegments',
+          'floorFinish',
+          'furniture',
+          'legacyRoomConfig',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'floorId' in data && data.floorId is string && data.floorId.size() >= 1 && data.floorId.size() <= 128 &&
+        'name' in data && data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        'roomType' in data && data.roomType is string && data.roomType.size() >= 1 && data.roomType.size() <= 40 &&
+        (!('floorTransform' in data) || (data.floorTransform is map && data.floorTransform.size() <= 32)) &&
+        (!('perimeter' in data) || (data.perimeter is map && data.perimeter.size() <= 32)) &&
+        (!('ceilingProfile' in data) || (data.ceilingProfile is map && data.ceilingProfile.size() <= 32)) &&
+        (!('wallSegments' in data) || (data.wallSegments is list && data.wallSegments.size() <= 24)) &&
+        (!('floorFinish' in data) || data.floorFinish == null || (data.floorFinish is map && data.floorFinish.size() <= 32)) &&
+        (!('furniture' in data) || (data.furniture is list && data.furniture.size() <= 200)) &&
+        (!('legacyRoomConfig' in data) || data.legacyRoomConfig == null || (data.legacyRoomConfig is map && data.legacyRoomConfig.size() <= 128)) &&
+        'updatedByUid' in data && data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    function isValidSwatchStoragePathParts(parts, parentHouseId) {
+      return parts.size() == 4 &&
+        parts[0] == 'houses' &&
+        parts[1] == parentHouseId &&
+        parts[2] == 'swatches' &&
+        parts[3].matches('^[A-Za-z0-9_-]+\\.webp$');
+    }
+
+    function isValidSwatchStoragePath(path, parentHouseId) {
+      return path is string &&
+        path.size() <= 256 &&
+        isValidSwatchStoragePathParts(path.split('/'), parentHouseId);
+    }
+
+    function isValidMaterial(data, parentHouseId) {
+      return data.keys().hasOnly([
+          'name',
+          'category',
+          'baseColorHex',
+          'secondaryColorHex',
+          'roughness',
+          'metalness',
+          'repeatWidthIn',
+          'repeatHeightIn',
+          'swatchStoragePath',
+          'provenance',
+          'updatedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'name' in data && data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        'category' in data && data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        'baseColorHex' in data && data.baseColorHex is string && data.baseColorHex.matches('^#[0-9a-fA-F]{6}$') &&
+        (!('secondaryColorHex' in data) || data.secondaryColorHex == null || (data.secondaryColorHex is string && data.secondaryColorHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+        'roughness' in data && data.roughness is number && data.roughness >= 0 && data.roughness <= 1 &&
+        'metalness' in data && data.metalness is number && data.metalness >= 0 && data.metalness <= 1 &&
+        'repeatWidthIn' in data && data.repeatWidthIn is number && data.repeatWidthIn > 0 && data.repeatWidthIn <= 600 &&
+        'repeatHeightIn' in data && data.repeatHeightIn is number && data.repeatHeightIn > 0 && data.repeatHeightIn <= 600 &&
+        (!('swatchStoragePath' in data) || data.swatchStoragePath == null || isValidSwatchStoragePath(data.swatchStoragePath, parentHouseId)) &&
+        (!('provenance' in data) || data.provenance == null || (data.provenance is map && data.provenance.size() <= 32)) &&
+        'updatedByUid' in data && data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    function isValidScan(data) {
+      return data.keys().hasOnly([
+          'roomId',
+          'floorId',
+          'sourceMode',
+          'deviceModel',
+          'loopClosureErrorIn',
+          'tapeCalibrated',
+          'bundle',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'roomId' in data && data.roomId is string && data.roomId.size() <= 128 &&
+        'floorId' in data && data.floorId is string && data.floorId.size() <= 128 &&
+        'sourceMode' in data && data.sourceMode is string && data.sourceMode.size() <= 40 &&
+        'deviceModel' in data && data.deviceModel is string && data.deviceModel.size() <= 80 &&
+        (!('loopClosureErrorIn' in data) || data.loopClosureErrorIn == null || (data.loopClosureErrorIn is number && data.loopClosureErrorIn >= -10000 && data.loopClosureErrorIn <= 10000)) &&
+        'tapeCalibrated' in data && data.tapeCalibrated is bool &&
+        'bundle' in data && data.bundle is map && data.bundle.size() <= 64 &&
+        'createdByUid' in data && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    function isValidAnchorPos(pos) {
+      return pos is map &&
+        pos.keys().hasOnly(['x', 'y', 'z']) &&
+        'x' in pos && pos.x is number &&
+        'y' in pos && pos.y is number &&
+        'z' in pos && pos.z is number;
+    }
+
+    function isValidVec3List(vec) {
+      return vec is list &&
+        vec.size() == 3 &&
+        vec[0] is number &&
+        vec[1] is number &&
+        vec[2] is number;
+    }
+
+    function isValidCameraBookmark(bookmark) {
+      return bookmark is map &&
+        bookmark.keys().hasOnly(['pos', 'target']) &&
+        'pos' in bookmark && isValidVec3List(bookmark.pos) &&
+        'target' in bookmark && isValidVec3List(bookmark.target);
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasOnly([
+          'floorId',
+          'roomId',
+          'targetKind',
+          'targetId',
+          'anchorPosIn',
+          'cameraBookmark',
+          'parentCommentId',
+          'authorUid',
+          'authorName',
+          'text',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        'floorId' in data && data.floorId is string && data.floorId.size() >= 1 && data.floorId.size() <= 128 &&
+        'roomId' in data && data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+        'targetKind' in data && data.targetKind is string && data.targetKind in ['point_3d', 'furniture', 'wall_feature', 'wall', 'room'] &&
+        (!('targetId' in data) || data.targetId == null || (data.targetId is string && data.targetId.size() <= 128)) &&
+        (!('anchorPosIn' in data) || data.anchorPosIn == null || isValidAnchorPos(data.anchorPosIn)) &&
+        (!('cameraBookmark' in data) || data.cameraBookmark == null || isValidCameraBookmark(data.cameraBookmark)) &&
+        (!('parentCommentId' in data) || data.parentCommentId == null || (data.parentCommentId is string && data.parentCommentId.size() <= 128)) &&
+        'authorUid' in data && data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        'authorName' in data && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        'text' in data && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        'status' in data && data.status is string && data.status in ['open', 'resolved'] &&
+        'createdAt' in data && data.createdAt is timestamp &&
+        'updatedAt' in data && data.updatedAt is timestamp;
+    }
+
+    // ===============================================================
+    // 1. User Profiles (/users/{uid})
+    // ===============================================================
+
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+
+      allow create: if isOwner(uid) &&
+        isValidUserProfile(request.resource.data);
+
+      allow update: if isOwner(uid) &&
+        isValidUserProfile(request.resource.data) &&
+        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+
+      allow delete: if isOwner(uid);
+    }
+
+    // ===============================================================
+    // 2. Collection-Group Read for Verified-Email Family Invites
+    // ===============================================================
+
+    match /{path=**}/invites/{inviteEmail} {
+      allow read: if hasVerifiedEmail() &&
+        resource.data.email == request.auth.token.email.lower();
+    }
+
+    // ===============================================================
+    // 3. Household Root & Subcollections (/houses/{houseId})
+    // ===============================================================
+
+    match /houses/{houseId} {
+      allow read: if isAuthenticated() &&
+        (request.auth.uid in resource.data.memberUids || request.auth.uid in resource.data.members);
+
+      allow create: if isAuthenticated() &&
+        isValidHouse(request.resource.data) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.memberUids == [request.auth.uid] &&
+        request.resource.data.members.keys().hasOnly([request.auth.uid]) &&
+        isValidMemberEntry(request.resource.data.members[request.auth.uid], ['owner']);
+
+      allow update: if isAuthenticated() &&
+        isValidHouse(request.resource.data) &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        (
+          // Path A: Owner Administration
+          (
+            request.auth.uid in resource.data.members &&
+            resource.data.members[request.auth.uid].role == 'owner'
+          ) ||
+          // Path B: Editor Structural Metadata Update
+          (
+            request.auth.uid in resource.data.members &&
+            resource.data.members[request.auth.uid].role == 'editor' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name',
+              'floorOrder',
+              'activeDefaultFloorId',
+              'updatedAt'
+            ])
+          ) ||
+          // Path C: Anti-Escalation Verified-Email Invite Claim
+          isValidInviteClaim(houseId)
+        );
+
+      allow delete: if isAuthenticated() &&
+        resource.data.ownerUid == request.auth.uid &&
+        request.auth.uid in resource.data.members &&
+        resource.data.members[request.auth.uid].role == 'owner';
+
+      // -------------------------------------------------------------
+      // 3a. Family Invites (/houses/{houseId}/invites/{inviteEmail})
+      // -------------------------------------------------------------
+
+      match /invites/{inviteEmail} {
+        allow get: if isHouseOwner(houseId) ||
+          (
+            hasVerifiedEmail() &&
+            (
+              inviteEmail == request.auth.token.email.lower() ||
+              (resource != null && resource.data.email == request.auth.token.email.lower())
+            )
+          );
+
+        allow list: if isHouseOwner(houseId) ||
+          (hasVerifiedEmail() && resource.data.email == request.auth.token.email.lower());
+
+        allow create: if isHouseOwnerForWrite(houseId) &&
+          isValidInvite(request.resource.data, houseId, inviteEmail);
+
+        allow update: if isHouseOwner(houseId) &&
+          isValidInvite(request.resource.data, houseId, inviteEmail) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if isHouseOwner(houseId) ||
+          (
+            hasVerifiedEmail() &&
+            request.auth.token.email.lower() == inviteEmail &&
+            resource.data.email == inviteEmail
+          );
+      }
+
+      // -------------------------------------------------------------
+      // 3b. Floors (/houses/{houseId}/floors/{floorId})
+      // -------------------------------------------------------------
+
+      match /floors/{floorId} {
+        allow read: if isHouseMember(houseId);
+
+        allow create: if canEditHouse(houseId) &&
+          isValidFloor(request.resource.data);
+
+        allow update: if canEditHouse(houseId) &&
+          isValidFloor(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if canEditHouse(houseId);
+      }
+
+      // -------------------------------------------------------------
+      // 3c. Rooms (/houses/{houseId}/rooms/{roomId})
+      // -------------------------------------------------------------
+
+      match /rooms/{roomId} {
+        allow read: if isHouseMember(houseId);
+
+        allow create: if canEditHouse(houseId) &&
+          isValidRoom(request.resource.data);
+
+        allow update: if canEditHouse(houseId) &&
+          isValidRoom(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if canEditHouse(houseId);
+      }
+
+      // -------------------------------------------------------------
+      // 3d. Materials (/houses/{houseId}/materials/{materialId})
+      // -------------------------------------------------------------
+
+      match /materials/{materialId} {
+        allow read: if isHouseMember(houseId);
+
+        allow create: if canEditHouse(houseId) &&
+          isValidMaterial(request.resource.data, houseId);
+
+        allow update: if canEditHouse(houseId) &&
+          isValidMaterial(request.resource.data, houseId) &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if canEditHouse(houseId);
+      }
+
+      // -------------------------------------------------------------
+      // 3e. Scans (/houses/{houseId}/scans/{scanId})
+      // -------------------------------------------------------------
+
+      match /scans/{scanId} {
+        allow read: if isHouseMember(houseId);
+
+        allow create: if canEditHouse(houseId) &&
+          isValidScan(request.resource.data) &&
+          request.resource.data.createdByUid == request.auth.uid;
+
+        allow update: if canEditHouse(houseId) &&
+          isValidScan(request.resource.data) &&
+          request.resource.data.createdByUid == resource.data.createdByUid &&
+          request.resource.data.createdAt == resource.data.createdAt;
+
+        allow delete: if canEditHouse(houseId);
+      }
+
+      // -------------------------------------------------------------
+      // 3f. 3D Spatial & Threaded Comments (/houses/{houseId}/comments/{commentId})
+      // -------------------------------------------------------------
+
+      match /comments/{commentId} {
+        allow read: if isHouseMember(houseId);
+
+        allow create: if isHouseMemberForWrite(houseId) &&
+          isValidComment(request.resource.data) &&
+          request.resource.data.authorUid == request.auth.uid &&
+          request.resource.data.status == 'open';
+
+        allow update: if isHouseMemberForWrite(houseId) &&
+          isValidComment(request.resource.data) &&
+          request.resource.data.createdAt == resource.data.createdAt &&
+          request.resource.data.authorUid == resource.data.authorUid &&
+          (
+            // Author edit (text, authorName, status, updatedAt)
+            (
+              resource.data.authorUid == request.auth.uid &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'text',
+                'authorName',
+                'status',
+                'updatedAt'
+              ])
+            ) ||
+            // Owner / Editor status toggle (status, updatedAt)
+            (
+              canEditHouse(houseId) &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'status',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isHouseMember(houseId) &&
+          (resource.data.authorUid == request.auth.uid || isHouseOwner(houseId));
+      }
+    }
+
+    // ===============================================================
+    // 4. Default Deny Catch-All
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

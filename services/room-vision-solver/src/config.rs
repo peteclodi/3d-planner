@@ -4,10 +4,13 @@ use std::net::IpAddr;
 pub const DEFAULT_PORT: u16 = 5004;
 pub const DEFAULT_HOST: &str = "0.0.0.0";
 pub const DEFAULT_FIREBASE_PROJECT_NUMBER: &str = "1066749991133";
+pub const DEFAULT_FIREBASE_PROJECT_ID: &str = "three-d-planner-c9d93";
 pub const DEFAULT_RATE_LIMIT_PER_MIN: u32 = 60;
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3-flash-preview";
 pub const DEFAULT_HANDOFF_TTL_SECS: u64 = 900;
 pub const DEFAULT_APP_CHECK_JWKS_URL: &str = "https://firebaseappcheck.googleapis.com/v1/jwks";
+pub const DEFAULT_ID_TOKEN_JWKS_URL: &str =
+    "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 pub const DEFAULT_GEMINI_ENDPOINT_BASE: &str =
     "https://generativelanguage.googleapis.com/v1beta/models";
 pub const MAX_HANDOFF_ENTRIES: usize = 256;
@@ -25,13 +28,16 @@ pub struct AppConfig {
     pub host: String,
     pub port: u16,
     pub firebase_project_number: String,
+    pub firebase_project_id: String,
     pub allow_unverified_local_dev: bool,
+    pub require_both_auth_and_app_check: bool,
     pub rate_limit_per_min: u32,
     pub gemini_api_key: Option<String>,
     pub gemini_model: String,
     pub gemini_endpoint_base: String,
     pub handoff_ttl_secs: u64,
     pub app_check_jwks_url: String,
+    pub id_token_jwks_url: String,
     pub trust_forwarded_for: bool,
 }
 
@@ -41,9 +47,14 @@ impl fmt::Debug for AppConfig {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("firebase_project_number", &self.firebase_project_number)
+            .field("firebase_project_id", &self.firebase_project_id)
             .field(
                 "allow_unverified_local_dev",
                 &self.allow_unverified_local_dev,
+            )
+            .field(
+                "require_both_auth_and_app_check",
+                &self.require_both_auth_and_app_check,
             )
             .field("rate_limit_per_min", &self.rate_limit_per_min)
             .field(
@@ -54,6 +65,7 @@ impl fmt::Debug for AppConfig {
             .field("gemini_endpoint_base", &self.gemini_endpoint_base)
             .field("handoff_ttl_secs", &self.handoff_ttl_secs)
             .field("app_check_jwks_url", &self.app_check_jwks_url)
+            .field("id_token_jwks_url", &self.id_token_jwks_url)
             .field("trust_forwarded_for", &self.trust_forwarded_for)
             .finish()
     }
@@ -65,13 +77,16 @@ impl Default for AppConfig {
             host: DEFAULT_HOST.to_string(),
             port: DEFAULT_PORT,
             firebase_project_number: DEFAULT_FIREBASE_PROJECT_NUMBER.to_string(),
+            firebase_project_id: DEFAULT_FIREBASE_PROJECT_ID.to_string(),
             allow_unverified_local_dev: false,
+            require_both_auth_and_app_check: false,
             rate_limit_per_min: DEFAULT_RATE_LIMIT_PER_MIN,
             gemini_api_key: None,
             gemini_model: DEFAULT_GEMINI_MODEL.to_string(),
             gemini_endpoint_base: DEFAULT_GEMINI_ENDPOINT_BASE.to_string(),
             handoff_ttl_secs: DEFAULT_HANDOFF_TTL_SECS,
             app_check_jwks_url: DEFAULT_APP_CHECK_JWKS_URL.to_string(),
+            id_token_jwks_url: DEFAULT_ID_TOKEN_JWKS_URL.to_string(),
             trust_forwarded_for: false,
         }
     }
@@ -105,7 +120,21 @@ impl AppConfig {
             return Err("FIREBASE_PROJECT_NUMBER must contain only ASCII digits".to_string());
         }
 
+        let firebase_project_id = std::env::var("FIREBASE_PROJECT_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_FIREBASE_PROJECT_ID.to_string());
+        if !is_safe_project_id(&firebase_project_id) {
+            return Err("FIREBASE_PROJECT_ID must match [a-z0-9-]{4,32}".to_string());
+        }
+
         let allow_unverified_local_dev = std::env::var("ALLOW_UNVERIFIED_LOCAL_DEV")
+            .ok()
+            .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1"))
+            .unwrap_or(false);
+
+        let require_both_auth_and_app_check = std::env::var("REQUIRE_BOTH_AUTH_AND_APP_CHECK")
             .ok()
             .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1"))
             .unwrap_or(false);
@@ -157,13 +186,16 @@ impl AppConfig {
             host,
             port,
             firebase_project_number,
+            firebase_project_id,
             allow_unverified_local_dev,
+            require_both_auth_and_app_check,
             rate_limit_per_min,
             gemini_api_key,
             gemini_model,
             gemini_endpoint_base: DEFAULT_GEMINI_ENDPOINT_BASE.to_string(),
             handoff_ttl_secs,
             app_check_jwks_url: DEFAULT_APP_CHECK_JWKS_URL.to_string(),
+            id_token_jwks_url: DEFAULT_ID_TOKEN_JWKS_URL.to_string(),
             trust_forwarded_for,
         })
     }
@@ -194,6 +226,13 @@ fn is_safe_project_number(project: &str) -> bool {
     !project.is_empty() && project.len() <= 32 && project.bytes().all(|b| b.is_ascii_digit())
 }
 
+pub fn is_safe_project_id(project_id: &str) -> bool {
+    (4..=32).contains(&project_id.len())
+        && project_id
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +256,15 @@ mod tests {
         assert!(!is_safe_model_id("gemini/evil"));
         assert!(!is_safe_model_id(""));
         assert!(!is_safe_model_id("gemini?key=x"));
+    }
+
+    #[test]
+    fn validates_firebase_project_id() {
+        assert!(is_safe_project_id(DEFAULT_FIREBASE_PROJECT_ID));
+        assert!(is_safe_project_id("abcd"));
+        assert!(!is_safe_project_id("abc"));
+        assert!(!is_safe_project_id("Three-D-Planner"));
+        assert!(!is_safe_project_id("proj_underscore"));
+        assert!(!is_safe_project_id("a".repeat(33).as_str()));
     }
 }

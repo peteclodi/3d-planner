@@ -80,6 +80,10 @@ export class SidebarView {
     this.cleanups = [];
     /** @type {Array<() => void>} */
     this.sliderSyncs = [];
+    /** @type {Array<(disabled: boolean) => void>} */
+    this.readOnlySetters = [];
+    /** @type {HTMLButtonElement[]} */
+    this.catalogButtons = [];
     /** @type {Map<string, { input: HTMLInputElement, resetBtn: HTMLButtonElement }>} */
     this.wallColorControls = new Map();
     /** @type {HTMLElement | null} */
@@ -104,12 +108,15 @@ export class SidebarView {
       this.syncRoomColorPresets();
     };
     const syncPresetsOnly = () => this.syncRoomColorPresets();
+    const syncReadOnly = () => this.syncReadOnlyControls();
     this.cleanups.push(
       this.store.subscribe(StoreEvent.ROOM_CHANGED, syncRoomControls),
       this.store.subscribe(StoreEvent.FURNITURE_CHANGED, syncPresetsOnly),
-      this.store.subscribe(StoreEvent.SELECTION_CHANGED, syncPresetsOnly)
+      this.store.subscribe(StoreEvent.SELECTION_CHANGED, syncPresetsOnly),
+      this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, syncReadOnly)
     );
     syncRoomControls();
+    syncReadOnly();
   }
 
   /**
@@ -204,12 +211,16 @@ export class SidebarView {
       );
 
       const onClick = () => {
+        if (this.store.isReadOnly()) {
+          return;
+        }
         const cfg = this.store.getRoomConfig();
         this.store.addFurniture(item, { x: cfg.width / 2, z: cfg.length / 2, angle: 0 });
         this.onItemAdded?.();
       };
       button.addEventListener('click', onClick);
       this.cleanups.push(() => button.removeEventListener('click', onClick));
+      this.catalogButtons.push(button);
       grid.appendChild(button);
     }
   }
@@ -241,7 +252,8 @@ export class SidebarView {
       () => list.removeEventListener('click', handleClick),
       this.store.subscribe(StoreEvent.FURNITURE_CHANGED, render),
       this.store.subscribe(StoreEvent.SELECTION_CHANGED, render),
-      this.store.subscribe(StoreEvent.SNAP_CHANGED, render)
+      this.store.subscribe(StoreEvent.SNAP_CHANGED, render),
+      this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, render)
     );
 
     render();
@@ -357,8 +369,8 @@ export class SidebarView {
           className: 'placed-item-actions',
           attrs: { role: 'group', 'aria-label': `Actions for ${item.name}` },
         },
-        actionSpecs.map((spec) =>
-          createElement('button', {
+        actionSpecs.map((spec) => {
+          const btn = createElement('button', {
             className: spec.danger ? 'btn btn-compact btn-danger' : 'btn btn-compact glass-light',
             textContent: spec.symbol,
             attrs: {
@@ -368,8 +380,10 @@ export class SidebarView {
               'data-action': spec.action,
               'data-item-index': indexStr,
             },
-          })
-        )
+          });
+          btn.disabled = this.store.isReadOnly();
+          return btn;
+        })
       );
 
       list.appendChild(
@@ -472,6 +486,10 @@ export class SidebarView {
         getCurrentValue: () => this.store.getRoomConfig()[spec.key],
       });
       this.sliderSyncs.push(() => control.sync());
+      this.readOnlySetters.push((disabled) => {
+        control.rangeInput.disabled = disabled;
+        control.numberInput.disabled = disabled;
+      });
       this.cleanups.push(() => control.destroy());
       container.appendChild(control.group);
     }
@@ -570,14 +588,41 @@ export class SidebarView {
    */
   syncWallColorControls() {
     const cfg = this.store.getRoomConfig();
+    const readOnly = this.store.isReadOnly();
     for (const spec of WALL_COLOR_SPECS) {
       const control = this.wallColorControls.get(spec.key);
       if (!control) {
         continue;
       }
       control.input.value = cfg[spec.key] || spec.defaultSwatch;
-      control.resetBtn.disabled = cfg[spec.key] === DEFAULT_ROOM_CONFIG[spec.key];
+      control.input.disabled = readOnly;
+      control.resetBtn.disabled = readOnly || cfg[spec.key] === DEFAULT_ROOM_CONFIG[spec.key];
     }
+  }
+
+  /**
+   * Disables mutating catalog, slider, door, and wall finish controls in `Viewer` Read-Only mode
+   * while keeping all 3 tabs and 5 `View Helpers` checkboxes interactive.
+   * @private
+   */
+  syncReadOnlyControls() {
+    const readOnly = this.store.isReadOnly();
+    for (const btn of this.catalogButtons) {
+      btn.disabled = readOnly;
+    }
+    for (const setDisabled of this.readOnlySetters) {
+      setDisabled(readOnly);
+    }
+    for (const binding of DOOR_SELECT_BINDINGS) {
+      const select = /** @type {HTMLSelectElement} */ (mustGetElement(binding.id));
+      select.disabled = readOnly;
+    }
+    for (const binding of DOOR_OPEN_BINDINGS) {
+      const button = /** @type {HTMLButtonElement} */ (mustGetElement(binding.id));
+      button.disabled = readOnly;
+    }
+    this.syncWallColorControls();
+    this.syncRoomColorPresets();
   }
 
   /**
@@ -593,12 +638,18 @@ export class SidebarView {
       this.store.getRoomColorPresets(),
       selected?.color ?? '',
       (hex) => {
-        if (this.store.getSelectedItem()) {
+        if (!this.store.isReadOnly() && this.store.getSelectedItem()) {
           this.store.updateSelectedColor(hex);
         }
       },
       'Room color preset'
     );
+    const readOnly = this.store.isReadOnly();
+    for (const swatch of this.roomColorPresetsEl.querySelectorAll('button')) {
+      if (swatch instanceof HTMLButtonElement) {
+        swatch.disabled = readOnly;
+      }
+    }
   }
 
   /**
@@ -616,6 +667,8 @@ export class SidebarView {
     }
     this.cleanups = [];
     this.sliderSyncs = [];
+    this.readOnlySetters = [];
+    this.catalogButtons = [];
     this.wallColorControls.clear();
     this.roomColorPresetsEl = null;
   }

@@ -28,11 +28,13 @@
   },
   "dependencies": {
     "@bug-smasher/web-sdk": "file:./vendor/bug-smasher-web-sdk",
+    "firebase": "^13.5.1",
     "three": "^0.174.0"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^9.22.0",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@playwright/test": "^1.66.1",
     "@types/three": "^0.174.0",
     "@vitest/coverage-v8": "^5.1.2",
