@@ -164,6 +164,19 @@ data class SolvedWall(
 )
 
 @Serializable
+data class SolvedWallResponseDto(
+  val schemaVersion: Int = RoomPerimeterLimits.SCHEMA_VERSION,
+  val scanId: String? = null,
+  val createdAt: String? = null,
+  val sourceMode: ScanSourceMode = ScanSourceMode.ARCORE_DEPTH_FUSED,
+  val deviceModel: String? = null,
+  val roomDimsIn: RoomDimsIn,
+  val wall: SolvedWall,
+  val handoffCode: String? = null,
+  val handoffExpiresAt: String? = null,
+)
+
+@Serializable
 data class RoomScanBundle(
   val schemaVersion: Int = RoomPerimeterLimits.SCHEMA_VERSION,
   val scanId: String? = null,
@@ -186,15 +199,11 @@ data class CameraIntrinsicsDto(
 
 @Serializable
 data class CameraPoseDto(
-  val tx: Double,
-  val ty: Double,
-  val tz: Double,
-  val qx: Double,
-  val qy: Double,
-  val qz: Double,
-  val qw: Double,
-  val pitchDeg: Double,
-  val rollDeg: Double,
+  val position: List<Double>? = null,
+  val rotationQuaternion: List<Double>? = null,
+  val gravityInCamera: List<Double>? = null,
+  val pitchDeg: Double? = null,
+  val rollDeg: Double? = null,
 )
 
 @Serializable

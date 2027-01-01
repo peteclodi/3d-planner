@@ -421,20 +421,20 @@ class ArRoomSessionManager(
       val principal = intrinsics.principalPoint
       val imgDims = intrinsics.imageDimensions
       val pose = camera.pose
+      val qx = pose.qx()
+      val qy = pose.qy()
+      val qz = pose.qz()
+      val qw = pose.qw()
       val (pitchDeg, rollDeg) = DepthFrameEncoder.computeGravityPitchRollDeg(
-        qx = pose.qx(),
-        qy = pose.qy(),
-        qz = pose.qz(),
-        qw = pose.qw(),
+        qx = qx,
+        qy = qy,
+        qz = qz,
+        qw = qw,
       )
       poseDto = CameraPoseDto(
-        tx = pose.tx().toDouble(),
-        ty = pose.ty().toDouble(),
-        tz = pose.tz().toDouble(),
-        qx = pose.qx().toDouble(),
-        qy = pose.qy().toDouble(),
-        qz = pose.qz().toDouble(),
-        qw = pose.qw().toDouble(),
+        position = listOf(pose.tx().toDouble(), pose.ty().toDouble(), pose.tz().toDouble()),
+        rotationQuaternion = listOf(qx.toDouble(), qy.toDouble(), qz.toDouble(), qw.toDouble()),
+        gravityInCamera = DepthFrameEncoder.computeGravityInCamera(qx, qy, qz, qw),
         pitchDeg = pitchDeg,
         rollDeg = rollDeg,
       )

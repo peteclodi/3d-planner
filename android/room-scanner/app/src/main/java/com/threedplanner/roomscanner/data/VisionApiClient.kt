@@ -8,6 +8,7 @@ import com.threedplanner.roomscanner.model.RoomPerimeterLimits
 import com.threedplanner.roomscanner.model.RoomScanBundle
 import com.threedplanner.roomscanner.model.RoomScanJson
 import com.threedplanner.roomscanner.model.SolvedWall
+import com.threedplanner.roomscanner.model.SolvedWallResponseDto
 import com.threedplanner.roomscanner.model.WallSolveMetadata
 import com.threedplanner.roomscanner.security.AppCheckInterceptor
 import com.threedplanner.roomscanner.security.AppCheckTokenProvider
@@ -153,7 +154,8 @@ class VisionApiClient(
           if (!response.isSuccessful) {
             throw IOException("Wall solve failed (${response.code}): ${extractErrorSnippet(body)}")
           }
-          RoomScanJson.compact.decodeFromString(SolvedWall.serializer(), body)
+          val parsed = RoomScanJson.compact.decodeFromString(SolvedWallResponseDto.serializer(), body)
+          parsed.wall
         }
       }
     }
