@@ -4,6 +4,8 @@ import { getItemRoomClampBounds } from '../domain/geometryMath.js';
 import { renderColorPresets } from './colorPresetsControl.js';
 import { mustGetElement } from './domUtils.js';
 
+const MOBILE_SELECTION_QUERY = '(max-width: 640px)';
+
 /**
  * @param {number} step
  * @returns {string}
@@ -13,9 +15,10 @@ function formatStepUnit(step) {
 }
 
 /**
- * Manages the bottom-left floating inspector bar for the currently selected
- * furniture item (dimensions, X/Z position, directional nudge, rotation, color,
- * duplicate, delete).
+ * Manages the floating inspector bar for the currently selected furniture item
+ * (compact mobile mode + expandable details body, separate Deselect vs. Delete,
+ * dimensions, X/Z position, directional nudge, rotation, color, presets, drawers,
+ * and `visualViewport` virtual-keyboard offset).
  */
 export class SelectionBarView {
   /**
@@ -56,6 +59,45 @@ export class SelectionBarView {
     const rotateBtn = mustGetElement('btn-rotate-selected');
     const duplicateBtn = mustGetElement('btn-duplicate-selected');
     const deleteBtn = mustGetElement('btn-delete-selected');
+    const deselectBtn = document.getElementById('btn-deselect-item');
+    const toggleDetailsBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('btn-toggle-selection-details')
+    );
+    const detailsBodyEl = document.getElementById('selection-details-body');
+
+    const mobileMedia =
+      typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_SELECTION_QUERY) : null;
+    let isDetailsExpanded = !mobileMedia?.matches;
+
+    const syncDetailsExpansion = () => {
+      bar.classList.toggle('is-compact', !isDetailsExpanded);
+      bar.classList.toggle('is-expanded', isDetailsExpanded);
+      if (detailsBodyEl) {
+        detailsBodyEl.hidden = !isDetailsExpanded;
+      }
+      if (toggleDetailsBtn) {
+        toggleDetailsBtn.setAttribute('aria-expanded', String(isDetailsExpanded));
+        toggleDetailsBtn.textContent = isDetailsExpanded ? 'Compact ▴' : 'Details ▾';
+      }
+    };
+
+    const syncViewportKeyboardOffset = () => {
+      const vv = window.visualViewport;
+      if (!vv) {
+        return;
+      }
+      const obscuredBottom = Math.max(
+        0,
+        Math.round((window.innerHeight || 0) - (vv.height + vv.offsetTop))
+      );
+      if (obscuredBottom > 0) {
+        bar.style.setProperty('--vv-keyboard-offset', `${obscuredBottom}px`);
+        bar.classList.add('is-keyboard-shifted');
+      } else {
+        bar.style.removeProperty('--vv-keyboard-offset');
+        bar.classList.remove('is-keyboard-shifted');
+      }
+    };
 
     const syncNudgeLabels = () => {
       const step = this.store.getNudgeStepInches();
@@ -80,6 +122,7 @@ export class SelectionBarView {
       const cfg = this.store.getRoomConfig();
       const clampBounds = getItemRoomClampBounds(selected, cfg);
       bar.hidden = false;
+      syncDetailsExpansion();
       nameEl.textContent = selected.name;
       dimsTextEl.textContent = `${selected.w}" × ${selected.d}" × ${selected.h}"`;
       wInput.value = String(selected.w);
@@ -217,6 +260,15 @@ export class SelectionBarView {
     const onRotate = () => this.store.rotateSelected(90);
     const onDuplicate = () => this.store.duplicateSelected();
     const onDelete = () => this.store.deleteSelected();
+    const onDeselect = () => this.store.selectItem(null);
+    const onToggleDetails = () => {
+      isDetailsExpanded = !isDetailsExpanded;
+      syncDetailsExpansion();
+    };
+    const onMobileMediaChange = () => {
+      isDetailsExpanded = !mobileMedia?.matches;
+      syncDetailsExpansion();
+    };
 
     wInput.addEventListener('change', onDimChange);
     dInput.addEventListener('change', onDimChange);
@@ -240,6 +292,11 @@ export class SelectionBarView {
     rotateBtn.addEventListener('click', onRotate);
     duplicateBtn.addEventListener('click', onDuplicate);
     deleteBtn.addEventListener('click', onDelete);
+    deselectBtn?.addEventListener('click', onDeselect);
+    toggleDetailsBtn?.addEventListener('click', onToggleDetails);
+    mobileMedia?.addEventListener('change', onMobileMediaChange);
+    window.visualViewport?.addEventListener('resize', syncViewportKeyboardOffset);
+    window.visualViewport?.addEventListener('scroll', syncViewportKeyboardOffset);
 
     this.cleanups.push(
       () => wInput.removeEventListener('change', onDimChange),
@@ -264,12 +321,23 @@ export class SelectionBarView {
       () => rotateBtn.removeEventListener('click', onRotate),
       () => duplicateBtn.removeEventListener('click', onDuplicate),
       () => deleteBtn.removeEventListener('click', onDelete),
+      () => deselectBtn?.removeEventListener('click', onDeselect),
+      () => toggleDetailsBtn?.removeEventListener('click', onToggleDetails),
+      () => mobileMedia?.removeEventListener('change', onMobileMediaChange),
+      () => {
+        window.visualViewport?.removeEventListener('resize', syncViewportKeyboardOffset);
+        window.visualViewport?.removeEventListener('scroll', syncViewportKeyboardOffset);
+        bar.style.removeProperty('--vv-keyboard-offset');
+        bar.classList.remove('is-keyboard-shifted');
+      },
       this.store.subscribe(StoreEvent.SELECTION_CHANGED, render),
       this.store.subscribe(StoreEvent.FURNITURE_CHANGED, render),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, render),
       this.store.subscribe(StoreEvent.SNAP_CHANGED, syncNudgeLabels)
     );
 
+    syncDetailsExpansion();
+    syncViewportKeyboardOffset();
     syncNudgeLabels();
     render();
   }

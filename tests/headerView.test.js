@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
+import { SheetDetent } from '../src/domain/enums.js';
 import { PlannerStore } from '../src/state/plannerStore.js';
-import { HeaderView, deriveExportFilename } from '../src/ui/headerView.js';
+import {
+  HeaderView,
+  deriveExportFilename,
+  nextOpenSheetDetent,
+  resolveNearestSheetDetent,
+} from '../src/ui/headerView.js';
 import { createStubEvent, installStubDom } from './helpers/domStub.js';
 
 /**
@@ -96,5 +102,84 @@ describe('HeaderView', () => {
 
     view.destroy();
     expect(dom.main.inert).toBe(false);
+  });
+
+  it('supports 3-detent mobile bottom sheet (PEEK, HALF, FULL), non-inert 3D viewport in PEEK/HALF, drag snapping, and Scan Room CTA', () => {
+    const { doc } = installStubDom(vi, {
+      innerWidth: 412,
+      innerHeight: 915,
+      matchMediaMatches: true,
+      mobileMediaMatches: true,
+    });
+    const dom = setupHeaderDom(doc);
+    const launchScanBtn = doc.registerElement('btn-launch-android-scan', 'button');
+    const drawerHeader = doc.createElement('div');
+    drawerHeader.className = 'sidebar-drawer-header';
+    const cycleBtn = doc.createElement('button');
+    cycleBtn.setAttribute('id', 'btn-cycle-sidebar-detent');
+    drawerHeader.appendChild(cycleBtn);
+    dom.sidebarEl.appendChild(drawerHeader);
+
+    const store = new PlannerStore(new ClearanceEvaluator());
+    const onLaunchAndroidScan = vi.fn();
+    const view = new HeaderView({
+      store,
+      onCameraPreset: vi.fn(),
+      onLaunchAndroidScan,
+    });
+    view.mount();
+
+    expect(view.getSheetDetent()).toBe(SheetDetent.COLLAPSED);
+    expect(cycleBtn.hidden).toBe(false);
+
+    // Open mobile bottom sheet -> defaults to HALF detent, keeps <main> interactive (not inert) and hides backdrop
+    dom.toggleBtn.click();
+    expect(view.getSheetDetent()).toBe(SheetDetent.HALF);
+    expect(dom.sidebarEl.dataset.detent).toBe(SheetDetent.HALF);
+    expect(dom.backdropEl.hidden).toBe(true);
+    expect(dom.main.inert).toBe(false);
+    expect(cycleBtn.textContent).toBe('Height: Half');
+
+    // Single-pointer cycle button: HALF -> FULL (activates modal backdrop + inert background)
+    cycleBtn.click();
+    expect(view.getSheetDetent()).toBe(SheetDetent.FULL);
+    expect(dom.sidebarEl.dataset.detent).toBe(SheetDetent.FULL);
+    expect(dom.backdropEl.hidden).toBe(false);
+    expect(dom.main.inert).toBe(true);
+    expect(dom.sidebarEl.getAttribute('aria-modal')).toBe('true');
+
+    // Single-pointer cycle button: FULL -> PEEK (restores live 3D viewport interactivity)
+    cycleBtn.click();
+    expect(view.getSheetDetent()).toBe(SheetDetent.PEEK);
+    expect(dom.backdropEl.hidden).toBe(true);
+    expect(dom.main.inert).toBe(false);
+    expect(nextOpenSheetDetent(SheetDetent.PEEK)).toBe(SheetDetent.HALF);
+
+    // Pointer-drag gesture on .sidebar-drawer-header snaps upward to FULL and downward to COLLAPSED
+    dom.sidebarEl.rect = { left: 0, top: 640, right: 412, bottom: 915, width: 412, height: 275 };
+    drawerHeader.dispatchEvent(
+      createStubEvent('pointerdown', { button: 0, pointerId: 11, clientY: 650 })
+    );
+    drawerHeader.dispatchEvent(createStubEvent('pointermove', { pointerId: 11, clientY: 160 }));
+    drawerHeader.dispatchEvent(createStubEvent('pointerup', { pointerId: 11, clientY: 160 }));
+    expect(view.getSheetDetent()).toBe(SheetDetent.FULL);
+
+    dom.sidebarEl.rect = { left: 0, top: 128, right: 412, bottom: 915, width: 412, height: 787 };
+    drawerHeader.dispatchEvent(
+      createStubEvent('pointerdown', { button: 0, pointerId: 12, clientY: 140 })
+    );
+    drawerHeader.dispatchEvent(createStubEvent('pointermove', { pointerId: 12, clientY: 850 }));
+    drawerHeader.dispatchEvent(createStubEvent('pointerup', { pointerId: 12, clientY: 850 }));
+    expect(view.getSheetDetent()).toBe(SheetDetent.COLLAPSED);
+
+    expect(resolveNearestSheetDetent(0.1)).toBe(SheetDetent.COLLAPSED);
+    expect(resolveNearestSheetDetent(0.32)).toBe(SheetDetent.PEEK);
+    expect(resolveNearestSheetDetent(0.55)).toBe(SheetDetent.HALF);
+    expect(resolveNearestSheetDetent(0.82)).toBe(SheetDetent.FULL);
+
+    launchScanBtn.click();
+    expect(onLaunchAndroidScan).toHaveBeenCalledTimes(1);
+
+    view.destroy();
   });
 });

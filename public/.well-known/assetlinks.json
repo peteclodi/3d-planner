@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.threedplanner.roomscanner",
+      "sha256_cert_fingerprints": [
+        "18:8E:79:D2:9F:F5:E3:2B:87:17:31:D8:B6:00:4E:13:96:D0:1F:9A:73:4F:10:23:AF:C8:F2:E8:6F:98:A9:A3"
+      ]
+    }
+  }
+]

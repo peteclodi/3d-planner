@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { ContextTargetKind } from '../domain/enums.js';
 
 const RIGHT_CLICK_DRAG_THRESHOLD_PX = 5;
+const LEFT_CLICK_DRAG_THRESHOLD_PX = 5;
+export const TOUCH_DRAG_THRESHOLD_PX = 7;
 const LONG_PRESS_DURATION_MS = 500;
 const LONG_PRESS_MOVE_THRESHOLD_PX = 8;
 
@@ -27,8 +29,6 @@ const LONG_PRESS_MOVE_THRESHOLD_PX = 8;
  * @property {string} label
  * @property {string} hint
  */
-
-const LEFT_CLICK_DRAG_THRESHOLD_PX = 5;
 
 /**
  * Handles direct pointer raycasting and floor-plane dragging of 3D furniture meshes,
@@ -84,6 +84,12 @@ export class DragInteractionController {
     this.draggingItemId = null;
     /** @type {THREE.Object3D | null} */
     this.draggingObject = null;
+    /**
+     * Pending single-finger touch on a furniture item waiting for `TOUCH_DRAG_THRESHOLD_PX`
+     * movement before locking into floor-plane drag and disabling `OrbitControls`.
+     * @type {{ pointerId: number, itemId: string, object: THREE.Object3D, startX: number, startY: number } | null}
+     */
+    this.pendingTouchDrag = null;
 
     /** @type {Set<number>} */
     this.activePointers = new Set();
@@ -150,6 +156,18 @@ export class DragInteractionController {
       this.onSelectFeature?.(null, event.clientX, event.clientY);
       this.onHover?.(null, event.clientX, event.clientY);
       this.onSelect(itemId);
+
+      if (event.pointerType === 'touch') {
+        this.pendingTouchDrag = {
+          pointerId: event.pointerId,
+          itemId,
+          object: obj,
+          startX: event.clientX,
+          startY: event.clientY,
+        };
+        return;
+      }
+
       this.draggingItemId = itemId;
       this.draggingObject = obj;
       this.controls.enabled = false;
@@ -168,6 +186,31 @@ export class DragInteractionController {
         );
         if (moved > LONG_PRESS_MOVE_THRESHOLD_PX) {
           this.cancelLongPress();
+        }
+      }
+
+      if (this.pendingTouchDrag && event.pointerId === this.pendingTouchDrag.pointerId) {
+        const touchDist = Math.hypot(
+          event.clientX - this.pendingTouchDrag.startX,
+          event.clientY - this.pendingTouchDrag.startY
+        );
+        if (touchDist < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
+        const pending = this.pendingTouchDrag;
+        this.pendingTouchDrag = null;
+        this.cancelLongPress();
+        this.draggingItemId = pending.itemId;
+        this.draggingObject = pending.object;
+        this.controls.enabled = false;
+
+        this.updatePointerAt(pending.startX, pending.startY);
+        this.raycaster.setFromCamera(this.pointer, this.camera);
+        const startIntersect = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, startIntersect)) {
+          this.dragOffset.copy(pending.object.position).sub(startIntersect);
+        } else {
+          this.dragOffset.set(0, 0, 0);
         }
       }
 
@@ -288,6 +331,7 @@ export class DragInteractionController {
    * @private
    */
   cancelFurnitureDrag() {
+    this.pendingTouchDrag = null;
     if (this.draggingItemId !== null) {
       this.draggingItemId = null;
       this.draggingObject = null;
@@ -439,12 +483,21 @@ export class DragInteractionController {
 
   /**
    * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   */
+  updatePointerAt(clientX, clientY) {
+    const rect = this.domElement.getBoundingClientRect();
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  /**
+   * @private
    * @param {PointerEvent} event
    */
   updatePointer(event) {
-    const rect = this.domElement.getBoundingClientRect();
-    this.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    this.updatePointerAt(event.clientX, event.clientY);
   }
 
   /**

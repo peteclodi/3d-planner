@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.widget.Toast
@@ -26,6 +27,7 @@ import com.threedplanner.roomscanner.data.AppUpdateManager
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.security.CompositeAppCheckTokenProvider
 import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
+import com.threedplanner.roomscanner.security.DeepLinkContract
 import com.threedplanner.roomscanner.security.PlayIntegrityAppCheckProvider
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanUiState
@@ -79,6 +81,9 @@ class MainActivity : ComponentActivity() {
     )[WallScanViewModel::class.java]
 
     viewModel.setCameraPermissionGranted(hasCameraPermission())
+    if (savedInstanceState == null) {
+      handleIncomingDeepLink(intent)
+    }
     viewModel.checkForAppUpdate()
 
     lifecycleScope.launch {
@@ -110,10 +115,13 @@ class MainActivity : ComponentActivity() {
           onUpdateLength = viewModel::updateLength,
           onUpdateCeilingH = viewModel::updateCeilingH,
           onUpdateKneeWallH = viewModel::updateKneeWallH,
+          onNudgeDimension = viewModel::nudgeDimension,
+          onClearLinkedRoom = viewModel::clearLinkedWebContext,
           onSelectWall = viewModel::selectWall,
           onSetAllowGemini = viewModel::setAllowGemini,
           onSetForcePhotoOnly = viewModel::setForcePhotoOnly,
           onToggleHeatmap = viewModel::toggleDepthHeatmap,
+          onToggleHintMode = viewModel::toggleHintMode,
           onSelectHintKind = viewModel::setActiveHintKind,
           onAddTapHint = viewModel::addTapHint,
           onUndoHint = viewModel::undoLastHint,
@@ -145,6 +153,7 @@ class MainActivity : ComponentActivity() {
           onAcceptWall = viewModel::acceptCurrentWallAndContinue,
           onRescanWall = viewModel::rescanCurrentWall,
           onRequestHandoffCode = viewModel::requestHandoffCode,
+          onOpenInWebPlanner = { viewModel.openInWebPlanner(::openWebPlannerReturnUrl) },
           onCopyHandoffCode = ::copyToClipboard,
           onShareJson = ::shareScanBundleJson,
           onStartNewRoom = viewModel::startNewRoomScan,
@@ -179,6 +188,12 @@ class MainActivity : ComponentActivity() {
         )
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIncomingDeepLink(intent)
   }
 
   override fun onResume() {
@@ -225,6 +240,30 @@ class MainActivity : ComponentActivity() {
       val detail = e.message?.takeIf { it.isNotBlank() }
         ?: "Google Play Services for AR is unavailable or declined."
       viewModel.reportArError(detail)
+    }
+  }
+
+  private fun handleIncomingDeepLink(incomingIntent: Intent?) {
+    if (incomingIntent?.action != Intent.ACTION_VIEW) return
+    val parsed = DeepLinkContract.parseIncomingDeepLink(
+      rawUri = incomingIntent.dataString,
+      fallbackReturnOrigin = BuildConfig.VISION_API_BASE_URL,
+    ) ?: return
+    viewModel.applyIncomingDeepLink(parsed)
+  }
+
+  private fun openWebPlannerReturnUrl(url: String) {
+    val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+      addCategory(Intent.CATEGORY_BROWSABLE)
+    }
+    runCatching {
+      startActivity(browserIntent)
+    }.onFailure { error ->
+      Toast.makeText(
+        this,
+        error.message ?: "Unable to open Web 3D Planner.",
+        Toast.LENGTH_SHORT,
+      ).show()
     }
   }
 

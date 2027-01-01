@@ -30,6 +30,13 @@ export const SidebarTab = Object.freeze({
   FEATURES: 'features',
 });
 
+export const SheetDetent = Object.freeze({
+  COLLAPSED: 'collapsed',
+  PEEK: 'peek',
+  HALF: 'half',
+  FULL: 'full',
+});
+
 export const ClearanceRuleId = Object.freeze({
   RADIATOR: 'radiator',
   SLOPED_CEILING: 'sloped_ceiling',
@@ -142,6 +149,7 @@ export const ScanSourceMode = Object.freeze({
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
+/** @typedef {typeof SheetDetent[keyof typeof SheetDetent]} SheetDetentValue */
 /** @typedef {typeof ClearanceRuleId[keyof typeof ClearanceRuleId]} ClearanceRuleIdValue */
 /** @typedef {typeof StoreEvent[keyof typeof StoreEvent]} StoreEventValue */
 /** @typedef {typeof StatusTone[keyof typeof StatusTone]} StatusToneValue */

@@ -1,3 +1,8 @@
+import {
+  buildDownloadsHandoffPath,
+  createScanHandoffContext,
+  savePendingScanHandoff,
+} from '../domain/androidHandoffModel.js';
 import { ScanSourceMode, StatusTone, StoreEvent, WallId } from '../domain/enums.js';
 import { clamp, formatDecimalFeet } from '../domain/geometryMath.js';
 import { buildRoomPatchFromScan } from '../domain/roomScan.js';
@@ -142,6 +147,10 @@ export class ScanImportModalView {
     this.applyBtn = null;
     /** @type {HTMLButtonElement | null} */
     this.discardBtn = null;
+    /** @type {HTMLAnchorElement | null} */
+    this.downloadsHandoffLink = null;
+    /** @type {((nextId: string, focusTab?: boolean) => void) | null} */
+    this.activateTabFn = null;
 
     /** @type {boolean} */
     this.isOpen = false;
@@ -183,6 +192,9 @@ export class ScanImportModalView {
     this.previewBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-scan-preview'));
     this.applyBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-scan-apply'));
     this.discardBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-scan-discard'));
+    this.downloadsHandoffLink = /** @type {HTMLAnchorElement | null} */ (
+      document.getElementById('link-scan-downloads-handoff')
+    );
 
     this.mountSourceTabs();
 
@@ -209,7 +221,14 @@ export class ScanImportModalView {
       }
       handleFocusTrapKeydown(event, this.modalEl);
     };
-    const onRoomChanged = () => this.syncGhostOverlay();
+    const onRoomChanged = () => {
+      this.syncDownloadsHandoffLink();
+      this.syncGhostOverlay();
+    };
+    const onDownloadsHandoffClick = () => {
+      const context = this.buildCurrentHandoffContext();
+      savePendingScanHandoff(context, this.getSafeLocalStorage());
+    };
 
     this.openBtn.addEventListener('click', onOpen);
     this.closeBtn.addEventListener('click', onClose);
@@ -219,6 +238,7 @@ export class ScanImportModalView {
     this.applyBtn.addEventListener('click', onApply);
     this.codeForm.addEventListener('submit', onCodeSubmit);
     this.fileInput.addEventListener('change', onFileChange);
+    this.downloadsHandoffLink?.addEventListener('click', onDownloadsHandoffClick);
     document.addEventListener('keydown', onKeyDown);
 
     this.cleanups.push(
@@ -230,9 +250,11 @@ export class ScanImportModalView {
       () => this.applyBtn?.removeEventListener('click', onApply),
       () => this.codeForm?.removeEventListener('submit', onCodeSubmit),
       () => this.fileInput?.removeEventListener('change', onFileChange),
+      () => this.downloadsHandoffLink?.removeEventListener('click', onDownloadsHandoffClick),
       () => document.removeEventListener('keydown', onKeyDown),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, onRoomChanged)
     );
+    this.syncDownloadsHandoffLink();
   }
 
   /**
@@ -263,6 +285,7 @@ export class ScanImportModalView {
         }
       }
     };
+    this.activateTabFn = activateTab;
 
     SCAN_TAB_ORDER.forEach((tabId, index) => {
       const entry = entries.get(tabId);
@@ -311,6 +334,7 @@ export class ScanImportModalView {
     this.setBackgroundInert(true);
     this.backdropEl.hidden = false;
     this.modalEl.hidden = false;
+    this.syncDownloadsHandoffLink();
     this.syncFooterButtons();
 
     if (this.activeTab === 'code' && this.codeInput) {
@@ -448,9 +472,80 @@ export class ScanImportModalView {
   }
 
   /**
+   * Opens the modal on desktop with a pre-filled `/downloads?handoff=1&...` setup link.
+   * @param {string} [downloadsHandoffPath]
+   */
+  openForDesktopScanHandoff(downloadsHandoffPath) {
+    this.activateTabFn?.('code');
+    this.open();
+    if (downloadsHandoffPath && this.downloadsHandoffLink) {
+      this.downloadsHandoffLink.setAttribute('href', downloadsHandoffPath);
+    }
+    this.setStatus(
+      'Scan on your Android phone and enter the 6-character code, or open Android Scanner & APK Setup below.',
+      'info'
+    );
+  }
+
+  /**
+   * Opens the modal from an inbound Android return deep-link (`/?handoffCode=AB3K7M`),
+   * pre-fills `#scan-handoff-code`, fetches the solved bundle, and optionally activates 3D preview.
+   * @param {string} handoffCode
+   * @param {{ autoPreview?: boolean }} [options]
+   * @returns {Promise<void>}
+   */
+  async openWithHandoffCode(handoffCode, { autoPreview = true } = {}) {
+    this.activateTabFn?.('code');
+    this.open();
+    if (this.codeInput) {
+      this.codeInput.value = handoffCode;
+    }
+    await this.handleCodeFetch({ autoPreview });
+  }
+
+  /**
+   * @private
+   * @returns {import('../domain/androidHandoffModel.js').StorageLike | null}
+   */
+  getSafeLocalStorage() {
+    try {
+      return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * @private
+   * @returns {import('../domain/androidHandoffModel.js').ScanHandoffContext}
+   */
+  buildCurrentHandoffContext() {
+    const origin =
+      typeof window !== 'undefined' && window.location ? window.location.origin : undefined;
+    const pathname =
+      typeof window !== 'undefined' && window.location ? window.location.pathname : '/';
+    return createScanHandoffContext(
+      { returnOrigin: origin, returnPath: pathname },
+      this.store.getRoomConfig()
+    );
+  }
+
+  /**
    * @private
    */
-  async handleCodeFetch() {
+  syncDownloadsHandoffLink() {
+    if (!this.downloadsHandoffLink) {
+      return;
+    }
+    const href = buildDownloadsHandoffPath(this.buildCurrentHandoffContext());
+    this.downloadsHandoffLink.setAttribute('href', href);
+  }
+
+  /**
+   * @private
+   * @param {{ autoPreview?: boolean }} [options]
+   */
+  async handleCodeFetch({ autoPreview = false } = {}) {
     if (!this.codeInput || !this.fetchBtn) {
       return;
     }
@@ -472,6 +567,13 @@ export class ScanImportModalView {
         return;
       }
       this.loadBundle(bundle, `Loaded scan ${bundle.scanId} from ${bundle.deviceModel}.`);
+      if (autoPreview) {
+        this.setPreviewActive(true);
+        this.setStatus(
+          `Loaded scan ${bundle.scanId} from ${bundle.deviceModel} — 3D ghost preview enabled.`,
+          'info'
+        );
+      }
     } catch (err) {
       if (this.activeFetchController !== controller) {
         return;

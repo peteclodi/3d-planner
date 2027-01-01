@@ -16,6 +16,8 @@ import com.threedplanner.roomscanner.model.SolvedFeature
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
 import com.threedplanner.roomscanner.model.WallSolveMetadata
+import com.threedplanner.roomscanner.security.DeepLinkContract
+import com.threedplanner.roomscanner.ui.PerimeterField
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanViewModel
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +31,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -53,16 +56,94 @@ class WallScanViewModelTest {
   }
 
   @Test
-  fun perimeterValidation_gatesTransitionToCapture() {
+  fun perimeterValidation_gatesTransitionToCaptureAndFormatsFeetInches() {
+    assertEquals("10' 0\" × 12' 0\" • Ceil 8' 0\" • Knee 5' 0\"", viewModel.uiState.value.liveFeetInchesSummary)
+
     viewModel.updateWidth("40") // below 84 in min
     viewModel.proceedToCapture()
     assertEquals(ScanStep.PERIMETER_SETUP, viewModel.uiState.value.currentStep)
     assertTrue(viewModel.uiState.value.perimeterErrors.isNotEmpty())
 
     viewModel.updateWidth("120")
+    viewModel.nudgeDimension(PerimeterField.LENGTH, 6.0)
+    assertEquals("150", viewModel.uiState.value.lengthInput)
     viewModel.proceedToCapture()
     assertEquals(ScanStep.AR_CAPTURE, viewModel.uiState.value.currentStep)
     assertTrue(viewModel.uiState.value.perimeterErrors.isEmpty())
+  }
+
+  @Test
+  fun hintModeArming_blocksUnarmedScreenTapsAndResetsAcrossWalls() {
+    assertFalse(viewModel.uiState.value.isHintModeArmed)
+
+    // Accidental screen taps while disarmed add zero hints
+    viewModel.setActiveHintKind(ScanFeatureKind.DOOR)
+    viewModel.addTapHint(0.5, 0.5)
+    assertTrue(viewModel.uiState.value.roughHints.isEmpty())
+
+    // Arm hint mode -> tap places hint
+    viewModel.toggleHintMode()
+    assertTrue(viewModel.uiState.value.isHintModeArmed)
+    viewModel.addTapHint(0.5, 0.5)
+    assertEquals(1, viewModel.uiState.value.roughHints.size)
+
+    // Disarm hint mode -> existing hint stays, further taps ignored
+    viewModel.toggleHintMode()
+    assertFalse(viewModel.uiState.value.isHintModeArmed)
+    viewModel.addTapHint(0.25, 0.75)
+    assertEquals(1, viewModel.uiState.value.roughHints.size)
+
+    // Selecting another wall resets hints and disarms hint mode
+    viewModel.toggleHintMode()
+    viewModel.selectWall(WallId.EAST)
+    assertFalse(viewModel.uiState.value.isHintModeArmed)
+    assertTrue(viewModel.uiState.value.roughHints.isEmpty())
+  }
+
+  @Test
+  fun incomingDeepLink_prefillsDimensionsSelectsWallAndAutoLaunchesReturnUrl() = runTest {
+    val incoming = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=h1&floorId=f2&roomId=studio-1&roomName=Attic+Studio" +
+        "&wallId=south&widthIn=108&lengthIn=168&ceilingHIn=96&kneeWallHIn=54" +
+        "&returnOrigin=http%3A%2F%2F127.0.0.1%3A4310",
+    )!!
+
+    viewModel.applyIncomingDeepLink(incoming)
+    val prefilled = viewModel.uiState.value
+    assertEquals("Attic Studio", prefilled.linkedWebContext?.displayRoomName)
+    assertEquals("108", prefilled.widthInput)
+    assertEquals("168", prefilled.lengthInput)
+    assertEquals("96", prefilled.ceilingHInput)
+    assertEquals("54", prefilled.kneeWallHInput)
+    assertEquals(WallId.SOUTH, prefilled.selectedWall)
+    assertTrue(prefilled.perimeterErrors.isEmpty())
+
+    viewModel.proceedToCapture()
+    viewModel.updateDfmWarmupForTesting(
+      DepthWarmupStatus(coverageRatio = 0.72, validPixelCount = 72, totalRoiPixels = 100, isReady = true),
+    )
+    viewModel.submitCapturedFrame(sampleCapture())
+    advanceUntilIdle()
+    viewModel.acceptCurrentWallAndContinue(goToHandoff = true)
+    assertEquals(ScanStep.HANDOFF_SHARE, viewModel.uiState.value.currentStep)
+    assertNull(viewModel.uiState.value.handoffResponse)
+
+    // Tapping "Open in Web 3D Planner ->" without an existing handoff code automatically requests one first
+    var launchedUrl: String? = null
+    viewModel.openInWebPlanner { url -> launchedUrl = url }
+    advanceUntilIdle()
+
+    assertEquals(1, fakeApi.handoffCalls)
+    assertEquals(
+      "http://127.0.0.1:4310/?handoffCode=A7K9M2&roomId=studio-1&houseId=h1&floorId=f2",
+      launchedUrl,
+    )
+
+    // Tapping again reuses the existing handoff code without a duplicate POST
+    var secondLaunchedUrl: String? = null
+    viewModel.openInWebPlanner { url -> secondLaunchedUrl = url }
+    assertEquals(1, fakeApi.handoffCalls)
+    assertEquals(launchedUrl, secondLaunchedUrl)
   }
 
   @Test
@@ -81,8 +162,9 @@ class WallScanViewModelTest {
     viewModel.submitCapturedFrame(capture)
     assertEquals(0, fakeApi.solveCalls)
 
-    // Add tap hint, toggle offline geometry, and unlock DfM >= 60%
+    // Arm hint mode, add tap hint, toggle offline geometry, and unlock DfM >= 60%
     viewModel.setActiveHintKind(ScanFeatureKind.DOOR)
+    viewModel.toggleHintMode()
     viewModel.addTapHint(0.5, 0.5)
     assertEquals(1, viewModel.uiState.value.roughHints.size)
     viewModel.setAllowGemini(false)
@@ -99,9 +181,10 @@ class WallScanViewModelTest {
     assertEquals(ScanStep.AR_VERIFY, viewModel.uiState.value.currentStep)
     assertNotNull(viewModel.uiState.value.pendingSolvedWall)
 
-    // Accept -> HANDOFF_SHARE
+    // Accept -> HANDOFF_SHARE (also disarms hint mode)
     viewModel.acceptCurrentWallAndContinue(goToHandoff = true)
     assertEquals(ScanStep.HANDOFF_SHARE, viewModel.uiState.value.currentStep)
+    assertFalse(viewModel.uiState.value.isHintModeArmed)
     assertEquals(1, viewModel.uiState.value.solvedWalls.size)
 
     // Request 6-char handoff code
@@ -134,6 +217,7 @@ class WallScanViewModelTest {
 
   private class FakeRoomVisionApi : RoomVisionApi {
     var solveCalls = 0
+    var handoffCalls = 0
     var lastMetadata: WallSolveMetadata? = null
 
     override suspend fun checkHealth(baseUrl: String): Result<HealthResponse> =
@@ -170,7 +254,9 @@ class WallScanViewModelTest {
       )
     }
 
-    override suspend fun createHandoff(baseUrl: String, bundle: RoomScanBundle): Result<HandoffResponse> =
-      Result.success(HandoffResponse(code = "A7K9M2", ttlSeconds = 900))
+    override suspend fun createHandoff(baseUrl: String, bundle: RoomScanBundle): Result<HandoffResponse> {
+      handoffCalls += 1
+      return Result.success(HandoffResponse(code = "A7K9M2", ttlSeconds = 900))
+    }
   }
 }

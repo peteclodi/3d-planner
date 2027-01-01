@@ -14,31 +14,44 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -56,6 +69,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -70,7 +85,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -85,9 +102,11 @@ import com.threedplanner.roomscanner.ar.DepthFrameEncoder
 import com.threedplanner.roomscanner.data.AppUpdateState
 import com.threedplanner.roomscanner.data.AppUpdateStatus
 import com.threedplanner.roomscanner.model.RoomPerimeterLimits
+import com.threedplanner.roomscanner.model.RoughFeatureHintDto
 import com.threedplanner.roomscanner.model.ScanFeatureKind
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
+import com.threedplanner.roomscanner.ui.PerimeterField
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanUiState
 import com.threedplanner.roomscanner.ui.theme.ScannerPalette
@@ -114,10 +133,13 @@ fun WallScanScreen(
   onUpdateLength: (String) -> Unit,
   onUpdateCeilingH: (String) -> Unit,
   onUpdateKneeWallH: (String) -> Unit,
+  onNudgeDimension: (PerimeterField, Double) -> Unit,
+  onClearLinkedRoom: () -> Unit,
   onSelectWall: (WallId) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
   onToggleHeatmap: () -> Unit,
+  onToggleHintMode: () -> Unit,
   onSelectHintKind: (ScanFeatureKind) -> Unit,
   onAddTapHint: (Double, Double) -> Unit,
   onUndoHint: () -> Unit,
@@ -127,6 +149,7 @@ fun WallScanScreen(
   onAcceptWall: (Boolean) -> Unit,
   onRescanWall: () -> Unit,
   onRequestHandoffCode: () -> Unit,
+  onOpenInWebPlanner: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
   onStartNewRoom: () -> Unit,
@@ -137,86 +160,121 @@ fun WallScanScreen(
   onInstallUpdate: () -> Unit,
   onDismissError: () -> Unit,
 ) {
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .background(ScannerPalette.Background)
-      .safeDrawingPadding(),
-  ) {
-    TopStepperHeader(
-      currentStep = state.currentStep,
-      solvedCount = state.solvedWalls.size,
-      appUpdate = state.appUpdate,
+  val haptic = LocalHapticFeedback.current
+
+  // Subtle haptic confirmation when DfM Raw Depth warmup unlocks (false -> true) during live AR.
+  var prevDfmReady by remember { mutableStateOf(state.arTelemetry.dfmWarmup.isReady) }
+  LaunchedEffect(state.arTelemetry.dfmWarmup.isReady, state.currentStep) {
+    val readyNow = state.arTelemetry.dfmWarmup.isReady
+    if (state.currentStep == ScanStep.AR_CAPTURE && !prevDfmReady && readyNow) {
+      haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+    prevDfmReady = readyNow
+  }
+
+  // Subtle haptic confirmation when a wall solve completes and arrives for verification.
+  var lastSolvedKey by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(state.pendingSolvedWall) {
+    val solved = state.pendingSolvedWall
+    val key = solved?.let { "${it.wallId.name}:${it.features.size}:${it.reprojectionErrorPx}" }
+    if (key != null && key != lastSolvedKey) {
+      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+    lastSolvedKey = key
+  }
+
+  if (state.currentStep == ScanStep.AR_CAPTURE) {
+    // Full-bleed edge-to-edge AR camera & Compose HUD overlay (Pixel 7 Pro & Pixel 10a)
+    ArCaptureStep(
+      state = state,
+      arSessionManager = arSessionManager,
+      onAttachGlSurfaceView = onAttachGlSurfaceView,
+      onRequestCameraPermission = onRequestCameraPermission,
       onGoToStep = onGoToStep,
       onOpenSettings = { onShowSettings(true) },
+      onSelectWall = onSelectWall,
+      onToggleHeatmap = onToggleHeatmap,
+      onToggleHintMode = onToggleHintMode,
+      onSelectHintKind = onSelectHintKind,
+      onAddTapHint = onAddTapHint,
+      onUndoHint = onUndoHint,
+      onSetForcePhotoOnly = onSetForcePhotoOnly,
+      onTriggerCapture = onTriggerCapture,
+      onDismissError = onDismissError,
     )
-
-    if (state.appUpdate.status == AppUpdateStatus.AVAILABLE ||
-      state.appUpdate.status == AppUpdateStatus.DOWNLOADING ||
-      state.appUpdate.status == AppUpdateStatus.READY_TO_INSTALL
-    ) {
-      AppUpdateBanner(
-        update = state.appUpdate,
-        onAction = onInstallUpdate,
-      )
-    }
-
-    state.errorMessage?.let { error ->
-      StatusBanner(
-        text = error,
-        isError = true,
-        onDismiss = onDismissError,
-      )
-    }
-
-    Box(
+  } else {
+    Column(
       modifier = Modifier
-        .weight(1f)
-        .fillMaxWidth(),
+        .fillMaxSize()
+        .background(ScannerPalette.Background)
+        .safeDrawingPadding(),
     ) {
-      when (state.currentStep) {
-        ScanStep.PERIMETER_SETUP -> PerimeterSetupStep(
-          state = state,
-          onUpdateWidth = onUpdateWidth,
-          onUpdateLength = onUpdateLength,
-          onUpdateCeilingH = onUpdateCeilingH,
-          onUpdateKneeWallH = onUpdateKneeWallH,
-          onSelectWall = onSelectWall,
-          onSetAllowGemini = onSetAllowGemini,
-          onSetForcePhotoOnly = onSetForcePhotoOnly,
-          onRequestCameraPermission = onRequestCameraPermission,
-          onProceedToCapture = onProceedToCapture,
-        )
+      TopStepperHeader(
+        currentStep = state.currentStep,
+        solvedCount = state.solvedWalls.size,
+        appUpdate = state.appUpdate,
+        onGoToStep = onGoToStep,
+        onOpenSettings = { onShowSettings(true) },
+      )
 
-        ScanStep.AR_CAPTURE -> ArCaptureStep(
-          state = state,
-          arSessionManager = arSessionManager,
-          onAttachGlSurfaceView = onAttachGlSurfaceView,
-          onRequestCameraPermission = onRequestCameraPermission,
-          onSelectWall = onSelectWall,
-          onToggleHeatmap = onToggleHeatmap,
-          onSelectHintKind = onSelectHintKind,
-          onAddTapHint = onAddTapHint,
-          onUndoHint = onUndoHint,
-          onSetForcePhotoOnly = onSetForcePhotoOnly,
-          onTriggerCapture = onTriggerCapture,
+      if (state.appUpdate.status == AppUpdateStatus.AVAILABLE ||
+        state.appUpdate.status == AppUpdateStatus.DOWNLOADING ||
+        state.appUpdate.status == AppUpdateStatus.READY_TO_INSTALL
+      ) {
+        AppUpdateBanner(
+          update = state.appUpdate,
+          onAction = onInstallUpdate,
         )
+      }
 
-        ScanStep.AR_VERIFY -> ArVerifyStep(
-          state = state,
-          onAcceptAndNext = { onAcceptWall(false) },
-          onAcceptAndHandoff = { onAcceptWall(true) },
-          onRescan = onRescanWall,
+      state.errorMessage?.let { error ->
+        StatusBanner(
+          text = error,
+          isError = true,
+          onDismiss = onDismissError,
         )
+      }
 
-        ScanStep.HANDOFF_SHARE -> HandoffShareStep(
-          state = state,
-          onRequestHandoffCode = onRequestHandoffCode,
-          onCopyHandoffCode = onCopyHandoffCode,
-          onShareJson = onShareJson,
-          onScanAnotherWall = { onGoToStep(ScanStep.AR_CAPTURE) },
-          onStartNewRoom = onStartNewRoom,
-        )
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth(),
+      ) {
+        when (state.currentStep) {
+          ScanStep.PERIMETER_SETUP -> PerimeterSetupStep(
+            state = state,
+            onUpdateWidth = onUpdateWidth,
+            onUpdateLength = onUpdateLength,
+            onUpdateCeilingH = onUpdateCeilingH,
+            onUpdateKneeWallH = onUpdateKneeWallH,
+            onNudgeDimension = onNudgeDimension,
+            onClearLinkedRoom = onClearLinkedRoom,
+            onSelectWall = onSelectWall,
+            onSetAllowGemini = onSetAllowGemini,
+            onSetForcePhotoOnly = onSetForcePhotoOnly,
+            onRequestCameraPermission = onRequestCameraPermission,
+            onProceedToCapture = onProceedToCapture,
+          )
+
+          ScanStep.AR_CAPTURE -> Unit
+
+          ScanStep.AR_VERIFY -> ArVerifyStep(
+            state = state,
+            onAcceptAndNext = { onAcceptWall(false) },
+            onAcceptAndHandoff = { onAcceptWall(true) },
+            onRescan = onRescanWall,
+          )
+
+          ScanStep.HANDOFF_SHARE -> HandoffShareStep(
+            state = state,
+            onRequestHandoffCode = onRequestHandoffCode,
+            onOpenInWebPlanner = onOpenInWebPlanner,
+            onCopyHandoffCode = onCopyHandoffCode,
+            onShareJson = onShareJson,
+            onScanAnotherWall = { onGoToStep(ScanStep.AR_CAPTURE) },
+            onStartNewRoom = onStartNewRoom,
+          )
+        }
       }
     }
   }
@@ -251,7 +309,7 @@ private fun TopStepperHeader(
     color = ScannerPalette.Surface,
     tonalElevation = 2.dp,
   ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -269,7 +327,10 @@ private fun TopStepperHeader(
             color = ScannerPalette.TextSecondary,
           )
         }
-        IconButton(onClick = onOpenSettings) {
+        IconButton(
+          onClick = onOpenSettings,
+          modifier = Modifier.size(48.dp),
+        ) {
           Icon(
             imageVector = Icons.Filled.Settings,
             contentDescription = "Scanner settings",
@@ -278,7 +339,7 @@ private fun TopStepperHeader(
         }
       }
 
-      Spacer(modifier = Modifier.height(8.dp))
+      Spacer(modifier = Modifier.height(6.dp))
 
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -290,7 +351,8 @@ private fun TopStepperHeader(
           Surface(
             modifier = Modifier
               .weight(1f)
-              .clip(RoundedCornerShape(8.dp))
+              .heightIn(min = 48.dp)
+              .clip(RoundedCornerShape(10.dp))
               .clickable { onGoToStep(step) },
             color = when {
               active -> ScannerPalette.CyanDark
@@ -306,18 +368,22 @@ private fun TopStepperHeader(
               },
             ),
           ) {
-            Text(
-              text = "${step.stepNumber}. ${step.label}",
-              style = MaterialTheme.typography.labelMedium,
-              color = when {
-                active -> ScannerPalette.Cyan
-                completed -> ScannerPalette.Emerald
-                else -> ScannerPalette.TextSecondary
-              },
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-            )
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            ) {
+              Text(
+                text = "${step.stepNumber}. ${step.label}",
+                style = MaterialTheme.typography.labelMedium,
+                color = when {
+                  active -> ScannerPalette.Cyan
+                  completed -> ScannerPalette.Emerald
+                  else -> ScannerPalette.TextSecondary
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         }
       }
@@ -330,12 +396,13 @@ private fun StatusBanner(
   text: String,
   isError: Boolean,
   onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Row(
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
       .background(if (isError) ScannerPalette.DangerDark else ScannerPalette.EmeraldDark)
-      .padding(horizontal = 12.dp, vertical = 8.dp),
+      .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Icon(
@@ -351,12 +418,12 @@ private fun StatusBanner(
       color = ScannerPalette.TextPrimary,
       modifier = Modifier.weight(1f),
     )
-    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
       Icon(
         imageVector = Icons.Filled.Close,
         contentDescription = "Dismiss message",
         tint = ScannerPalette.TextSecondary,
-        modifier = Modifier.size(16.dp),
+        modifier = Modifier.size(18.dp),
       )
     }
   }
@@ -369,12 +436,16 @@ private fun PerimeterSetupStep(
   onUpdateLength: (String) -> Unit,
   onUpdateCeilingH: (String) -> Unit,
   onUpdateKneeWallH: (String) -> Unit,
+  onNudgeDimension: (PerimeterField, Double) -> Unit,
+  onClearLinkedRoom: () -> Unit,
   onSelectWall: (WallId) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
   onRequestCameraPermission: () -> Unit,
   onProceedToCapture: () -> Unit,
 ) {
+  var activeField by remember { mutableStateOf(PerimeterField.WIDTH) }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -382,6 +453,55 @@ private fun PerimeterSetupStep(
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
+    state.linkedWebContext?.let { linked ->
+      Surface(
+        color = ScannerPalette.CyanDark,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ScannerPalette.Cyan),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Link,
+            contentDescription = null,
+            tint = ScannerPalette.Cyan,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Linked from Web Planner: ${linked.displayRoomName}",
+              style = MaterialTheme.typography.titleMedium,
+              color = ScannerPalette.Cyan,
+            )
+            Text(
+              text = "Return target: ${linked.returnOrigin}",
+              style = MaterialTheme.typography.labelMedium,
+              color = ScannerPalette.TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          IconButton(
+            onClick = onClearLinkedRoom,
+            modifier = Modifier.size(48.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Close,
+              contentDescription = "Unlink Web Planner room",
+              tint = ScannerPalette.TextSecondary,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+    }
+
     Text(
       text = "Room Perimeter (Inches)",
       style = MaterialTheme.typography.titleLarge,
@@ -398,12 +518,28 @@ private fun PerimeterSetupStep(
       border = BorderStroke(1.dp, ScannerPalette.Outline),
     ) {
       Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Live architectural feet-and-inches conversion readout
+        Surface(
+          color = ScannerPalette.SurfaceElevated,
+          shape = RoundedCornerShape(8.dp),
+          border = BorderStroke(1.dp, ScannerPalette.Outline),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = state.liveFeetInchesSummary,
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+            color = if (state.perimeterErrors.isEmpty()) ScannerPalette.Cyan else ScannerPalette.Amber,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          )
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           DimensionField(
             label = "Width (in)",
             supporting = "${RoomPerimeterLimits.WIDTH_MIN_IN.toInt()}–${RoomPerimeterLimits.WIDTH_MAX_IN.toInt()}\"",
             value = state.widthInput,
             onValueChange = onUpdateWidth,
+            onFocused = { activeField = PerimeterField.WIDTH },
             modifier = Modifier.weight(1f),
           )
           DimensionField(
@@ -411,6 +547,7 @@ private fun PerimeterSetupStep(
             supporting = "${RoomPerimeterLimits.LENGTH_MIN_IN.toInt()}–${RoomPerimeterLimits.LENGTH_MAX_IN.toInt()}\"",
             value = state.lengthInput,
             onValueChange = onUpdateLength,
+            onFocused = { activeField = PerimeterField.LENGTH },
             modifier = Modifier.weight(1f),
           )
         }
@@ -420,6 +557,7 @@ private fun PerimeterSetupStep(
             supporting = "${RoomPerimeterLimits.CEILING_MIN_IN.toInt()}–${RoomPerimeterLimits.CEILING_MAX_IN.toInt()}\"",
             value = state.ceilingHInput,
             onValueChange = onUpdateCeilingH,
+            onFocused = { activeField = PerimeterField.CEILING },
             modifier = Modifier.weight(1f),
           )
           DimensionField(
@@ -427,9 +565,59 @@ private fun PerimeterSetupStep(
             supporting = "Optional ${RoomPerimeterLimits.KNEE_WALL_MIN_IN.toInt()}–${RoomPerimeterLimits.KNEE_WALL_MAX_IN.toInt()}\"",
             value = state.kneeWallHInput,
             onValueChange = onUpdateKneeWallH,
+            onFocused = { activeField = PerimeterField.KNEE_WALL },
             modifier = Modifier.weight(1f),
           )
         }
+
+        // Quick nudge & architectural preset chips (>= 48.dp touch targets)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Quick adjust (${activeField.label}):",
+            style = MaterialTheme.typography.labelMedium,
+            color = ScannerPalette.TextSecondary,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            listOf(-6.0 to "-6\"", -1.0 to "-1\"", 1.0 to "+1\"", 6.0 to "+6\"").forEach { (delta, label) ->
+              AssistChip(
+                onClick = { onNudgeDimension(activeField, delta) },
+                label = { Text(label) },
+                modifier = Modifier.heightIn(min = 48.dp),
+                colors = AssistChipDefaults.assistChipColors(
+                  containerColor = ScannerPalette.SurfaceElevated,
+                  labelColor = ScannerPalette.TextPrimary,
+                ),
+              )
+            }
+            AssistChip(
+              onClick = {
+                activeField = PerimeterField.CEILING
+                onUpdateCeilingH("96")
+              },
+              label = { Text("8' Ceil") },
+              modifier = Modifier.heightIn(min = 48.dp),
+            )
+            AssistChip(
+              onClick = {
+                activeField = PerimeterField.CEILING
+                onUpdateCeilingH("108")
+              },
+              label = { Text("9' Ceil") },
+              modifier = Modifier.heightIn(min = 48.dp),
+            )
+            if (state.kneeWallHInput.isNotBlank()) {
+              AssistChip(
+                onClick = { onUpdateKneeWallH("") },
+                label = { Text("Clear Knee Wall") },
+                modifier = Modifier.heightIn(min = 48.dp),
+              )
+            }
+          }
+        }
+
         if (state.perimeterErrors.isNotEmpty()) {
           state.perimeterErrors.forEach { msg ->
             Text(
@@ -457,6 +645,7 @@ private fun PerimeterSetupStep(
           selected = state.selectedWall == wall,
           onClick = { onSelectWall(wall) },
           label = { Text(if (solved) "${wall.shortLabel} ✓" else wall.displayName) },
+          modifier = Modifier.heightIn(min = 48.dp),
         )
       }
     }
@@ -530,7 +719,7 @@ private fun PerimeterSetupStep(
     if (!state.hasCameraPermission) {
       OutlinedButton(
         onClick = onRequestCameraPermission,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
       ) {
         Icon(imageVector = Icons.Filled.CameraAlt, contentDescription = null)
         Spacer(modifier = Modifier.width(8.dp))
@@ -541,7 +730,7 @@ private fun PerimeterSetupStep(
     Button(
       onClick = onProceedToCapture,
       enabled = state.parsedRoomDims != null,
-      modifier = Modifier.fillMaxWidth().height(52.dp),
+      modifier = Modifier.fillMaxWidth().height(54.dp),
       colors = ButtonDefaults.buttonColors(
         containerColor = ScannerPalette.Cyan,
         contentColor = Color(0xFF04141D),
@@ -558,6 +747,7 @@ private fun DimensionField(
   supporting: String,
   value: String,
   onValueChange: (String) -> Unit,
+  onFocused: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   OutlinedTextField(
@@ -567,7 +757,11 @@ private fun DimensionField(
     supportingText = { Text(supporting, maxLines = 1) },
     singleLine = true,
     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-    modifier = modifier,
+    modifier = modifier.onFocusChanged { focusState ->
+      if (focusState.isFocused) {
+        onFocused()
+      }
+    },
   )
 }
 
@@ -577,17 +771,25 @@ private fun ArCaptureStep(
   arSessionManager: ArRoomSessionManager,
   onAttachGlSurfaceView: (GLSurfaceView?) -> Unit,
   onRequestCameraPermission: () -> Unit,
+  onGoToStep: (ScanStep) -> Unit,
+  onOpenSettings: () -> Unit,
   onSelectWall: (WallId) -> Unit,
   onToggleHeatmap: () -> Unit,
+  onToggleHintMode: () -> Unit,
   onSelectHintKind: (ScanFeatureKind) -> Unit,
   onAddTapHint: (Double, Double) -> Unit,
   onUndoHint: () -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
   onTriggerCapture: () -> Unit,
+  onDismissError: () -> Unit,
 ) {
   val telemetry = state.arTelemetry
 
-  Box(modifier = Modifier.fillMaxSize()) {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(ScannerPalette.Background),
+  ) {
     if (state.hasCameraPermission) {
       AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -629,21 +831,22 @@ private fun ArCaptureStep(
             style = MaterialTheme.typography.titleMedium,
             color = ScannerPalette.TextPrimary,
           )
-          Button(onClick = onRequestCameraPermission) {
+          Button(
+            onClick = onRequestCameraPermission,
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
             Text("Enable Camera")
           }
         }
       }
     }
 
-    // 60 FPS Compose AR HUD overlay: heatmap, wall corners, gravity bubble, tap-to-hint markers
-    ArHudCanvasOverlay(
-      telemetry = telemetry,
-      showHeatmap = state.showDepthHeatmap,
-      hints = state.roughHints,
-      modifier = Modifier
+    // 60 FPS full-bleed density-independent Compose AR HUD overlay.
+    // Screen tap gesture is ONLY attached when hint mode is explicitly armed.
+    val overlayModifier = if (state.isHintModeArmed) {
+      Modifier
         .fillMaxSize()
-        .pointerInput(Unit) {
+        .pointerInput(true) {
           detectTapGestures { offset ->
             if (size.width > 0 && size.height > 0) {
               onAddTapHint(
@@ -652,114 +855,212 @@ private fun ArCaptureStep(
               )
             }
           }
-        },
+        }
+    } else {
+      Modifier.fillMaxSize()
+    }
+
+    ArHudCanvasOverlay(
+      telemetry = telemetry,
+      showHeatmap = state.showDepthHeatmap,
+      hints = state.roughHints,
+      modifier = overlayModifier,
     )
 
-    // Top HUD telemetry chips
+    // Translucent top HUD bar inset below status bar / camera cutout
     Column(
       modifier = Modifier
-        .align(Alignment.TopStart)
+        .align(Alignment.TopCenter)
         .fillMaxWidth()
-        .padding(12.dp),
+        .windowInsetsPadding(
+          WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+        )
+        .padding(horizontal = 10.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          HudBadge(
-            text = if (state.isDepthRequiredForCapture) "RAW DEPTH" else "PHOTO ONLY",
-            color = if (state.isDepthRequiredForCapture) ScannerPalette.Cyan else ScannerPalette.Amber,
-          )
-          HudBadge(
-            text = if (telemetry.hasVerticalPlane) "WALL PLANE" else telemetry.trackingState,
-            color = if (telemetry.hasVerticalPlane) ScannerPalette.Emerald else ScannerPalette.Amber,
-          )
+        // Back to Perimeter Setup (48.dp touch target)
+        Surface(
+          color = ScannerPalette.Surface.copy(alpha = 0.84f),
+          shape = CircleShape,
+          border = BorderStroke(1.dp, ScannerPalette.Outline),
+        ) {
+          IconButton(
+            onClick = { onGoToStep(ScanStep.PERIMETER_SETUP) },
+            modifier = Modifier.size(48.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+              contentDescription = "Back to room perimeter setup",
+              tint = ScannerPalette.TextPrimary,
+            )
+          }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+
+        // Wall switcher pills (N / S / E / W, >= 48.dp touch targets)
+        Row(
+          modifier = Modifier
+            .weight(1f)
+            .padding(horizontal = 8.dp)
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          WallId.entries.forEach { wall ->
+            val selected = wall == state.selectedWall
+            val solved = wall in state.solvedWalls
+            Surface(
+              color = when {
+                selected -> ScannerPalette.CyanDark.copy(alpha = 0.92f)
+                solved -> ScannerPalette.EmeraldDark.copy(alpha = 0.90f)
+                else -> ScannerPalette.Surface.copy(alpha = 0.82f)
+              },
+              shape = RoundedCornerShape(14.dp),
+              border = BorderStroke(
+                1.dp,
+                when {
+                  selected -> ScannerPalette.Cyan
+                  solved -> ScannerPalette.Emerald.copy(alpha = 0.7f)
+                  else -> ScannerPalette.Outline
+                },
+              ),
+              modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { onSelectWall(wall) },
+            ) {
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              ) {
+                Text(
+                  text = if (solved) "${wall.shortLabel} ✓" else wall.shortLabel,
+                  color = when {
+                    selected -> ScannerPalette.Cyan
+                    solved -> ScannerPalette.Emerald
+                    else -> ScannerPalette.TextPrimary
+                  },
+                  style = MaterialTheme.typography.titleMedium,
+                )
+              }
+            }
+          }
+        }
+
+        // Heatmap toggle (48.dp) & Settings button (48.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           Surface(
-            color = ScannerPalette.Surface.copy(alpha = 0.85f),
+            color = ScannerPalette.Surface.copy(alpha = 0.84f),
             shape = CircleShape,
             border = BorderStroke(
               1.dp,
               if (state.showDepthHeatmap) ScannerPalette.Cyan else ScannerPalette.Outline,
             ),
           ) {
-            IconButton(onClick = onToggleHeatmap, modifier = Modifier.size(38.dp)) {
+            IconButton(
+              onClick = onToggleHeatmap,
+              modifier = Modifier.size(48.dp),
+            ) {
               Icon(
                 imageVector = Icons.Filled.Layers,
                 contentDescription = "Toggle raw depth confidence heatmap",
                 tint = if (state.showDepthHeatmap) ScannerPalette.Cyan else ScannerPalette.TextPrimary,
-                modifier = Modifier.size(20.dp),
               )
             }
           }
           Surface(
-            color = ScannerPalette.Surface.copy(alpha = 0.85f),
+            color = ScannerPalette.Surface.copy(alpha = 0.84f),
             shape = CircleShape,
             border = BorderStroke(1.dp, ScannerPalette.Outline),
           ) {
             IconButton(
-              onClick = onUndoHint,
-              enabled = state.roughHints.isNotEmpty(),
-              modifier = Modifier.size(38.dp),
+              onClick = onOpenSettings,
+              modifier = Modifier.size(48.dp),
             ) {
               Icon(
-                imageVector = Icons.AutoMirrored.Filled.Undo,
-                contentDescription = "Undo last feature hint",
-                tint = if (state.roughHints.isNotEmpty()) ScannerPalette.TextPrimary else ScannerPalette.Outline,
-                modifier = Modifier.size(20.dp),
+                imageVector = Icons.Filled.Settings,
+                contentDescription = "Scanner settings",
+                tint = ScannerPalette.TextPrimary,
               )
             }
           }
         }
       }
 
-      // Wall switcher pills
+      // Compact status badges row
+      val levelOk = abs(telemetry.pitchDeg) < 4.0 && abs(telemetry.rollDeg) < 4.0
       Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        WallId.entries.forEach { wall ->
-          val selected = wall == state.selectedWall
-          val solved = wall in state.solvedWalls
+        HudBadge(
+          text = if (state.isDepthRequiredForCapture) "RAW DEPTH" else "PHOTO ONLY",
+          color = if (state.isDepthRequiredForCapture) ScannerPalette.Cyan else ScannerPalette.Amber,
+        )
+        HudBadge(
+          text = if (telemetry.hasVerticalPlane) "WALL PLANE" else telemetry.trackingState,
+          color = if (telemetry.hasVerticalPlane) ScannerPalette.Emerald else ScannerPalette.Amber,
+        )
+        HudBadge(
+          text = String.format(
+            Locale.US,
+            "P %+.1f° R %+.1f°",
+            telemetry.pitchDeg,
+            telemetry.rollDeg,
+          ),
+          color = if (levelOk) ScannerPalette.Emerald else ScannerPalette.Amber,
+        )
+        if (state.solvedWalls.isNotEmpty()) {
           Surface(
-            color = when {
-              selected -> ScannerPalette.CyanDark.copy(alpha = 0.92f)
-              solved -> ScannerPalette.EmeraldDark.copy(alpha = 0.9f)
-              else -> ScannerPalette.Surface.copy(alpha = 0.78f)
-            },
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, if (selected) ScannerPalette.Cyan else ScannerPalette.Outline),
-            modifier = Modifier.clickable { onSelectWall(wall) },
+            color = ScannerPalette.EmeraldDark.copy(alpha = 0.90f),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, ScannerPalette.Emerald),
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .clickable { onGoToStep(ScanStep.HANDOFF_SHARE) },
           ) {
             Text(
-              text = if (solved) "${wall.shortLabel} ✓" else wall.shortLabel,
-              color = if (selected) ScannerPalette.Cyan else ScannerPalette.TextPrimary,
+              text = "${state.solvedWalls.size}/4 Done →",
               style = MaterialTheme.typography.labelMedium,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              color = ScannerPalette.Emerald,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
           }
         }
       }
+
+      state.errorMessage?.let { error ->
+        StatusBanner(
+          text = error,
+          isError = true,
+          onDismiss = onDismissError,
+          modifier = Modifier.clip(RoundedCornerShape(10.dp)),
+        )
+      }
     }
 
-    // Bottom floating capture dock with DfM Parallax Warmup Meter
+    // Streamlined thumb-zone bottom capture dock respecting gesture navigation bar insets
     Surface(
       color = ScannerPalette.Surface.copy(alpha = 0.92f),
-      shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+      shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
       border = BorderStroke(1.dp, ScannerPalette.Outline),
       modifier = Modifier
         .align(Alignment.BottomCenter)
         .fillMaxWidth(),
     ) {
       Column(
-        modifier = Modifier.padding(14.dp),
+        modifier = Modifier
+          .windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+          )
+          .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        // DfM Parallax Warmup Gate progress meter
         DfmWarmupMeter(
           coveragePercent = telemetry.dfmWarmup.percent,
           isReady = telemetry.dfmWarmup.isReady,
@@ -771,52 +1072,86 @@ private fun ArCaptureStep(
           rawDepthActive = state.isDepthRequiredForCapture,
         )
 
-        // Tap-to-hint selector row
-        Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "Tap hint:",
-            style = MaterialTheme.typography.labelMedium,
-            color = ScannerPalette.TextSecondary,
-          )
-          HINT_KINDS.forEach { kind ->
-            FilterChip(
-              selected = state.activeHintKind == kind,
-              onClick = { onSelectHintKind(kind) },
-              label = { Text(kind.displayName, style = MaterialTheme.typography.labelMedium) },
+        // Expandable feature-hint kind chips ONLY shown while hint mode is explicitly armed
+        if (state.isHintModeArmed) {
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+              text = "Tap wall to pin ${state.activeHintKind.displayName} (${state.roughHints.size}/16):",
+              style = MaterialTheme.typography.labelMedium,
+              color = ScannerPalette.Cyan,
             )
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              HINT_KINDS.forEach { kind ->
+                FilterChip(
+                  selected = state.activeHintKind == kind,
+                  onClick = { onSelectHintKind(kind) },
+                  label = { Text(kind.displayName, style = MaterialTheme.typography.labelMedium) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
           }
         }
 
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          val levelOk = abs(telemetry.pitchDeg) < 4.0 && abs(telemetry.rollDeg) < 4.0
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = String.format(
-                Locale.US,
-                "Pitch %+.1f°  •  Roll %+.1f°",
-                telemetry.pitchDeg,
-                telemetry.rollDeg,
-              ),
-              style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-              color = if (levelOk) ScannerPalette.Emerald else ScannerPalette.TextSecondary,
-            )
-            Text(
-              text = "${state.roughHints.size} hint(s) • ${if (state.allowGemini) "Gemini + Depth" else "Offline Geometry"}",
-              style = MaterialTheme.typography.labelMedium,
-              color = ScannerPalette.TextSecondary,
-            )
+          // Explicit "+ Hint" / "Hints (N)" arming toggle (>= 48.dp touch target)
+          FilterChip(
+            selected = state.isHintModeArmed,
+            onClick = onToggleHintMode,
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.AddLocationAlt,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+            },
+            label = {
+              Text(
+                text = when {
+                  state.isHintModeArmed -> "Hint On (${state.roughHints.size})"
+                  state.roughHints.isNotEmpty() -> "Hints (${state.roughHints.size})"
+                  else -> "+ Hint"
+                },
+                style = MaterialTheme.typography.labelMedium,
+              )
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+          )
+
+          if (state.roughHints.isNotEmpty()) {
+            Surface(
+              color = ScannerPalette.SurfaceElevated,
+              shape = CircleShape,
+              border = BorderStroke(1.dp, ScannerPalette.Outline),
+            ) {
+              IconButton(
+                onClick = onUndoHint,
+                modifier = Modifier.size(48.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.Undo,
+                  contentDescription = "Undo last feature hint",
+                  tint = ScannerPalette.TextPrimary,
+                )
+              }
+            }
           }
 
+          Spacer(modifier = Modifier.weight(1f))
+
           if (state.isDepthRequiredForCapture && !telemetry.dfmWarmup.isReady) {
-            TextButton(onClick = { onSetForcePhotoOnly(true) }) {
+            TextButton(
+              onClick = { onSetForcePhotoOnly(true) },
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
               Text("Use Photo", style = MaterialTheme.typography.labelMedium)
             }
           }
@@ -825,6 +1160,7 @@ private fun ArCaptureStep(
             onClick = onTriggerCapture,
             enabled = state.canCaptureNow && state.hasCameraPermission,
             shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.heightIn(min = 52.dp),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
             colors = ButtonDefaults.buttonColors(
               containerColor = if (state.canCaptureNow) ScannerPalette.Emerald else ScannerPalette.SurfaceElevated,
@@ -840,7 +1176,11 @@ private fun ArCaptureStep(
               Spacer(modifier = Modifier.width(8.dp))
               Text("Solving...")
             } else {
-              Icon(imageVector = Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+              Icon(
+                imageVector = Icons.Filled.CameraAlt,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
               Spacer(modifier = Modifier.width(8.dp))
               Text(if (state.canCaptureNow) "Capture" else "Sweep...")
             }
@@ -892,14 +1232,13 @@ private fun DfmWarmupMeter(
         trackColor = ScannerPalette.SurfaceElevated,
         modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)),
       )
-      // 60% lock threshold marker
       Canvas(modifier = Modifier.fillMaxSize()) {
         val x = size.width * DepthFrameEncoder.DFM_READY_COVERAGE_RATIO.toFloat()
         drawLine(
           color = Color.White,
           start = Offset(x, 0f),
           end = Offset(x, size.height),
-          strokeWidth = 3f,
+          strokeWidth = 2.dp.toPx(),
         )
       }
     }
@@ -910,10 +1249,28 @@ private fun DfmWarmupMeter(
 private fun ArHudCanvasOverlay(
   telemetry: ArTelemetryState,
   showHeatmap: Boolean,
-  hints: List<com.threedplanner.roomscanner.model.RoughFeatureHintDto>,
+  hints: List<RoughFeatureHintDto>,
   modifier: Modifier = Modifier,
 ) {
   Canvas(modifier = modifier) {
+    // Density-independent stroke, dash, pin, and reticle dimensions (Pixel 7 Pro 3.5x & Pixel 10a 2.625x)
+    val quadStrokePx = 2.dp.toPx()
+    val dashOnPx = 10.dp.toPx()
+    val dashOffPx = 7.dp.toPx()
+    val cornerOuterRadiusPx = 6.dp.toPx()
+    val cornerInnerRadiusPx = 2.5.dp.toPx()
+    val reticleRadiusPx = 24.dp.toPx()
+    val reticleStrokePx = 1.5.dp.toPx()
+    val crosshairHalfLenPx = 32.dp.toPx()
+    val crosshairStrokePx = 1.dp.toPx()
+    val bubbleRadiusPx = 7.dp.toPx()
+    val bubbleDegScalePx = 2.2.dp.toPx()
+    val maxBubbleOffsetPx = 30.dp.toPx()
+    val hintHaloRadiusPx = 14.dp.toPx()
+    val hintRingRadiusPx = 9.dp.toPx()
+    val hintRingStrokePx = 2.dp.toPx()
+    val hintDotRadiusPx = 2.5.dp.toPx()
+
     // Optional raw depth confidence heatmap grid
     if (showHeatmap && telemetry.depthHeatmapGrid.isNotEmpty()) {
       val cellW = size.width / telemetry.heatmapCols
@@ -956,13 +1313,13 @@ private fun ArHudCanvasOverlay(
         path = path,
         color = quadColor,
         style = Stroke(
-          width = 3f,
-          pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f)),
+          width = quadStrokePx,
+          pathEffect = PathEffect.dashPathEffect(floatArrayOf(dashOnPx, dashOffPx)),
         ),
       )
       pts.forEach { corner ->
-        drawCircle(color = quadColor, radius = 12f, center = corner)
-        drawCircle(color = Color.White, radius = 5f, center = corner)
+        drawCircle(color = quadColor, radius = cornerOuterRadiusPx, center = corner)
+        drawCircle(color = Color.White, radius = cornerInnerRadiusPx, center = corner)
       }
     }
 
@@ -971,44 +1328,44 @@ private fun ArHudCanvasOverlay(
     val levelOk = abs(telemetry.pitchDeg) < 4.0 && abs(telemetry.rollDeg) < 4.0
     val bubbleColor = if (levelOk) ScannerPalette.Emerald else ScannerPalette.Amber
     val bubbleOffset = Offset(
-      x = (telemetry.rollDeg.toFloat() * 4f).coerceIn(-60f, 60f),
-      y = (telemetry.pitchDeg.toFloat() * 4f).coerceIn(-60f, 60f),
+      x = (telemetry.rollDeg.toFloat() * bubbleDegScalePx).coerceIn(-maxBubbleOffsetPx, maxBubbleOffsetPx),
+      y = (telemetry.pitchDeg.toFloat() * bubbleDegScalePx).coerceIn(-maxBubbleOffsetPx, maxBubbleOffsetPx),
     )
     drawCircle(
       color = Color.White.copy(alpha = 0.45f),
-      radius = 44f,
+      radius = reticleRadiusPx,
       center = center,
-      style = Stroke(width = 2.5f),
+      style = Stroke(width = reticleStrokePx),
     )
     drawLine(
       color = Color.White.copy(alpha = 0.35f),
-      start = Offset(center.x - 56f, center.y),
-      end = Offset(center.x + 56f, center.y),
-      strokeWidth = 2f,
+      start = Offset(center.x - crosshairHalfLenPx, center.y),
+      end = Offset(center.x + crosshairHalfLenPx, center.y),
+      strokeWidth = crosshairStrokePx,
     )
     drawLine(
       color = Color.White.copy(alpha = 0.35f),
-      start = Offset(center.x, center.y - 56f),
-      end = Offset(center.x, center.y + 56f),
-      strokeWidth = 2f,
+      start = Offset(center.x, center.y - crosshairHalfLenPx),
+      end = Offset(center.x, center.y + crosshairHalfLenPx),
+      strokeWidth = crosshairStrokePx,
     )
     drawCircle(
       color = bubbleColor.copy(alpha = 0.9f),
-      radius = 12f,
+      radius = bubbleRadiusPx,
       center = center + bubbleOffset,
     )
 
     // User tap-to-hint markers
     hints.forEach { hint ->
       val p = Offset(hint.x.toFloat() * size.width, hint.y.toFloat() * size.height)
-      drawCircle(color = ScannerPalette.Cyan.copy(alpha = 0.3f), radius = 26f, center = p)
+      drawCircle(color = ScannerPalette.Cyan.copy(alpha = 0.3f), radius = hintHaloRadiusPx, center = p)
       drawCircle(
         color = ScannerPalette.Cyan,
-        radius = 16f,
+        radius = hintRingRadiusPx,
         center = p,
-        style = Stroke(width = 3f, cap = StrokeCap.Round),
+        style = Stroke(width = hintRingStrokePx, cap = StrokeCap.Round),
       )
-      drawCircle(color = Color.White, radius = 4f, center = p)
+      drawCircle(color = Color.White, radius = hintDotRadiusPx, center = p)
     }
   }
 }
@@ -1016,7 +1373,7 @@ private fun ArHudCanvasOverlay(
 @Composable
 private fun HudBadge(text: String, color: Color) {
   Surface(
-    color = ScannerPalette.Background.copy(alpha = 0.78f),
+    color = ScannerPalette.Background.copy(alpha = 0.80f),
     shape = RoundedCornerShape(6.dp),
     border = BorderStroke(1.dp, color.copy(alpha = 0.8f)),
   ) {
@@ -1042,7 +1399,12 @@ private fun ArVerifyStep(
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text("No solved wall yet.", color = ScannerPalette.TextSecondary)
         Spacer(modifier = Modifier.height(10.dp))
-        Button(onClick = onRescan) { Text("Back to Capture") }
+        Button(
+          onClick = onRescan,
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text("Back to Capture")
+        }
       }
     }
     return
@@ -1074,7 +1436,6 @@ private fun ArVerifyStep(
       color = ScannerPalette.Emerald,
     )
 
-    // Scaled wireframe confirmation canvas representing the solved wall in inches
     Card(
       colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1412)),
       border = BorderStroke(1.dp, ScannerPalette.Emerald.copy(alpha = 0.6f)),
@@ -1173,14 +1534,17 @@ private fun ArVerifyStep(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      OutlinedButton(onClick = onRescan, modifier = Modifier.weight(1f)) {
+      OutlinedButton(
+        onClick = onRescan,
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
         Icon(imageVector = Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text("Rescan")
       }
       Button(
         onClick = onAcceptAndNext,
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
         colors = ButtonDefaults.buttonColors(
           containerColor = ScannerPalette.Emerald,
           contentColor = Color(0xFF041B0D),
@@ -1192,7 +1556,7 @@ private fun ArVerifyStep(
 
     Button(
       onClick = onAcceptAndHandoff,
-      modifier = Modifier.fillMaxWidth().height(48.dp),
+      modifier = Modifier.fillMaxWidth().height(50.dp),
       colors = ButtonDefaults.buttonColors(
         containerColor = ScannerPalette.Cyan,
         contentColor = Color(0xFF04141D),
@@ -1206,6 +1570,11 @@ private fun ArVerifyStep(
 @Composable
 private fun WallWireframePreview(wall: SolvedWall, modifier: Modifier = Modifier) {
   Canvas(modifier = modifier) {
+    val wallStrokePx = 2.dp.toPx()
+    val baseboardLinePx = 1.5.dp.toPx()
+    val featureStrokePx = 1.75.dp.toPx()
+    val gridLinePx = 1.dp.toPx()
+
     val scaleX = size.width / wall.wallWidthIn.toFloat().coerceAtLeast(1f)
     val scaleY = size.height / wall.wallHeightIn.toFloat().coerceAtLeast(1f)
     val scale = minOf(scaleX, scaleY)
@@ -1214,15 +1583,13 @@ private fun WallWireframePreview(wall: SolvedWall, modifier: Modifier = Modifier
     val originX = (size.width - drawW) / 2f
     val originY = (size.height - drawH) / 2f
 
-    // Outer wall frame
     drawRect(
       color = ScannerPalette.Emerald,
       topLeft = Offset(originX, originY),
       size = Size(drawW, drawH),
-      style = Stroke(width = 3f),
+      style = Stroke(width = wallStrokePx),
     )
 
-    // Baseboard strip
     wall.baseboard?.let { bb ->
       val bbH = bb.heightIn.toFloat() * scale
       drawRect(
@@ -1234,11 +1601,10 @@ private fun WallWireframePreview(wall: SolvedWall, modifier: Modifier = Modifier
         color = ScannerPalette.Emerald,
         start = Offset(originX, originY + drawH - bbH),
         end = Offset(originX + drawW, originY + drawH - bbH),
-        strokeWidth = 2f,
+        strokeWidth = baseboardLinePx,
       )
     }
 
-    // Features
     wall.features.forEach { feat ->
       val x = originX + feat.offsetIn.toFloat() * scale
       val w = feat.widthIn.toFloat() * scale
@@ -1254,20 +1620,19 @@ private fun WallWireframePreview(wall: SolvedWall, modifier: Modifier = Modifier
         color = strokeColor,
         topLeft = Offset(x, y),
         size = Size(w, h),
-        style = Stroke(width = 2.5f),
+        style = Stroke(width = featureStrokePx),
       )
 
-      // Glass block grid subdivisions if available
       val cols = feat.gridCols ?: 0
       val rows = feat.gridRows ?: 0
       if (cols in 2..12 && rows in 2..12) {
         for (c in 1 until cols) {
           val gx = x + w * c / cols
-          drawLine(strokeColor.copy(alpha = 0.65f), Offset(gx, y), Offset(gx, y + h), 1.5f)
+          drawLine(strokeColor.copy(alpha = 0.65f), Offset(gx, y), Offset(gx, y + h), gridLinePx)
         }
         for (r in 1 until rows) {
           val gy = y + h * r / rows
-          drawLine(strokeColor.copy(alpha = 0.65f), Offset(x, gy), Offset(x + w, gy), 1.5f)
+          drawLine(strokeColor.copy(alpha = 0.65f), Offset(x, gy), Offset(x + w, gy), gridLinePx)
         }
       }
     }
@@ -1278,6 +1643,7 @@ private fun WallWireframePreview(wall: SolvedWall, modifier: Modifier = Modifier
 private fun HandoffShareStep(
   state: WallScanUiState,
   onRequestHandoffCode: () -> Unit,
+  onOpenInWebPlanner: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
   onScanAnotherWall: () -> Unit,
@@ -1297,6 +1663,43 @@ private fun HandoffShareStep(
       style = MaterialTheme.typography.titleLarge,
       color = ScannerPalette.TextPrimary,
     )
+
+    state.linkedWebContext?.let { linked ->
+      Text(
+        text = "Target room: ${linked.displayRoomName} (${linked.returnOrigin})",
+        style = MaterialTheme.typography.labelMedium,
+        color = ScannerPalette.Cyan,
+      )
+    }
+
+    // Primary one-tap return deep-link CTA to Web 3D Planner
+    Button(
+      onClick = onOpenInWebPlanner,
+      enabled = !state.isCreatingHandoff && state.solvedWalls.isNotEmpty(),
+      modifier = Modifier.fillMaxWidth().height(54.dp),
+      colors = ButtonDefaults.buttonColors(
+        containerColor = ScannerPalette.Cyan,
+        contentColor = Color(0xFF04141D),
+      ),
+    ) {
+      if (state.isCreatingHandoff) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp),
+          strokeWidth = 2.dp,
+          color = Color(0xFF04141D),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Preparing Web Handoff…", fontWeight = FontWeight.SemiBold)
+      } else {
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Open in Web 3D Planner →", fontWeight = FontWeight.SemiBold)
+      }
+    }
 
     Card(
       colors = CardDefaults.cardColors(containerColor = ScannerPalette.Surface),
@@ -1331,6 +1734,7 @@ private fun HandoffShareStep(
           )
           OutlinedButton(
             onClick = { state.handoffResponse?.code?.let(onCopyHandoffCode) },
+            modifier = Modifier.heightIn(min = 48.dp),
           ) {
             Icon(imageVector = Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
@@ -1338,29 +1742,21 @@ private fun HandoffShareStep(
           }
         } else {
           Text(
-            text = "Generate an ephemeral 6-character code to pull this geometry directly into the desktop 3D Planner.",
+            text = "Or generate a standalone 6-character code for desktop browser entry.",
             style = MaterialTheme.typography.bodyMedium,
             color = ScannerPalette.TextSecondary,
           )
-          Button(
+          OutlinedButton(
             onClick = onRequestHandoffCode,
             enabled = !state.isCreatingHandoff && state.solvedWalls.isNotEmpty(),
-            colors = ButtonDefaults.buttonColors(
-              containerColor = ScannerPalette.Cyan,
-              contentColor = Color(0xFF04141D),
-            ),
+            modifier = Modifier.heightIn(min = 48.dp),
           ) {
-            if (state.isCreatingHandoff) {
-              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-              Spacer(modifier = Modifier.width(8.dp))
-            }
             Text("Generate Handoff Code")
           }
         }
       }
     }
 
-    // Share JSON offline sheet
     Button(
       onClick = onShareJson,
       enabled = state.solvedWalls.isNotEmpty(),
@@ -1402,7 +1798,10 @@ private fun HandoffShareStep(
           }
         }
 
-        TextButton(onClick = { showRawJson = !showRawJson }) {
+        TextButton(
+          onClick = { showRawJson = !showRawJson },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
           Text(if (showRawJson) "Hide JSON Preview" else "Show room-vision-v1 JSON Preview")
         }
         if (showRawJson) {
@@ -1423,10 +1822,16 @@ private fun HandoffShareStep(
     }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      OutlinedButton(onClick = onScanAnotherWall, modifier = Modifier.weight(1f)) {
+      OutlinedButton(
+        onClick = onScanAnotherWall,
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
         Text("Scan Another Wall")
       }
-      OutlinedButton(onClick = onStartNewRoom, modifier = Modifier.weight(1f)) {
+      OutlinedButton(
+        onClick = onStartNewRoom,
+        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+      ) {
         Text("New Room")
       }
     }
@@ -1445,7 +1850,7 @@ private fun AppUpdateBanner(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 8.dp),
+        .padding(horizontal = 12.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       Row(
@@ -1471,7 +1876,8 @@ private fun AppUpdateBanner(
         TextButton(
           onClick = onAction,
           enabled = update.status != AppUpdateStatus.DOWNLOADING,
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+          modifier = Modifier.heightIn(min = 48.dp),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         ) {
           Text(
             text = if (update.status == AppUpdateStatus.READY_TO_INSTALL) "Install" else "Update",
@@ -1535,7 +1941,10 @@ private fun SettingsDialog(
           Text("Force Photo-Only Mode")
           Switch(checked = forcePhotoOnly, onCheckedChange = onSetForcePhotoOnly)
         }
-        OutlinedButton(onClick = onCheckHealth, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+          onClick = onCheckHealth,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
           Text("Test Solver Healthz")
         }
         OutlinedButton(
@@ -1548,7 +1957,7 @@ private fun SettingsDialog(
           },
           enabled = appUpdate.status != AppUpdateStatus.CHECKING &&
             appUpdate.status != AppUpdateStatus.DOWNLOADING,
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
           Text(
             when (appUpdate.status) {
@@ -1581,7 +1990,12 @@ private fun SettingsDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = onDismiss) { Text("Done") }
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text("Done")
+      }
     },
   )
 }

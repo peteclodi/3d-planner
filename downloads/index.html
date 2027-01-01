@@ -44,6 +44,83 @@
     </header>
 
     <main class="dl-container">
+      <section
+        id="handoff-resume-banner"
+        class="glass dl-handoff-banner"
+        aria-labelledby="handoff-banner-title"
+        hidden
+      >
+        <div class="dl-handoff-head">
+          <div class="dl-handoff-copy">
+            <p class="dl-eyebrow">Guided Room Scan Handoff</p>
+            <h2 id="handoff-banner-title" class="dl-handoff-title">
+              Install Scanner &amp; Resume Room Scan
+            </h2>
+            <p id="handoff-room-context" class="dl-handoff-context"></p>
+          </div>
+          <div class="dl-handoff-top-actions">
+            <a id="btn-handoff-back" href="/" class="dl-btn dl-btn-secondary dl-handoff-util-btn">
+              ← Back to 3D Planner
+            </a>
+            <button
+              type="button"
+              id="btn-handoff-dismiss"
+              class="dl-btn dl-btn-secondary dl-handoff-util-btn"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+
+        <ol class="dl-handoff-steps">
+          <li id="handoff-step-install" class="glass-light dl-handoff-step">
+            <div class="dl-handoff-step-head">
+              <span class="dl-handoff-step-num">Step 1</span>
+              <strong class="dl-handoff-step-title">Step 1: Download &amp; Install APK</strong>
+            </div>
+            <p class="dl-handoff-step-desc">
+              Download the signed ARCore Room Scanner APK and tap Open to install on your Pixel or
+              Android phone.
+            </p>
+            <a
+              id="btn-handoff-download-apk"
+              href="/downloads/files/3d-planner-room-scanner-android.apk"
+              class="dl-btn dl-btn-primary"
+              download
+            >
+              <span>Download &amp; Install APK</span>
+              <span id="handoff-apk-size" class="dl-btn-size dl-mono"></span>
+            </a>
+          </li>
+
+          <li id="handoff-step-launch" class="glass-light dl-handoff-step">
+            <div class="dl-handoff-step-head">
+              <span class="dl-handoff-step-num">Step 2</span>
+              <strong class="dl-handoff-step-title">Step 2: Launch Room Scan Now</strong>
+            </div>
+            <p class="dl-handoff-step-desc">
+              Once installed, launch the scanner pre-loaded with your room dimensions.
+            </p>
+            <a
+              id="btn-handoff-launch-scan"
+              href="intent://scan#Intent;scheme=threedplanner;package=com.threedplanner.roomscanner;end"
+              class="dl-btn dl-btn-secondary"
+            >
+              <span>Launch Room Scan Now</span>
+              <span aria-hidden="true">→</span>
+            </a>
+          </li>
+        </ol>
+
+        <p
+          id="handoff-resume-status"
+          class="dl-handoff-status"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></p>
+      </section>
+
       <section class="glass dl-hero">
         <div class="dl-hero-copy">
           <p class="dl-eyebrow">Native Android ARCore · Rust Cloud Run · Three.js Web</p>
