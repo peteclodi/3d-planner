@@ -234,8 +234,23 @@ describe('androidHandoffModel cross-tier deep-link contract', () => {
       floorId: 'f-2',
     });
 
+    const parsedWithScan = parseInboundReturnSearch(
+      '?handoffCode=ab3-k7m&roomId=room-7&houseId=h-1&floorId=f-2&scanId=scan-42'
+    );
+    expect(parsedWithScan).toEqual({
+      handoffCode: 'AB3K7M',
+      roomId: 'room-7',
+      houseId: 'h-1',
+      floorId: 'f-2',
+      scanId: 'scan-42',
+    });
+
     expect(
-      buildCleanUrlWithoutHandoffCode('/', '?handoffCode=AB3K7M&roomId=room-7', '#scene')
+      buildCleanUrlWithoutHandoffCode(
+        '/',
+        '?handoffCode=AB3K7M&roomId=room-7&scanId=scan-42',
+        '#scene'
+      )
     ).toBe('/?roomId=room-7#scene');
     expect(buildCleanUrlWithoutHandoffCode('/', '?handoffCode=AB3K7M')).toBe('/');
   });

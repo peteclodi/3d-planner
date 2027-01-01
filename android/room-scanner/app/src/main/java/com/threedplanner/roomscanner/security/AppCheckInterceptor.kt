@@ -21,9 +21,16 @@ interface AppCheckTokenProvider {
 }
 
 /**
+ * Pure-JVM abstraction for Firebase RS256 ID-token acquisition attached as `Authorization: Bearer`.
+ */
+fun interface IdTokenProvider {
+  suspend fun getIdToken(forceRefresh: Boolean): String?
+}
+
+/**
  * Firebase App Check Play Integrity provider.
- * Checks `FirebaseApp.getApps(context)` safely so debug builds compile and launch cleanly
- * even before `google-services.json` is provisioned for a developer machine or CI runner.
+ * Checks `FirebaseApp.getApps(context)` safely so debug and sideloaded builds never crash
+ * when Play Integrity attestation is unavailable.
  */
 class PlayIntegrityAppCheckProvider(
   private val context: Context,
@@ -90,35 +97,46 @@ class CompositeAppCheckTokenProvider(
     get() = primary.providerName
 
   override suspend fun getToken(forceRefresh: Boolean): String? =
-    primary.getToken(forceRefresh) ?: fallback?.getToken(forceRefresh)
+    runCatching { primary.getToken(forceRefresh) }.getOrNull()
+      ?: runCatching { fallback?.getToken(forceRefresh) }.getOrNull()
 }
 
 /**
- * OkHttp interceptor attaching the Firebase App Check JWT header without ever logging token values.
+ * OkHttp interceptor attaching both `Authorization: Bearer <firebaseIdToken>` (when signed in)
+ * and `X-Firebase-AppCheck: <appCheckToken>` (when Play Integrity / debug token succeeds).
+ *
+ * If Play Integrity fails on a sideloaded device while a valid Firebase ID token is present,
+ * the request proceeds cleanly with `Authorization: Bearer <idToken>` so Cloud Run can verify
+ * the RS256 ID token directly. Never logs token values or headers.
  */
 class AppCheckInterceptor(
   private val tokenProvider: AppCheckTokenProvider,
+  private val idTokenProvider: IdTokenProvider? = null,
   private val headerName: String = HEADER_NAME,
 ) : Interceptor {
 
   override fun intercept(chain: Interceptor.Chain): Response {
-    val token = runBlocking { tokenProvider.getToken(forceRefresh = false) }
-      ?.trim()
-      ?.takeIf { it.isNotEmpty() }
+    val idToken = runCatching {
+      runBlocking { idTokenProvider?.getIdToken(false) }
+    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
-    val request = if (token != null) {
-      chain.request()
-        .newBuilder()
-        .header(headerName, token)
-        .build()
-    } else {
-      chain.request()
+    val appCheckToken = runCatching {
+      runBlocking { tokenProvider.getToken(forceRefresh = false) }
+    }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+    val requestBuilder = chain.request().newBuilder()
+    if (idToken != null) {
+      requestBuilder.header(AUTHORIZATION_HEADER, "Bearer $idToken")
+    }
+    if (appCheckToken != null) {
+      requestBuilder.header(headerName, appCheckToken)
     }
 
-    return chain.proceed(request)
+    return chain.proceed(requestBuilder.build())
   }
 
   companion object {
     const val HEADER_NAME: String = "X-Firebase-AppCheck"
+    const val AUTHORIZATION_HEADER: String = "Authorization"
   }
 }

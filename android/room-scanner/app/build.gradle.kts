@@ -3,6 +3,7 @@ plugins {
   alias(libs.plugins.kotlin.android)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.google.services)
 }
 
 val visionApiBaseUrl: String =
@@ -201,14 +202,22 @@ dependencies {
   // Coroutines & Serialization
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.coroutines.android)
+  implementation(libs.kotlinx.coroutines.play.services)
   implementation(libs.kotlinx.serialization.json)
 
   // ARCore (Raw Depth + CameraIntrinsics + 6-DoF VIO)
   implementation(libs.arcore)
 
-  // Networking & Firebase App Check (Play Integrity)
+  // Networking, Firebase (Auth, Firestore Offline, App Check) & Credential Manager Google SSO
   implementation(libs.okhttp)
+  val firebaseBom = platform(libs.firebase.bom)
+  implementation(firebaseBom)
   implementation(libs.firebase.appcheck.playintegrity)
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.firestore)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services.auth)
+  implementation(libs.googleid)
 
   // Pure JVM Unit Tests
   testImplementation(libs.junit)

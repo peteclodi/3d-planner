@@ -1,4 +1,8 @@
 {
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
   "hosting": {
     "public": "dist",
     "ignore": ["firebase.json", "**/.*", "!**/.well-known/**", "**/node_modules/**"],
@@ -46,7 +50,7 @@
           },
           {
             "key": "Cross-Origin-Opener-Policy",
-            "value": "same-origin"
+            "value": "same-origin-allow-popups"
           },
           {
             "key": "Strict-Transport-Security",
@@ -54,7 +58,7 @@
           },
           {
             "key": "Content-Security-Policy",
-            "value": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://bug-smasher-ce9fb.web.app https://storage.googleapis.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
+            "value": "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self'; img-src 'self' data: blob: https://*.googleusercontent.com https://firebasestorage.googleapis.com https://three-d-planner-c9d93.firebasestorage.app; font-src 'self'; frame-src 'self' https://three-d-planner-c9d93.firebaseapp.com https://three-d-planner-c9d93.web.app https://accounts.google.com https://apis.google.com; connect-src 'self' https://bug-smasher-ce9fb.web.app https://storage.googleapis.com https://firebasestorage.googleapis.com https://three-d-planner-c9d93.firebasestorage.app https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'"
           }
         ]
       },

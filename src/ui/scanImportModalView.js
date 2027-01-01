@@ -114,11 +114,13 @@ export class ScanImportModalView {
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
    * @param {import('../scene/scanGhostOverlay.js').ScanGhostOverlay} options.ghostOverlay
+   * @param {import('../integrations/cloudHouseRepository.js').CloudSyncController} [options.cloudSync]
    * @param {import('../integrations/roomScanImportClient.js').FetchScanOptions} [options.clientOptions]
    */
-  constructor({ store, ghostOverlay, clientOptions = {} }) {
+  constructor({ store, ghostOverlay, cloudSync, clientOptions = {} }) {
     this.store = store;
     this.ghostOverlay = ghostOverlay;
+    this.cloudSync = cloudSync ?? null;
     this.clientOptions = clientOptions;
 
     /** @type {HTMLElement | null} */
@@ -149,6 +151,10 @@ export class ScanImportModalView {
     this.discardBtn = null;
     /** @type {HTMLAnchorElement | null} */
     this.downloadsHandoffLink = null;
+    /** @type {HTMLElement | null} */
+    this.cloudScansSectionEl = null;
+    /** @type {HTMLElement | null} */
+    this.cloudScansListEl = null;
     /** @type {((nextId: string, focusTab?: boolean) => void) | null} */
     this.activateTabFn = null;
 
@@ -195,6 +201,8 @@ export class ScanImportModalView {
     this.downloadsHandoffLink = /** @type {HTMLAnchorElement | null} */ (
       document.getElementById('link-scan-downloads-handoff')
     );
+    this.cloudScansSectionEl = document.getElementById('scan-cloud-section');
+    this.cloudScansListEl = document.getElementById('scan-cloud-list');
 
     this.mountSourceTabs();
 
@@ -225,6 +233,16 @@ export class ScanImportModalView {
       this.syncDownloadsHandoffLink();
       this.syncGhostOverlay();
     };
+    const onReadOnlyChanged = () => {
+      if (this.openBtn instanceof HTMLButtonElement) {
+        this.openBtn.disabled = this.store.isReadOnly();
+      }
+      this.syncFooterButtons();
+    };
+    const onCloudStateChanged = () => {
+      this.syncDownloadsHandoffLink();
+      this.renderCloudSavedScans();
+    };
     const onDownloadsHandoffClick = () => {
       const context = this.buildCurrentHandoffContext();
       savePendingScanHandoff(context, this.getSafeLocalStorage());
@@ -252,9 +270,13 @@ export class ScanImportModalView {
       () => this.fileInput?.removeEventListener('change', onFileChange),
       () => this.downloadsHandoffLink?.removeEventListener('click', onDownloadsHandoffClick),
       () => document.removeEventListener('keydown', onKeyDown),
-      this.store.subscribe(StoreEvent.ROOM_CHANGED, onRoomChanged)
+      this.store.subscribe(StoreEvent.ROOM_CHANGED, onRoomChanged),
+      this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, onReadOnlyChanged),
+      ...(this.cloudSync ? [this.cloudSync.subscribe(onCloudStateChanged)] : [])
     );
+    onReadOnlyChanged();
     this.syncDownloadsHandoffLink();
+    this.renderCloudSavedScans();
   }
 
   /**
@@ -516,6 +538,71 @@ export class ScanImportModalView {
   }
 
   /**
+   * Loads a cloud-saved Android `RoomScanBundle` directly from `/houses/{houseId}/scans/{scanId}`
+   * and optionally activates 3D ghost preview.
+   * @param {string} scanId
+   * @param {{ autoPreview?: boolean }} [options]
+   * @returns {boolean}
+   */
+  openWithCloudScanId(scanId, { autoPreview = true } = {}) {
+    if (!this.cloudSync) {
+      return false;
+    }
+    const bundle = this.cloudSync.getValidatedCloudScanBundle(scanId);
+    if (!bundle) {
+      return false;
+    }
+    this.activateTabFn?.('code');
+    this.open();
+    this.loadBundle(bundle, `Loaded cloud scan ${bundle.scanId} from ${bundle.deviceModel}.`);
+    if (autoPreview) {
+      this.setPreviewActive(true);
+    }
+    return true;
+  }
+
+  /**
+   * @private
+   */
+  renderCloudSavedScans() {
+    if (!this.cloudScansSectionEl || !this.cloudScansListEl) {
+      return;
+    }
+    clearElement(this.cloudScansListEl);
+    const scans = this.cloudSync?.getState().cloudScans ?? [];
+    if (scans.length === 0) {
+      this.cloudScansSectionEl.hidden = true;
+      return;
+    }
+    this.cloudScansSectionEl.hidden = false;
+    for (const scan of scans) {
+      const loadBtn = createElement('button', {
+        className: 'btn btn-compact btn-accent',
+        textContent: 'Load & Preview',
+        attrs: {
+          type: 'button',
+          'aria-label': `Load cloud scan ${scan.scanId} from ${scan.deviceModel}`,
+        },
+      });
+      loadBtn.addEventListener('click', () => {
+        this.openWithCloudScanId(scan.scanId, { autoPreview: true });
+      });
+      this.cloudScansListEl.appendChild(
+        createElement('div', { className: 'glass-light share-member-row' }, [
+          createElement('div', { className: 'share-member-info' }, [
+            createElement('span', {
+              className: 'share-member-name',
+              textContent: `${scan.deviceModel} · ${scan.roomId}`,
+            }),
+            createElement('span', { className: 'scan-meta-id', textContent: scan.scanId }),
+          ]),
+          loadBtn,
+        ])
+      );
+    }
+  }
+
+  /**
    * @private
    * @returns {import('../domain/androidHandoffModel.js').ScanHandoffContext}
    */
@@ -524,8 +611,19 @@ export class ScanImportModalView {
       typeof window !== 'undefined' && window.location ? window.location.origin : undefined;
     const pathname =
       typeof window !== 'undefined' && window.location ? window.location.pathname : '/';
+    const cloudIds = this.cloudSync?.getActiveHandoffIds() ?? {
+      houseId: null,
+      floorId: null,
+      roomId: 'default-room',
+    };
     return createScanHandoffContext(
-      { returnOrigin: origin, returnPath: pathname },
+      {
+        houseId: cloudIds.houseId,
+        floorId: cloudIds.floorId,
+        roomId: cloudIds.roomId,
+        returnOrigin: origin,
+        returnPath: pathname,
+      },
       this.store.getRoomConfig()
     );
   }
@@ -561,6 +659,7 @@ export class ScanImportModalView {
     try {
       const bundle = await fetchScanByHandoffCode(rawCode, this.store.getRoomConfig(), {
         ...this.clientOptions,
+        getIdToken: this.clientOptions.getIdToken ?? (() => this.cloudSync?.getIdToken() ?? null),
         signal: controller.signal,
       });
       if (this.activeFetchController !== controller) {
@@ -1040,7 +1139,7 @@ export class ScanImportModalView {
    * @private
    */
   applyToRoom() {
-    if (!this.draftBundle) {
+    if (!this.draftBundle || this.store.isReadOnly()) {
       return;
     }
     const patch = buildRoomPatchFromScan(
@@ -1068,7 +1167,7 @@ export class ScanImportModalView {
       this.previewBtn.disabled = !hasDraft;
     }
     if (this.applyBtn) {
-      this.applyBtn.disabled = !hasDraft;
+      this.applyBtn.disabled = !hasDraft || this.store.isReadOnly();
     }
   }
 

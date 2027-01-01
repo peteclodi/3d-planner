@@ -49,6 +49,7 @@ export class DragInteractionController {
    * @param {(target: ContextTarget, clientX: number, clientY: number) => void} [options.onContextMenu]
    * @param {(hover: HoverInfo | null, clientX: number, clientY: number) => void} [options.onHover]
    * @param {(feature: FeatureTarget | null, clientX: number, clientY: number) => void} [options.onSelectFeature]
+   * @param {() => boolean} [options.canDragFurniture]
    */
   constructor({
     scene,
@@ -62,6 +63,7 @@ export class DragInteractionController {
     onContextMenu,
     onHover,
     onSelectFeature,
+    canDragFurniture,
   }) {
     this.scene = scene;
     this.camera = camera;
@@ -74,6 +76,7 @@ export class DragInteractionController {
     this.onContextMenu = onContextMenu ?? null;
     this.onHover = onHover ?? null;
     this.onSelectFeature = onSelectFeature ?? null;
+    this.canDragFurniture = canDragFurniture ?? (() => true);
 
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
@@ -156,6 +159,10 @@ export class DragInteractionController {
       this.onSelectFeature?.(null, event.clientX, event.clientY);
       this.onHover?.(null, event.clientX, event.clientY);
       this.onSelect(itemId);
+
+      if (!this.canDragFurniture()) {
+        return;
+      }
 
       if (event.pointerType === 'touch') {
         this.pendingTouchDrag = {
@@ -470,7 +477,8 @@ export class DragInteractionController {
         obj = obj.parent;
       }
       if (typeof obj.userData.itemName === 'string') {
-        return { label: obj.userData.itemName, hint: 'Drag to move' };
+        const hint = this.canDragFurniture() ? 'Drag to move' : 'Click to inspect';
+        return { label: obj.userData.itemName, hint };
       }
     }
 

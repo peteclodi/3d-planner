@@ -71,6 +71,17 @@
         </div>
         <button
           type="button"
+          id="btn-account-trigger"
+          class="btn glass-light toolbar-account-btn"
+          popovertarget="account-popover"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          aria-controls="account-popover"
+        >
+          <span id="account-trigger-label">Guest · Local</span>
+        </button>
+        <button
+          type="button"
           id="toggle-sidebar-btn"
           class="btn btn-primary toolbar-toggle-btn"
           aria-expanded="true"
@@ -81,6 +92,19 @@
         </button>
       </nav>
     </header>
+
+    <div
+      id="viewer-readonly-banner"
+      class="viewer-readonly-banner"
+      role="status"
+      aria-live="polite"
+      hidden
+    >
+      <div class="glass status-pill status-pill-info">
+        <span aria-hidden="true">👁</span>
+        <span>Viewing Shared House (Read-Only)</span>
+      </div>
+    </div>
 
     <div id="web-update-banner" class="glass update-banner" role="status" aria-live="polite" hidden>
       <span id="web-update-text" class="update-banner-text">Update available</span>
@@ -645,6 +669,203 @@
       </dl>
     </div>
 
+    <div
+      id="account-popover"
+      class="glass account-popover"
+      popover="auto"
+      role="dialog"
+      aria-labelledby="account-popover-title"
+    >
+      <div class="help-popover-header">
+        <h2 id="account-popover-title" class="help-popover-title">Account &amp; Household</h2>
+        <button
+          type="button"
+          id="btn-close-account-popover"
+          class="btn btn-compact glass-light"
+          popovertarget="account-popover"
+          popovertargetaction="hide"
+          aria-label="Close account menu"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div id="account-guest-panel" class="account-panel">
+        <div class="account-badges">
+          <span id="account-guest-badge" class="share-role-pill">Guest · Local</span>
+        </div>
+        <p class="helper-copy">
+          Layouts save locally in your browser. Sign in with Google to sync across devices and share
+          with family.
+        </p>
+        <button type="button" id="btn-google-sign-in" class="btn btn-primary account-full-btn">
+          Sign in with Google
+        </button>
+      </div>
+
+      <div id="account-signed-in-panel" class="account-panel" hidden>
+        <div class="glass-light account-identity-card">
+          <span id="account-masked-email" class="account-email">p***@gmail.com</span>
+          <div class="account-badges">
+            <span id="account-role-badge" class="share-role-pill">Owner</span>
+            <span id="account-sync-pill" class="share-sync-pill">Synced</span>
+          </div>
+        </div>
+
+        <label class="field-label" for="account-house-select">
+          Active House
+          <select id="account-house-select" class="select-input account-house-select"></select>
+        </label>
+
+        <div class="account-actions-grid">
+          <button type="button" id="btn-open-share-house" class="btn btn-accent">
+            Share House…
+          </button>
+          <button
+            type="button"
+            id="btn-toggle-new-house"
+            class="btn glass-light"
+            aria-expanded="false"
+            aria-controls="account-new-house-form"
+          >
+            + New House
+          </button>
+        </div>
+
+        <form id="account-new-house-form" class="glass-light account-new-house-form" hidden>
+          <label class="field-label" for="account-new-house-name">
+            New House Name
+            <input
+              id="account-new-house-name"
+              type="text"
+              maxlength="120"
+              placeholder="e.g. Upstairs Bedroom"
+              class="text-input"
+            />
+          </label>
+          <div class="account-new-house-btns">
+            <button type="submit" id="btn-create-house-submit" class="btn btn-compact btn-primary">
+              Create House
+            </button>
+            <button type="button" id="btn-cancel-new-house" class="btn btn-compact glass-light">
+              Cancel
+            </button>
+          </div>
+        </form>
+
+        <button type="button" id="btn-sign-out" class="btn btn-danger-ghost account-full-btn">
+          Sign Out
+        </button>
+      </div>
+
+      <div
+        id="account-status-msg"
+        class="scan-status scan-status-error"
+        role="status"
+        aria-live="polite"
+        hidden
+      ></div>
+    </div>
+
+    <div id="share-house-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="share-house-modal"
+      class="glass scan-import-modal share-house-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="share-house-title"
+      aria-describedby="share-house-subtitle"
+      tabindex="-1"
+      hidden
+    >
+      <div class="scan-modal-header">
+        <div>
+          <h2 id="share-house-title" class="scan-modal-title">Share House with Family</h2>
+          <p id="share-house-subtitle" class="scan-modal-subtitle">
+            Invite family members as read-only Viewers or collaborative Editors.
+          </p>
+        </div>
+        <button
+          type="button"
+          id="btn-close-share-modal"
+          class="btn btn-compact glass-light"
+          aria-label="Close share house dialog"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="scan-modal-body scroller">
+        <div class="share-link-row">
+          <label class="field-label share-link-label" for="share-house-link-input">
+            Direct House Link
+            <input
+              id="share-house-link-input"
+              type="text"
+              readonly
+              class="text-input share-link-input"
+            />
+          </label>
+          <button type="button" id="btn-copy-share-link" class="btn glass-light share-copy-btn">
+            Copy Link
+          </button>
+        </div>
+
+        <form id="share-invite-form" class="glass-light share-invite-form" novalidate>
+          <div class="share-invite-fields">
+            <label class="field-label share-invite-email-label" for="share-invite-email">
+              Family Member Email
+              <input
+                id="share-invite-email"
+                type="email"
+                autocomplete="email"
+                placeholder="family@gmail.com"
+                class="text-input"
+              />
+            </label>
+            <label class="field-label share-invite-role-label" for="share-invite-role">
+              Access Role
+              <select id="share-invite-role" class="select-input share-role-select">
+                <option value="viewer" selected>Viewer (Read-Only)</option>
+                <option value="editor">Editor (Can Edit &amp; Scan)</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit" id="btn-send-house-invite" class="btn btn-primary">
+            Invite Family Member
+          </button>
+        </form>
+
+        <div
+          id="share-house-status"
+          class="scan-status"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
+
+        <div class="section-divider">
+          <h3 id="share-members-heading" class="section-heading">Household Members</h3>
+          <div
+            id="share-members-list"
+            class="share-member-list"
+            role="list"
+            aria-labelledby="share-members-heading"
+          ></div>
+        </div>
+
+        <div id="share-invites-section" class="section-divider">
+          <h3 id="share-invites-heading" class="section-heading">Pending Invites</h3>
+          <div
+            id="share-invites-list"
+            class="share-member-list"
+            role="list"
+            aria-labelledby="share-invites-heading"
+          ></div>
+        </div>
+      </div>
+    </section>
+
     <div id="scan-import-backdrop" class="modal-backdrop" hidden></div>
     <section
       id="scan-import-modal"
@@ -740,6 +961,10 @@
                 Android Scanner &amp; APK Setup →
               </a>
             </div>
+          </div>
+          <div id="scan-cloud-section" class="scan-cloud-section" hidden>
+            <h3 class="section-heading">Cloud Saved Room Scans</h3>
+            <div id="scan-cloud-list" class="share-member-list"></div>
           </div>
         </div>
 

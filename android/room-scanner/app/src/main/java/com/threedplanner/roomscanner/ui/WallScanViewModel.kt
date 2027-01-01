@@ -1,5 +1,6 @@
 package com.threedplanner.roomscanner.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.threedplanner.roomscanner.BuildConfig
@@ -7,10 +8,15 @@ import com.threedplanner.roomscanner.ar.ArTelemetryState
 import com.threedplanner.roomscanner.ar.DepthFrameEncoder
 import com.threedplanner.roomscanner.ar.DepthWarmupStatus
 import com.threedplanner.roomscanner.ar.SynchronizedArCapture
+import com.threedplanner.roomscanner.auth.AuthRepository
+import com.threedplanner.roomscanner.auth.AuthUserSummary
 import com.threedplanner.roomscanner.data.AppUpdateManager
 import com.threedplanner.roomscanner.data.AppUpdateState
 import com.threedplanner.roomscanner.data.AppUpdateStatus
+import com.threedplanner.roomscanner.data.HouseSummary
+import com.threedplanner.roomscanner.data.HouseSyncRepository
 import com.threedplanner.roomscanner.data.RoomVisionApi
+import com.threedplanner.roomscanner.data.UploadedScanRecord
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.model.HandoffResponse
 import com.threedplanner.roomscanner.model.Point2DDto
@@ -61,6 +67,14 @@ data class WallScanUiState(
   val activeHintKind: ScanFeatureKind = ScanFeatureKind.DOOR,
   val roughHints: List<RoughFeatureHintDto> = emptyList(),
   val linkedWebContext: IncomingScanDeepLink? = null,
+  val authUser: AuthUserSummary? = null,
+  val isAuthBusy: Boolean = false,
+  val houses: List<HouseSummary> = emptyList(),
+  val selectedHouseId: String? = null,
+  val isLoadingHouses: Boolean = false,
+  val isCreatingHouse: Boolean = false,
+  val isUploadingScanToHouse: Boolean = false,
+  val lastUploadedScan: UploadedScanRecord? = null,
   val serverBaseUrl: String = BuildConfig.VISION_API_BASE_URL,
   val hasCameraPermission: Boolean = false,
   val arTelemetry: ArTelemetryState = ArTelemetryState(),
@@ -133,15 +147,30 @@ data class WallScanUiState(
       }
     }
 
+  val selectedHouse: HouseSummary?
+    get() = houses.firstOrNull { it.houseId == selectedHouseId }
+
+  val hasAnyEditableHouse: Boolean
+    get() = houses.any { it.canEditAndScan }
+
+  val canUploadScanToSelectedHouse: Boolean
+    get() = authUser != null &&
+      selectedHouse?.canEditAndScan == true &&
+      solvedWalls.isNotEmpty() &&
+      !isUploadingScanToHouse
+
   fun buildReturnWebPlannerUrl(): String? {
     val code = handoffResponse?.code ?: return null
     val linked = linkedWebContext
+    val uploaded = lastUploadedScan
+    val editableHouse = selectedHouse?.takeIf { it.canEditAndScan }
     return DeepLinkContract.buildReturnWebUrl(
       rawHandoffCode = code,
       returnOrigin = linked?.returnOrigin ?: serverBaseUrl,
-      roomId = linked?.roomId,
-      houseId = linked?.houseId,
-      floorId = linked?.floorId,
+      roomId = uploaded?.roomId ?: linked?.roomId,
+      houseId = uploaded?.houseId ?: editableHouse?.houseId ?: linked?.houseId,
+      floorId = uploaded?.floorId ?: linked?.floorId ?: editableHouse?.defaultFloorId,
+      scanId = uploaded?.scanId,
       fallbackReturnOrigin = BuildConfig.VISION_API_BASE_URL,
     )
   }
@@ -158,10 +187,40 @@ data class WallScanUiState(
 class WallScanViewModel(
   private val apiClient: RoomVisionApi,
   private val updateManager: AppUpdateManager? = null,
+  private val authRepository: AuthRepository? = null,
+  private val houseSyncRepository: HouseSyncRepository? = null,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(WallScanUiState())
   val uiState: StateFlow<WallScanUiState> = _uiState.asStateFlow()
+
+  init {
+    authRepository?.let { repo ->
+      viewModelScope.launch {
+        repo.authState.collect { user ->
+          val prevUid = _uiState.value.authUser?.uid
+          if (user == null) {
+            _uiState.update {
+              it.copy(
+                authUser = null,
+                houses = emptyList(),
+                selectedHouseId = null,
+                isLoadingHouses = false,
+                isCreatingHouse = false,
+                isUploadingScanToHouse = false,
+                lastUploadedScan = null,
+              )
+            }
+          } else {
+            _uiState.update { it.copy(authUser = user) }
+            if (prevUid != user.uid) {
+              refreshHouses()
+            }
+          }
+        }
+      }
+    }
+  }
 
   fun updateWidth(value: String) = updatePerimeterField { copy(widthInput = value) }
   fun updateLength(value: String) = updatePerimeterField { copy(lengthInput = value) }
@@ -201,9 +260,13 @@ class WallScanViewModel(
 
   fun applyIncomingDeepLink(deepLink: IncomingScanDeepLink) {
     updatePerimeterField {
+      val preferredHouseId = deepLink.houseId?.takeIf { targetId ->
+        houses.any { it.houseId == targetId && it.canEditAndScan }
+      }
       copy(
         currentStep = ScanStep.PERIMETER_SETUP,
         linkedWebContext = deepLink,
+        selectedHouseId = preferredHouseId ?: selectedHouseId,
         widthInput = deepLink.widthIn?.let(DeepLinkContract::formatDimensionInput) ?: widthInput,
         lengthInput = deepLink.lengthIn?.let(DeepLinkContract::formatDimensionInput) ?: lengthInput,
         ceilingHInput = deepLink.ceilingHIn?.let(DeepLinkContract::formatDimensionInput) ?: ceilingHInput,
@@ -221,6 +284,189 @@ class WallScanViewModel(
 
   fun clearLinkedWebContext() {
     _uiState.update { it.copy(linkedWebContext = null) }
+  }
+
+  fun signInWithGoogle(activityContext: Context) {
+    val repo = authRepository ?: return
+    if (_uiState.value.isAuthBusy) return
+    _uiState.update { it.copy(isAuthBusy = true, errorMessage = null) }
+    viewModelScope.launch {
+      repo.signInWithGoogle(activityContext)
+        .onSuccess { user ->
+          _uiState.update {
+            it.copy(
+              isAuthBusy = false,
+              authUser = user,
+              statusMessage = "Signed in as ${user.maskedEmail.ifEmpty { user.displayName }}",
+              errorMessage = null,
+            )
+          }
+          refreshHouses()
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isAuthBusy = false,
+              errorMessage = err.message ?: "Google sign-in failed.",
+            )
+          }
+        }
+    }
+  }
+
+  fun signOut() {
+    val repo = authRepository ?: return
+    viewModelScope.launch {
+      repo.signOut()
+      _uiState.update {
+        it.copy(
+          authUser = null,
+          houses = emptyList(),
+          selectedHouseId = null,
+          lastUploadedScan = null,
+          statusMessage = "Signed out.",
+          errorMessage = null,
+        )
+      }
+    }
+  }
+
+  fun refreshHouses() {
+    val repo = houseSyncRepository ?: return
+    val uid = _uiState.value.authUser?.uid ?: return
+    _uiState.update { it.copy(isLoadingHouses = true) }
+    viewModelScope.launch {
+      repo.listUserHouses(uid)
+        .onSuccess { fetched ->
+          _uiState.update { current ->
+            val linkedId = current.linkedWebContext?.houseId
+            val chosen = fetched.firstOrNull { it.houseId == linkedId && it.canEditAndScan }?.houseId
+              ?: fetched.firstOrNull { it.houseId == current.selectedHouseId && it.canEditAndScan }?.houseId
+              ?: fetched.firstOrNull { it.canEditAndScan }?.houseId
+            current.copy(
+              houses = fetched,
+              selectedHouseId = chosen,
+              isLoadingHouses = false,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isLoadingHouses = false,
+              errorMessage = err.message ?: "Unable to load shared houses.",
+            )
+          }
+        }
+    }
+  }
+
+  fun selectHouse(houseId: String) {
+    val target = _uiState.value.houses.firstOrNull { it.houseId == houseId } ?: return
+    if (!target.canEditAndScan) {
+      _uiState.update {
+        it.copy(
+          errorMessage = "${target.name} is Viewer (Read-Only). Select an Owner or Editor house to save scans.",
+        )
+      }
+      return
+    }
+    _uiState.update {
+      it.copy(
+        selectedHouseId = target.houseId,
+        lastUploadedScan = null,
+        errorMessage = null,
+      )
+    }
+  }
+
+  fun createDefaultHouse(houseName: String = "My House") {
+    val repo = houseSyncRepository ?: return
+    val user = _uiState.value.authUser ?: return
+    if (_uiState.value.isCreatingHouse) return
+    val ceilingH = _uiState.value.parsedRoomDims?.ceilingH ?: 96.0
+    _uiState.update { it.copy(isCreatingHouse = true, errorMessage = null) }
+    viewModelScope.launch {
+      repo.createDefaultHouse(
+        uid = user.uid,
+        displayName = user.displayName,
+        houseName = houseName,
+        defaultCeilingHeightIn = ceilingH,
+      ).onSuccess { created ->
+        _uiState.update { current ->
+          val updatedList = listOf(created) + current.houses.filterNot { it.houseId == created.houseId }
+          current.copy(
+            houses = updatedList,
+            selectedHouseId = created.houseId,
+            isCreatingHouse = false,
+            statusMessage = "Created cloud house '${created.name}'.",
+            errorMessage = null,
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isCreatingHouse = false,
+            errorMessage = err.message ?: "Unable to create cloud house.",
+          )
+        }
+      }
+    }
+  }
+
+  fun uploadScanToCloudHouse() {
+    val repo = houseSyncRepository ?: return
+    val state = _uiState.value
+    val user = state.authUser ?: run {
+      _uiState.update { it.copy(errorMessage = "Sign in with Google before saving a scan to Cloud House.") }
+      return
+    }
+    val house = state.selectedHouse ?: run {
+      _uiState.update { it.copy(errorMessage = "Select or create an editable house first.") }
+      return
+    }
+    if (!house.canEditAndScan) {
+      _uiState.update {
+        it.copy(errorMessage = "Viewer role is read-only; select an Owner or Editor house to save scans.")
+      }
+      return
+    }
+    val bundle = state.buildRoomScanBundle() ?: run {
+      _uiState.update { it.copy(errorMessage = "Accept at least one solved wall before saving to Cloud House.") }
+      return
+    }
+    if (state.isUploadingScanToHouse) return
+
+    val targetFloorId = state.linkedWebContext?.floorId ?: house.defaultFloorId
+    val targetRoomId = state.linkedWebContext?.roomId ?: HouseSummary.DEFAULT_ROOM_ID
+
+    _uiState.update { it.copy(isUploadingScanToHouse = true, errorMessage = null) }
+    viewModelScope.launch {
+      repo.uploadScanBundle(
+        uid = user.uid,
+        house = house,
+        floorId = targetFloorId,
+        roomId = targetRoomId,
+        bundle = bundle,
+        tapeCalibrated = false,
+      ).onSuccess { record ->
+        _uiState.update { current ->
+          current.copy(
+            isUploadingScanToHouse = false,
+            lastUploadedScan = record,
+            statusMessage = "Saved scan to ${house.name} (offline sync ready).",
+            errorMessage = null,
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update { current ->
+          current.copy(
+            isUploadingScanToHouse = false,
+            errorMessage = err.message ?: "Unable to save scan to Cloud House.",
+          )
+        }
+      }
+    }
   }
 
   fun nudgeDimension(field: PerimeterField, deltaInches: Double) {
@@ -486,6 +732,7 @@ class WallScanViewModel(
         selectedWall = nextUnscanned ?: state.selectedWall,
         currentStep = if (shouldHandoff) ScanStep.HANDOFF_SHARE else ScanStep.AR_CAPTURE,
         handoffResponse = null,
+        lastUploadedScan = null,
         statusMessage = "Saved ${wall.wallId.displayName} (${updatedWalls.size}/4 walls).",
         errorMessage = null,
       )
@@ -560,6 +807,7 @@ class WallScanViewModel(
         pendingSolvedWall = null,
         solvedWalls = emptyMap(),
         handoffResponse = null,
+        lastUploadedScan = null,
         activeScanId = WallScanUiState.generateScanId(),
         statusMessage = null,
         errorMessage = null,

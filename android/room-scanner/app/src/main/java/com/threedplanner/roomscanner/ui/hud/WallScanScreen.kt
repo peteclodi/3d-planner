@@ -37,11 +37,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -150,6 +154,11 @@ fun WallScanScreen(
   onRescanWall: () -> Unit,
   onRequestHandoffCode: () -> Unit,
   onOpenInWebPlanner: () -> Unit,
+  onSignInWithGoogle: () -> Unit,
+  onSignOut: () -> Unit,
+  onSelectHouse: (String) -> Unit,
+  onCreateMyHouse: () -> Unit,
+  onUploadScanToCloudHouse: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
   onStartNewRoom: () -> Unit,
@@ -249,6 +258,10 @@ fun WallScanScreen(
             onUpdateKneeWallH = onUpdateKneeWallH,
             onNudgeDimension = onNudgeDimension,
             onClearLinkedRoom = onClearLinkedRoom,
+            onSignInWithGoogle = onSignInWithGoogle,
+            onSignOut = onSignOut,
+            onSelectHouse = onSelectHouse,
+            onCreateMyHouse = onCreateMyHouse,
             onSelectWall = onSelectWall,
             onSetAllowGemini = onSetAllowGemini,
             onSetForcePhotoOnly = onSetForcePhotoOnly,
@@ -269,6 +282,11 @@ fun WallScanScreen(
             state = state,
             onRequestHandoffCode = onRequestHandoffCode,
             onOpenInWebPlanner = onOpenInWebPlanner,
+            onSignInWithGoogle = onSignInWithGoogle,
+            onSignOut = onSignOut,
+            onSelectHouse = onSelectHouse,
+            onCreateMyHouse = onCreateMyHouse,
+            onUploadScanToCloudHouse = onUploadScanToCloudHouse,
             onCopyHandoffCode = onCopyHandoffCode,
             onShareJson = onShareJson,
             onScanAnotherWall = { onGoToStep(ScanStep.AR_CAPTURE) },
@@ -438,6 +456,10 @@ private fun PerimeterSetupStep(
   onUpdateKneeWallH: (String) -> Unit,
   onNudgeDimension: (PerimeterField, Double) -> Unit,
   onClearLinkedRoom: () -> Unit,
+  onSignInWithGoogle: () -> Unit,
+  onSignOut: () -> Unit,
+  onSelectHouse: (String) -> Unit,
+  onCreateMyHouse: () -> Unit,
   onSelectWall: (WallId) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
@@ -453,6 +475,14 @@ private fun PerimeterSetupStep(
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
+    GoogleAccountAndHouseCard(
+      state = state,
+      onSignInWithGoogle = onSignInWithGoogle,
+      onSignOut = onSignOut,
+      onSelectHouse = onSelectHouse,
+      onCreateMyHouse = onCreateMyHouse,
+    )
+
     state.linkedWebContext?.let { linked ->
       Surface(
         color = ScannerPalette.CyanDark,
@@ -1644,6 +1674,11 @@ private fun HandoffShareStep(
   state: WallScanUiState,
   onRequestHandoffCode: () -> Unit,
   onOpenInWebPlanner: () -> Unit,
+  onSignInWithGoogle: () -> Unit,
+  onSignOut: () -> Unit,
+  onSelectHouse: (String) -> Unit,
+  onCreateMyHouse: () -> Unit,
+  onUploadScanToCloudHouse: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
   onScanAnotherWall: () -> Unit,
@@ -1664,12 +1699,58 @@ private fun HandoffShareStep(
       color = ScannerPalette.TextPrimary,
     )
 
+    GoogleAccountAndHouseCard(
+      state = state,
+      onSignInWithGoogle = onSignInWithGoogle,
+      onSignOut = onSignOut,
+      onSelectHouse = onSelectHouse,
+      onCreateMyHouse = onCreateMyHouse,
+    )
+
     state.linkedWebContext?.let { linked ->
       Text(
         text = "Target room: ${linked.displayRoomName} (${linked.returnOrigin})",
         style = MaterialTheme.typography.labelMedium,
         color = ScannerPalette.Cyan,
       )
+    }
+
+    if (state.authUser != null) {
+      val uploaded = state.lastUploadedScan
+      Button(
+        onClick = onUploadScanToCloudHouse,
+        enabled = state.canUploadScanToSelectedHouse,
+        modifier = Modifier.fillMaxWidth().height(54.dp),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = if (uploaded != null) ScannerPalette.EmeraldDark else ScannerPalette.Emerald,
+          contentColor = if (uploaded != null) ScannerPalette.Emerald else Color(0xFF041B0D),
+        ),
+      ) {
+        if (state.isUploadingScanToHouse) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+            color = Color(0xFF041B0D),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Saving Scan to Cloud House…", fontWeight = FontWeight.SemiBold)
+        } else {
+          Icon(
+            imageVector = if (uploaded != null) Icons.Filled.CheckCircle else Icons.Filled.CloudUpload,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = if (uploaded != null) {
+              "Saved to ${state.selectedHouse?.name ?: "Cloud House"} ✓"
+            } else {
+              "Save Scan to Cloud House"
+            },
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+      }
     }
 
     // Primary one-tap return deep-link CTA to Web 3D Planner
@@ -1833,6 +1914,189 @@ private fun HandoffShareStep(
         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
       ) {
         Text("New Room")
+      }
+    }
+  }
+}
+
+@Composable
+private fun GoogleAccountAndHouseCard(
+  state: WallScanUiState,
+  onSignInWithGoogle: () -> Unit,
+  onSignOut: () -> Unit,
+  onSelectHouse: (String) -> Unit,
+  onCreateMyHouse: () -> Unit,
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = ScannerPalette.Surface),
+    border = BorderStroke(
+      1.dp,
+      if (state.authUser != null) ScannerPalette.Cyan.copy(alpha = 0.5f) else ScannerPalette.Outline,
+    ),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      val user = state.authUser
+      if (user == null) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.AccountCircle,
+            contentDescription = null,
+            tint = ScannerPalette.Cyan,
+            modifier = Modifier.size(22.dp),
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "Google Account & Cloud House",
+              style = MaterialTheme.typography.titleMedium,
+              color = ScannerPalette.TextPrimary,
+            )
+            Text(
+              text = "Sign in to sync scans directly to your household and authenticate solver calls on sideloaded builds.",
+              style = MaterialTheme.typography.labelMedium,
+              color = ScannerPalette.TextSecondary,
+            )
+          }
+        }
+        Button(
+          onClick = onSignInWithGoogle,
+          enabled = !state.isAuthBusy,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          colors = ButtonDefaults.buttonColors(
+            containerColor = ScannerPalette.Cyan,
+            contentColor = Color(0xFF04141D),
+          ),
+        ) {
+          if (state.isAuthBusy) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(16.dp),
+              strokeWidth = 2.dp,
+              color = Color(0xFF04141D),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+          }
+          Text("Sign in with Google", fontWeight = FontWeight.SemiBold)
+        }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.AccountCircle,
+              contentDescription = null,
+              tint = ScannerPalette.Emerald,
+              modifier = Modifier.size(24.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = user.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                color = ScannerPalette.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (user.maskedEmail.isNotEmpty()) {
+                Text(
+                  text = user.maskedEmail,
+                  style = MaterialTheme.typography.labelMedium,
+                  color = ScannerPalette.TextSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+          TextButton(
+            onClick = onSignOut,
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text("Sign Out", color = ScannerPalette.TextSecondary)
+          }
+        }
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Home,
+            contentDescription = null,
+            tint = ScannerPalette.Cyan,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "Target Cloud House",
+            style = MaterialTheme.typography.labelMedium,
+            color = ScannerPalette.Cyan,
+          )
+        }
+
+        if (state.isLoadingHouses) {
+          LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(4.dp),
+            color = ScannerPalette.Cyan,
+            trackColor = ScannerPalette.SurfaceElevated,
+          )
+        } else if (state.houses.isNotEmpty()) {
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            state.houses.forEach { house ->
+              val isSelected = house.houseId == state.selectedHouseId
+              val roleLabel = if (house.canEditAndScan) {
+                house.role.displayName
+              } else {
+                "Viewer (Read-Only)"
+              }
+              FilterChip(
+                selected = isSelected,
+                enabled = house.canEditAndScan,
+                onClick = { onSelectHouse(house.houseId) },
+                label = { Text("${house.name} • $roleLabel") },
+                modifier = Modifier.heightIn(min = 48.dp),
+              )
+            }
+          }
+        }
+
+        val hasViewerHouse = state.houses.any { !it.canEditAndScan }
+        if (hasViewerHouse) {
+          Text(
+            text = "Viewer houses are read-only and disabled as scan upload targets. Select an Owner or Editor house.",
+            style = MaterialTheme.typography.labelMedium,
+            color = ScannerPalette.Amber,
+          )
+        }
+
+        if (!state.isLoadingHouses && !state.hasAnyEditableHouse) {
+          OutlinedButton(
+            onClick = onCreateMyHouse,
+            enabled = !state.isCreatingHouse,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+          ) {
+            if (state.isCreatingHouse) {
+              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+              Spacer(modifier = Modifier.width(8.dp))
+            } else {
+              Icon(imageVector = Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text("+ Create My House")
+          }
+        }
       }
     }
   }

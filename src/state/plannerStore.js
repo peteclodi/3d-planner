@@ -99,6 +99,12 @@ export class PlannerStore {
     /** @type {string} */
     this.clockTimeLabel = '';
 
+    /** @type {boolean} */
+    this.readOnly = false;
+
+    /** @type {import('../domain/enums.js').HouseRoleValue | null} */
+    this.activeHouseRole = null;
+
     /** @type {Map<string, Set<StoreListener>>} */
     this.listeners = new Map();
   }
@@ -235,12 +241,67 @@ export class PlannerStore {
   }
 
   /**
+   * Returns true when the active household role is read-only (`Viewer`).
+   * @returns {boolean}
+   */
+  isReadOnly() {
+    return this.readOnly;
+  }
+
+  /**
+   * Returns the active cloud household role (`owner` | `editor` | `viewer`), or `null` in local Guest mode.
+   * @returns {import('../domain/enums.js').HouseRoleValue | null}
+   */
+  getActiveHouseRole() {
+    return this.activeHouseRole;
+  }
+
+  /**
+   * Toggles `Viewer` read-only protection for mutating room/furniture operations
+   * while keeping selection inspection, camera presets, and view helpers active.
+   * @param {boolean} isReadOnly
+   * @param {import('../domain/enums.js').HouseRoleValue | null} [role=null]
+   */
+  setReadOnlyMode(isReadOnly, role = null) {
+    const nextReadOnly = Boolean(isReadOnly);
+    const nextRole = role ?? null;
+    if (this.readOnly === nextReadOnly && this.activeHouseRole === nextRole) {
+      return;
+    }
+    this.readOnly = nextReadOnly;
+    this.activeHouseRole = nextRole;
+    this.emit(StoreEvent.READ_ONLY_CHANGED);
+  }
+
+  /**
+   * Applies an authoritative remote cloud room snapshot (used by Firestore `onSnapshot`
+   * even while `this.readOnly` is `true` for `Viewer`s).
+   * @param {{ cfg: import('../domain/roomConfig.js').RoomConfig, furniture: import('../domain/furnitureCatalog.js').FurnitureItem[] }} snapshot
+   */
+  applyRemoteCloudSnapshot(snapshot) {
+    this.roomConfig = createRoomConfig(snapshot.cfg);
+    this.furnitureItems = [...snapshot.furniture];
+    for (const item of this.furnitureItems) {
+      this.recordRoomColor(item.color);
+    }
+    this.reclampAllFurniture();
+    const prevSelected = this.selectedItemId;
+    if (prevSelected && !this.furnitureItems.some((item) => item.id === prevSelected)) {
+      this.selectedItemId = null;
+    }
+    this.emit(StoreEvent.ROOM_CHANGED);
+    this.emit(StoreEvent.FURNITURE_CHANGED);
+    this.emit(StoreEvent.SELECTION_CHANGED);
+    this.recomputeWarnings();
+  }
+
+  /**
    * Updates a single allow-listed room configuration property.
    * @param {string} key
    * @param {number | string | boolean} value
    */
   updateRoomConfig(key, value) {
-    if (!isRoomConfigKey(key)) {
+    if (this.readOnly || !isRoomConfigKey(key)) {
       return;
     }
     const prevClosetOpen = this.roomConfig.closetOpen;
@@ -350,6 +411,9 @@ export class PlannerStore {
    * @param {string} color
    */
   setWallColor(wallId, color) {
+    if (this.readOnly) {
+      return;
+    }
     this.recordRoomColor(color);
     const key = wallColorKeyFor(wallId);
     this.updateRoomConfig(key, color);
@@ -370,7 +434,7 @@ export class PlannerStore {
    * @param {Record<string, unknown>} patch
    */
   applyRoomConfigPatch(patch) {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    if (this.readOnly || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
       return;
     }
     const merged = { ...this.roomConfig };
@@ -412,6 +476,9 @@ export class PlannerStore {
    * @param {Record<string, unknown>} cfg
    */
   setRoomConfig(cfg) {
+    if (this.readOnly) {
+      return;
+    }
     this.roomConfig = createRoomConfig(cfg);
     const itemsMoved = this.reclampAllFurniture();
     this.emit(StoreEvent.ROOM_CHANGED);
@@ -423,6 +490,7 @@ export class PlannerStore {
 
   /**
    * Adds a new furniture item and selects it.
+   * When `this.readOnly` is active (`Viewer` role), rejects the mutation without altering state.
    * @param {Pick<import('../domain/furnitureCatalog.js').FurnitureItem, 'type' | 'name' | 'w' | 'd' | 'h' | 'color'>} def
    * @param {{ x?: number, z?: number, angle?: number }} [positionOverrides]
    * @returns {import('../domain/furnitureCatalog.js').FurnitureItem}
@@ -437,6 +505,9 @@ export class PlannerStore {
       z: rawZ,
       angle: positionOverrides.angle ?? 0,
     });
+    if (this.readOnly) {
+      return candidate;
+    }
     const pos = resolveSolidPlacement(candidate, this.furnitureItems, this.roomConfig);
     const item = { ...candidate, x: pos.x, z: pos.z };
     this.recordRoomColor(item.color);
@@ -456,6 +527,9 @@ export class PlannerStore {
    * @param {number} rawZ
    */
   updateFurniturePosition(id, rawX, rawZ) {
+    if (this.readOnly) {
+      return;
+    }
     const index = this.furnitureItems.findIndex((item) => item.id === id);
     if (index === -1) {
       return;
@@ -489,6 +563,9 @@ export class PlannerStore {
    * @param {number} h
    */
   updateSelectedDimensions(w, d, h) {
+    if (this.readOnly) {
+      return;
+    }
     const selected = this.getSelectedItem();
     if (!selected) {
       return;
@@ -519,6 +596,9 @@ export class PlannerStore {
    * @param {number} deg
    */
   updateSelectedAngle(deg) {
+    if (this.readOnly) {
+      return;
+    }
     const selected = this.getSelectedItem();
     if (!selected || !Number.isFinite(deg)) {
       return;
@@ -537,7 +617,7 @@ export class PlannerStore {
    * @param {number} deltaDeg
    */
   rotateFurnitureById(itemId, deltaDeg) {
-    if (!Number.isFinite(deltaDeg)) {
+    if (this.readOnly || !Number.isFinite(deltaDeg)) {
       return;
     }
     const item = this.furnitureItems.find((entry) => entry.id === itemId);
@@ -568,6 +648,9 @@ export class PlannerStore {
    * @param {string} hexColor
    */
   updateFurnitureColorById(itemId, hexColor) {
+    if (this.readOnly) {
+      return;
+    }
     const item = this.furnitureItems.find((entry) => entry.id === itemId);
     if (!item) {
       return;
@@ -582,6 +665,9 @@ export class PlannerStore {
    * @param {Partial<import('../domain/furnitureCatalog.js').DrawerConfig>} partial
    */
   updateSelectedDrawerConfig(partial) {
+    if (this.readOnly) {
+      return;
+    }
     const selected = this.getSelectedItem();
     if (!selected || !isDrawerFurnitureType(selected.type)) {
       return;
@@ -606,6 +692,9 @@ export class PlannerStore {
    * @param {string} itemId
    */
   duplicateFurnitureById(itemId) {
+    if (this.readOnly) {
+      return;
+    }
     const item = this.furnitureItems.find((entry) => entry.id === itemId);
     if (!item) {
       return;
@@ -631,6 +720,9 @@ export class PlannerStore {
    * @param {string} itemId
    */
   deleteFurnitureById(itemId) {
+    if (this.readOnly) {
+      return;
+    }
     const nextItems = this.furnitureItems.filter((item) => item.id !== itemId);
     if (nextItems.length === this.furnitureItems.length) {
       return;
@@ -660,6 +752,9 @@ export class PlannerStore {
    * Removes all furniture items from the room.
    */
   clearFurniture() {
+    if (this.readOnly) {
+      return;
+    }
     this.furnitureItems = [];
     this.selectedItemId = null;
     this.emit(StoreEvent.FURNITURE_CHANGED);
@@ -671,6 +766,9 @@ export class PlannerStore {
    * Restores the default layout matching the original room photos.
    */
   resetToPhotoLayout() {
+    if (this.readOnly) {
+      return;
+    }
     this.furnitureItems = createPhotoLayoutItems();
     for (const item of this.furnitureItems) {
       this.recordRoomColor(item.color);
@@ -720,7 +818,7 @@ export class PlannerStore {
    * @param {number} dirZ
    */
   nudgeFurnitureById(itemId, dirX, dirZ) {
-    if (!Number.isFinite(dirX) || !Number.isFinite(dirZ)) {
+    if (this.readOnly || !Number.isFinite(dirX) || !Number.isFinite(dirZ)) {
       return;
     }
     const current = this.furnitureItems.find((item) => item.id === itemId);
@@ -770,6 +868,10 @@ export class PlannerStore {
    * @param {{ cfg: import('../domain/roomConfig.js').RoomConfig, furniture: import('../domain/furnitureCatalog.js').FurnitureItem[], savedColors?: string[] }} data
    */
   loadLayoutData(data) {
+    if (this.readOnly) {
+      this.setStatusMessage('This shared house is read-only.', StatusTone.WARNING);
+      return;
+    }
     this.roomConfig = createRoomConfig(data.cfg);
     this.furnitureItems = [...data.furniture];
     if (Array.isArray(data.savedColors)) {

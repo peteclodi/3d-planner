@@ -21,8 +21,10 @@ use tokio::net::TcpListener;
 
 use room_vision_solver::api::handoff::HandoffStore;
 use room_vision_solver::api::routes::{build_router, AppState};
-use room_vision_solver::api::security::{IpRateLimiter, JwksAppCheckVerifier};
-use room_vision_solver::config::{AppConfig, MAX_HANDOFF_ENTRIES};
+use room_vision_solver::api::security::{
+    IpRateLimiter, JwksAppCheckVerifier, JwksFirebaseIdTokenVerifier,
+};
+use room_vision_solver::config::{AppConfig, DEFAULT_FIREBASE_PROJECT_ID, MAX_HANDOFF_ENTRIES};
 use room_vision_solver::detectors::edge_depth::EdgeDepthDetector;
 use room_vision_solver::models::{
     RoomDimsIn, RoomScanBundle, SolvedWall, SourceMode, WallId, SCHEMA_VERSION,
@@ -87,20 +89,48 @@ async fn start_test_server(
     rate_limit_per_min: u32,
     handoff_ttl_secs: u64,
 ) -> SocketAddr {
+    start_test_server_with_opts(
+        jwks_url,
+        allow_local_dev,
+        rate_limit_per_min,
+        handoff_ttl_secs,
+        false,
+        false,
+    )
+    .await
+}
+
+async fn start_test_server_with_opts(
+    jwks_url: String,
+    allow_local_dev: bool,
+    rate_limit_per_min: u32,
+    handoff_ttl_secs: u64,
+    trust_forwarded_for: bool,
+    require_both_auth_and_app_check: bool,
+) -> SocketAddr {
     let mut cfg = AppConfig::for_local_test(0);
     cfg.firebase_project_number = "1066749991133".to_string();
+    cfg.firebase_project_id = DEFAULT_FIREBASE_PROJECT_ID.to_string();
     cfg.allow_unverified_local_dev = allow_local_dev;
+    cfg.require_both_auth_and_app_check = require_both_auth_and_app_check;
     cfg.rate_limit_per_min = rate_limit_per_min;
     cfg.handoff_ttl_secs = handoff_ttl_secs;
     cfg.app_check_jwks_url = jwks_url.clone();
+    cfg.id_token_jwks_url = jwks_url.clone();
+    cfg.trust_forwarded_for = trust_forwarded_for;
 
     let verifier = Arc::new(JwksAppCheckVerifier::new(
         cfg.firebase_project_number.clone(),
+        jwks_url.clone(),
+    ));
+    let id_token_verifier = Arc::new(JwksFirebaseIdTokenVerifier::new(
+        cfg.firebase_project_id.clone(),
         jwks_url,
     ));
     let state = AppState {
         config: Arc::new(cfg),
         verifier,
+        id_token_verifier,
         rate_limiter: IpRateLimiter::new(rate_limit_per_min),
         handoff: HandoffStore::new(handoff_ttl_secs, MAX_HANDOFF_ENTRIES),
         detector: Arc::new(EdgeDepthDetector),
@@ -124,6 +154,52 @@ struct Claims {
     iss: String,
     sub: String,
     exp: u64,
+}
+
+#[derive(Serialize)]
+struct IdTokenClaims {
+    aud: String,
+    iss: String,
+    sub: String,
+    exp: u64,
+    iat: u64,
+    email_verified: bool,
+}
+
+fn sign_rs256_id_token(
+    aud: &str,
+    iss: &str,
+    sub: &str,
+    iat_offset_secs: i64,
+    exp_offset_secs: i64,
+) -> String {
+    let kp = test_keypair();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(kp.kid.clone());
+    let claims = IdTokenClaims {
+        aud: aud.to_string(),
+        iss: iss.to_string(),
+        sub: sub.to_string(),
+        iat: (now + iat_offset_secs).max(0) as u64,
+        exp: (now + exp_offset_secs).max(0) as u64,
+        email_verified: true,
+    };
+    let key = EncodingKey::from_rsa_pem(kp.priv_pem.as_bytes()).expect("enc key");
+    encode(&header, &claims, &key).expect("encode id jwt")
+}
+
+fn valid_id_token(uid: &str) -> String {
+    sign_rs256_id_token(
+        DEFAULT_FIREBASE_PROJECT_ID,
+        &format!("https://securetoken.google.com/{DEFAULT_FIREBASE_PROJECT_ID}"),
+        uid,
+        -10,
+        600,
+    )
 }
 
 fn sign_rs256_token(aud: &str, iss: &str, exp_offset_secs: i64) -> String {
@@ -625,4 +701,380 @@ async fn solve_wall_end_to_end_strips_exif_and_creates_handoff() {
     assert_eq!(fetched.status(), StatusCode::OK);
     let bundle: RoomScanBundle = fetched.json().await.expect("bundle");
     bundle.validate().expect("schema valid");
+}
+
+#[tokio::test]
+async fn firebase_id_token_rejects_forged_expired_future_iat_and_malformed_schemes() {
+    let jwks = start_mock_jwks().await;
+    let addr = start_test_server(jwks, false, 60, 900).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/vision/v1/handoff/AAAAAA");
+    let valid_iss = format!("https://securetoken.google.com/{DEFAULT_FIREBASE_PROJECT_ID}");
+
+    // 1. alg: none forged ID token -> 401 ID_TOKEN_INVALID
+    let hdr_none = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+    let body_none = URL_SAFE_NO_PAD.encode(
+        format!(
+            r#"{{"aud":"{DEFAULT_FIREBASE_PROJECT_ID}","iss":"{valid_iss}","sub":"uid_evil","iat":1000,"exp":9999999999}}"#
+        )
+        .as_bytes(),
+    );
+    let alg_none = format!("{hdr_none}.{body_none}.");
+    let r = client
+        .get(&url)
+        .header("authorization", format!("Bearer {alg_none}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = r.json().await.expect("json");
+    assert_eq!(body["code"], "ID_TOKEN_INVALID");
+
+    // 2. HS256 algorithm confusion -> 401 ID_TOKEN_INVALID
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let hs = encode(
+        &Header::new(Algorithm::HS256),
+        &IdTokenClaims {
+            aud: DEFAULT_FIREBASE_PROJECT_ID.to_string(),
+            iss: valid_iss.clone(),
+            sub: "uid_evil".to_string(),
+            iat: now.saturating_sub(10),
+            exp: now + 600,
+            email_verified: true,
+        },
+        &EncodingKey::from_secret(b"symmetric-secret"),
+    )
+    .expect("hs");
+    let r = client
+        .get(&url)
+        .header("authorization", format!("Bearer {hs}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Wrong aud -> 401
+    let bad_aud = sign_rs256_id_token("wrong-project-id", &valid_iss, "uid_1", -10, 600);
+    let r = client
+        .get(&url)
+        .header("authorization", format!("Bearer {bad_aud}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Wrong iss -> 401
+    let bad_iss = sign_rs256_id_token(
+        DEFAULT_FIREBASE_PROJECT_ID,
+        "https://evil.example/three-d-planner-c9d93",
+        "uid_1",
+        -10,
+        600,
+    );
+    let r = client
+        .get(&url)
+        .header("authorization", format!("Bearer {bad_iss}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Expired exp -> 401
+    let expired = sign_rs256_id_token(DEFAULT_FIREBASE_PROJECT_ID, &valid_iss, "uid_1", -600, -300);
+    let r = client
+        .get(&url)
+        .header("authorization", format!("Bearer {expired}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 6. Future iat (> 30s leeway) -> 401
+    let future_iat =
+        sign_rs256_id_token(DEFAULT_FIREBASE_PROJECT_ID, &valid_iss, "uid_1", 300, 900);
+    let r = client
+        .get(&url)
+        .header("authorization", format!("Bearer {future_iat}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // 7. Malformed Authorization schemes -> 401 ID_TOKEN_INVALID
+    for malformed in [
+        "Basic dXNlcjpwYXNz",
+        "Bearer",
+        "Bearer   ",
+        "Token abc.def.ghi",
+    ] {
+        let r = client
+            .get(&url)
+            .header("authorization", malformed)
+            .send()
+            .await
+            .expect("req");
+        assert_eq!(
+            r.status(),
+            StatusCode::UNAUTHORIZED,
+            "scheme {malformed:?} must fail with 401"
+        );
+        let err: Value = r.json().await.expect("json");
+        assert_eq!(err["code"], "ID_TOKEN_INVALID");
+    }
+
+    // 8. Valid RS256 Bearer token alone (case-insensitive scheme) -> passes auth to 404
+    let good = valid_id_token("uid_valid_user");
+    let r = client
+        .get(&url)
+        .header("authorization", format!("bearer {good}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn forged_bearer_fails_closed_even_with_valid_app_check_or_local_dev() {
+    let jwks = start_mock_jwks().await;
+    let strict_addr = start_test_server(jwks.clone(), false, 60, 900).await;
+    let dev_addr = start_test_server(jwks.clone(), true, 60, 900).await;
+    let both_addr = start_test_server_with_opts(jwks, false, 60, 900, false, true).await;
+    let client = reqwest::Client::new();
+    let good_ac = valid_token();
+    let good_id = valid_id_token("uid_combo");
+
+    // Forged Bearer + valid App Check -> 401 ID_TOKEN_INVALID (fail closed!)
+    let r = client
+        .get(format!("http://{strict_addr}/api/vision/v1/handoff/AAAAAA"))
+        .header("authorization", "Bearer not.a.valid.jwt")
+        .header("x-firebase-appcheck", &good_ac)
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = r.json().await.expect("json");
+    assert_eq!(body["code"], "ID_TOKEN_INVALID");
+
+    // Forged Bearer + local dev bypass enabled -> still 401 ID_TOKEN_INVALID!
+    let r = client
+        .get(format!("http://{dev_addr}/api/vision/v1/handoff/AAAAAA"))
+        .header("authorization", "Bearer forged.jwt.here")
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let body: Value = r.json().await.expect("json");
+    assert_eq!(body["code"], "ID_TOKEN_INVALID");
+
+    // require_both_auth_and_app_check=true enforces BOTH credentials
+    let only_id = client
+        .get(format!("http://{both_addr}/api/vision/v1/handoff/AAAAAA"))
+        .header("authorization", format!("Bearer {good_id}"))
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(only_id.status(), StatusCode::UNAUTHORIZED);
+
+    let only_ac = client
+        .get(format!("http://{both_addr}/api/vision/v1/handoff/AAAAAA"))
+        .header("x-firebase-appcheck", &good_ac)
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(only_ac.status(), StatusCode::UNAUTHORIZED);
+
+    let both_ok = client
+        .get(format!("http://{both_addr}/api/vision/v1/handoff/AAAAAA"))
+        .header("authorization", format!("Bearer {good_id}"))
+        .header("x-firebase-appcheck", &good_ac)
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(both_ok.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn rate_limiter_enforces_per_uid_cap_across_distinct_xff_ips() {
+    let jwks = start_mock_jwks().await;
+    let addr = start_test_server_with_opts(jwks, false, 3, 900, true, false).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/vision/v1/handoff/AAAAAA");
+    let tok_a = valid_id_token("uid_burst_a");
+    let tok_b = valid_id_token("uid_burst_b");
+
+    // 3 requests from uid_A across 3 distinct XFF IPs all pass rate limit (404)
+    for ip in ["198.51.100.1", "198.51.100.2", "198.51.100.3"] {
+        let r = client
+            .get(&url)
+            .header("authorization", format!("Bearer {tok_a}"))
+            .header("x-forwarded-for", ip)
+            .send()
+            .await
+            .expect("req");
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+
+    // 4th request from uid_A on a 4th distinct IP -> 429 RATE_LIMITED + Retry-After
+    let blocked = client
+        .get(&url)
+        .header("authorization", format!("Bearer {tok_a}"))
+        .header("x-forwarded-for", "198.51.100.4")
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(blocked.headers().get("retry-after").is_some());
+    let body: Value = blocked.json().await.expect("json");
+    assert_eq!(body["code"], "RATE_LIMITED");
+
+    // Different uid on another IP is unaffected
+    let other_uid = client
+        .get(&url)
+        .header("authorization", format!("Bearer {tok_b}"))
+        .header("x-forwarded-for", "198.51.100.5")
+        .send()
+        .await
+        .expect("req");
+    assert_eq!(other_uid.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn owner_scoped_handoff_prevents_idor_and_preserves_anonymous_handoffs() {
+    let jwks = start_mock_jwks().await;
+    let addr = start_test_server(jwks, false, 60, 900).await;
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}/api/vision/v1/handoff");
+    let ac = valid_token();
+    let tok_a = valid_id_token("uid_owner_a");
+    let tok_b = valid_id_token("uid_attacker_b");
+
+    // uid_A creates an owner-scoped handoff
+    let create_resp = client
+        .post(&base)
+        .header("authorization", format!("Bearer {tok_a}"))
+        .json(&valid_bundle())
+        .send()
+        .await
+        .expect("create");
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created: Value = create_resp.json().await.expect("json");
+    let code = created["code"].as_str().expect("code");
+
+    // Unauthenticated (App-Check-only) caller -> 401 ID_TOKEN_REQUIRED
+    let anon_get = client
+        .get(format!("{base}/{code}"))
+        .header("x-firebase-appcheck", &ac)
+        .send()
+        .await
+        .expect("anon get");
+    assert_eq!(anon_get.status(), StatusCode::UNAUTHORIZED);
+    let anon_body: Value = anon_get.json().await.expect("json");
+    assert_eq!(anon_body["code"], "ID_TOKEN_REQUIRED");
+
+    // Different authenticated user uid_B -> 403 HANDOFF_FORBIDDEN
+    let other_get = client
+        .get(format!("{base}/{code}"))
+        .header("authorization", format!("Bearer {tok_b}"))
+        .send()
+        .await
+        .expect("other get");
+    assert_eq!(other_get.status(), StatusCode::FORBIDDEN);
+    let other_body: Value = other_get.json().await.expect("json");
+    assert_eq!(other_body["code"], "HANDOFF_FORBIDDEN");
+
+    // Owner uid_A -> 200 OK
+    let owner_get = client
+        .get(format!("{base}/{code}"))
+        .header("authorization", format!("Bearer {tok_a}"))
+        .send()
+        .await
+        .expect("owner get");
+    assert_eq!(owner_get.status(), StatusCode::OK);
+    let fetched: RoomScanBundle = owner_get.json().await.expect("bundle");
+    assert_eq!(fetched.scan_id.as_deref(), Some("sec-scan-1"));
+
+    // Anonymous handoff (created with App Check only) remains readable by authorized callers
+    let anon_create = client
+        .post(&base)
+        .header("x-firebase-appcheck", &ac)
+        .json(&valid_bundle())
+        .send()
+        .await
+        .expect("anon create");
+    assert_eq!(anon_create.status(), StatusCode::CREATED);
+    let anon_code = anon_create.json::<Value>().await.expect("json")["code"]
+        .as_str()
+        .expect("code")
+        .to_string();
+
+    let read_by_ac = client
+        .get(format!("{base}/{anon_code}"))
+        .header("x-firebase-appcheck", &ac)
+        .send()
+        .await
+        .expect("read by ac");
+    assert_eq!(read_by_ac.status(), StatusCode::OK);
+
+    let read_by_b = client
+        .get(format!("{base}/{anon_code}"))
+        .header("authorization", format!("Bearer {tok_b}"))
+        .send()
+        .await
+        .expect("read by b");
+    assert_eq!(read_by_b.status(), StatusCode::OK);
+
+    // solve-wall with uid_A also produces an owner-scoped handoff code
+    let jpg = make_jpeg_with_exif_marker(320, 240);
+    let meta = json!({
+        "wallId": "north",
+        "roomDimsIn": { "width": 120.0, "length": 144.0, "ceilingH": 96.0 },
+        "intrinsics": { "fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0 },
+        "wallCornerPixels": [
+            { "x": 10.0, "y": 10.0 },
+            { "x": 310.0, "y": 10.0 },
+            { "x": 310.0, "y": 230.0 },
+            { "x": 10.0, "y": 230.0 }
+        ]
+    })
+    .to_string();
+    let form = multipart::Form::new()
+        .part(
+            "rgb",
+            multipart::Part::bytes(jpg)
+                .file_name("wall.jpg")
+                .mime_str("image/jpeg")
+                .unwrap(),
+        )
+        .text("metadata", meta);
+    let solve_resp = client
+        .post(format!("http://{addr}/api/vision/v1/solve-wall"))
+        .header("authorization", format!("Bearer {tok_a}"))
+        .multipart(form)
+        .send()
+        .await
+        .expect("solve-wall");
+    assert_eq!(solve_resp.status(), StatusCode::OK);
+    let solve_code = solve_resp.json::<Value>().await.expect("json")["handoffCode"]
+        .as_str()
+        .expect("handoffCode")
+        .to_string();
+
+    let b_solve_get = client
+        .get(format!("{base}/{solve_code}"))
+        .header("authorization", format!("Bearer {tok_b}"))
+        .send()
+        .await
+        .expect("b solve get");
+    assert_eq!(b_solve_get.status(), StatusCode::FORBIDDEN);
+
+    let a_solve_get = client
+        .get(format!("{base}/{solve_code}"))
+        .header("authorization", format!("Bearer {tok_a}"))
+        .send()
+        .await
+        .expect("a solve get");
+    assert_eq!(a_solve_get.status(), StatusCode::OK);
 }

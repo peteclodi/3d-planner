@@ -12,7 +12,9 @@ use tokio::net::TcpListener;
 
 use room_vision_solver::api::handoff::HandoffStore;
 use room_vision_solver::api::routes::{build_router, AppState};
-use room_vision_solver::api::security::{IpRateLimiter, JwksAppCheckVerifier};
+use room_vision_solver::api::security::{
+    IpRateLimiter, JwksAppCheckVerifier, JwksFirebaseIdTokenVerifier,
+};
 use room_vision_solver::config::{AppConfig, MAX_HANDOFF_ENTRIES};
 use room_vision_solver::detectors::edge_depth::EdgeDepthDetector;
 use room_vision_solver::models::{
@@ -42,9 +44,14 @@ async fn start_local_dev_server() -> SocketAddr {
         cfg.firebase_project_number.clone(),
         cfg.app_check_jwks_url.clone(),
     ));
+    let id_token_verifier = Arc::new(JwksFirebaseIdTokenVerifier::new(
+        cfg.firebase_project_id.clone(),
+        cfg.id_token_jwks_url.clone(),
+    ));
     let state = AppState {
         config: Arc::new(cfg),
         verifier,
+        id_token_verifier,
         rate_limiter: IpRateLimiter::new(60),
         handoff: HandoffStore::new(900, MAX_HANDOFF_ENTRIES),
         detector: Arc::new(EdgeDepthDetector),

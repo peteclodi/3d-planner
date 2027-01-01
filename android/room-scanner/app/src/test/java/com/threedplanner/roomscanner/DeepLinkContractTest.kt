@@ -134,6 +134,19 @@ class DeepLinkContractTest {
       url,
     )
 
+    val urlWithScanId = DeepLinkContract.buildReturnWebUrl(
+      rawHandoffCode = "AB3K7M",
+      returnOrigin = "https://three-d-planner-c9d93.web.app",
+      roomId = "room-main",
+      houseId = "house_abc123",
+      floorId = "floor-main",
+      scanId = "scan_xyz789",
+    )
+    assertEquals(
+      "https://three-d-planner-c9d93.web.app/?handoffCode=AB3K7M&roomId=room-main&houseId=house_abc123&floorId=floor-main&scanId=scan_xyz789",
+      urlWithScanId,
+    )
+
     // Invalid handoff code fails closed
     assertNull(
       DeepLinkContract.buildReturnWebUrl(

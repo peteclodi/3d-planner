@@ -41,10 +41,10 @@ export class SelectionBarView {
     const xInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-x'));
     const zInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-z'));
     const nudgeStepEl = mustGetElement('sel-nudge-step');
-    const nudgeLeftBtn = mustGetElement('btn-nudge-left');
-    const nudgeUpBtn = mustGetElement('btn-nudge-up');
-    const nudgeDownBtn = mustGetElement('btn-nudge-down');
-    const nudgeRightBtn = mustGetElement('btn-nudge-right');
+    const nudgeLeftBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-nudge-left'));
+    const nudgeUpBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-nudge-up'));
+    const nudgeDownBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-nudge-down'));
+    const nudgeRightBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-nudge-right'));
     const angleInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-angle'));
     const angleNumberInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-angle-input'));
     const colorInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-color'));
@@ -56,9 +56,11 @@ export class SelectionBarView {
     const drawerSizeSelect = /** @type {HTMLSelectElement} */ (mustGetElement('sel-drawer-size'));
     const drawerRowsInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-drawer-rows'));
     const drawerColsInput = /** @type {HTMLInputElement} */ (mustGetElement('sel-drawer-cols'));
-    const rotateBtn = mustGetElement('btn-rotate-selected');
-    const duplicateBtn = mustGetElement('btn-duplicate-selected');
-    const deleteBtn = mustGetElement('btn-delete-selected');
+    const rotateBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-rotate-selected'));
+    const duplicateBtn = /** @type {HTMLButtonElement} */ (
+      mustGetElement('btn-duplicate-selected')
+    );
+    const deleteBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-delete-selected'));
     const deselectBtn = document.getElementById('btn-deselect-item');
     const toggleDetailsBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('btn-toggle-selection-details')
@@ -147,6 +149,28 @@ export class SelectionBarView {
         'Apply room color'
       );
 
+      const readOnly = this.store.isReadOnly();
+      wInput.disabled = readOnly;
+      dInput.disabled = readOnly;
+      hInput.disabled = readOnly;
+      xInput.disabled = readOnly;
+      zInput.disabled = readOnly;
+      nudgeLeftBtn.disabled = readOnly;
+      nudgeUpBtn.disabled = readOnly;
+      nudgeDownBtn.disabled = readOnly;
+      nudgeRightBtn.disabled = readOnly;
+      angleInput.disabled = readOnly;
+      angleNumberInput.disabled = readOnly;
+      colorInput.disabled = readOnly;
+      rotateBtn.disabled = readOnly;
+      duplicateBtn.disabled = readOnly;
+      deleteBtn.disabled = readOnly;
+      for (const swatch of colorPresetsEl.querySelectorAll('button')) {
+        if (swatch instanceof HTMLButtonElement) {
+          swatch.disabled = readOnly;
+        }
+      }
+
       if (isDrawerFurnitureType(selected.type)) {
         const dc = selected.drawerConfig ?? createDefaultDrawerConfig(selected.type);
         drawerConfigEl.hidden = false;
@@ -154,8 +178,13 @@ export class SelectionBarView {
         drawerSizeSelect.value = dc.sizeProfile;
         drawerRowsInput.value = String(dc.rows);
         drawerColsInput.value = String(dc.cols);
+        drawerLayoutSelect.disabled = readOnly;
+        drawerSizeSelect.disabled = readOnly;
+        drawerRowsInput.disabled = readOnly;
         drawerColsInput.disabled =
-          dc.layout === DrawerLayoutPreset.STACKED || dc.layout === DrawerLayoutPreset.DOUBLE_WIDE;
+          readOnly ||
+          dc.layout === DrawerLayoutPreset.STACKED ||
+          dc.layout === DrawerLayoutPreset.DOUBLE_WIDE;
       } else {
         drawerConfigEl.hidden = true;
       }
@@ -333,7 +362,8 @@ export class SelectionBarView {
       this.store.subscribe(StoreEvent.SELECTION_CHANGED, render),
       this.store.subscribe(StoreEvent.FURNITURE_CHANGED, render),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, render),
-      this.store.subscribe(StoreEvent.SNAP_CHANGED, syncNudgeLabels)
+      this.store.subscribe(StoreEvent.SNAP_CHANGED, syncNudgeLabels),
+      this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, render)
     );
 
     syncDetailsExpansion();

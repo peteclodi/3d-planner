@@ -1,6 +1,8 @@
 target/
 .git/
+*.log
 tests/
 *.md
 Dockerfile
 .dockerignore
+.gcloudignore

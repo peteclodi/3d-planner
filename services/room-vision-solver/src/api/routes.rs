@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Multipart, Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::api::handoff::{HandoffError, HandoffStore};
 use crate::api::security::{
     is_local_dev_bypass_allowed, resolve_rate_limit_ip, validate_and_decode_image, AppCheckError,
-    AppCheckVerifier, IpRateLimiter, UploadError,
+    AppCheckVerifier, IdTokenError, IdTokenVerifier, IpRateLimiter, UploadError, VerifiedIdToken,
 };
 use crate::config::{
     AppConfig, MAX_CONFIDENCE_BYTES, MAX_DEPTH_BYTES, MAX_HANDOFF_JSON_BYTES, MAX_METADATA_BYTES,
@@ -37,6 +37,7 @@ const APP_CHECK_HEADER: &str = "x-firebase-appcheck";
 pub struct AppState {
     pub config: Arc<AppConfig>,
     pub verifier: Arc<dyn AppCheckVerifier>,
+    pub id_token_verifier: Arc<dyn IdTokenVerifier>,
     pub rate_limiter: IpRateLimiter,
     pub handoff: HandoffStore,
     pub detector: Arc<dyn FeatureDetector>,
@@ -85,9 +86,18 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
     resp
 }
 
+fn parse_bearer_token(header_val: &str) -> Option<&str> {
+    let (scheme, rest) = header_val.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = rest.trim();
+    (!token.is_empty() && !token.contains(char::is_whitespace)).then_some(token)
+}
+
 async fn auth_and_rate_limit_middleware(
     State(state): State<AppState>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let request_id = Uuid::new_v4().to_string();
@@ -101,7 +111,81 @@ async fn auth_and_rate_limit_middleware(
         .and_then(|v| v.to_str().ok());
     let client_ip = resolve_rate_limit_ip(peer_ip, xff, state.config.trust_forwarded_for);
 
-    if let Err(retry_after) = state.rate_limiter.check(client_ip).await {
+    // 1. If Authorization header is present, ALWAYS verify strictly (fail closed even if
+    //    App Check is present or local dev bypass is enabled).
+    let mut verified_id_token: Option<VerifiedIdToken> = None;
+    if let Some(auth_hdr) = req.headers().get(header::AUTHORIZATION) {
+        let Some(token) = auth_hdr.to_str().ok().and_then(parse_bearer_token) else {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "ID_TOKEN_INVALID",
+                "Malformed Authorization Bearer header.",
+                request_id,
+            );
+        };
+        match state.id_token_verifier.verify(token).await {
+            Ok(verified) => verified_id_token = Some(verified),
+            Err(IdTokenError::JwksUnavailable) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "AUTH_UNAVAILABLE",
+                    "Authentication verifier temporarily unavailable.",
+                    request_id,
+                );
+            }
+            Err(_) => {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "ID_TOKEN_INVALID",
+                    "Invalid Firebase ID token.",
+                    request_id,
+                );
+            }
+        }
+    }
+
+    // 2. If x-firebase-appcheck header is present and non-empty, ALWAYS verify strictly.
+    let mut verified_app_check = false;
+    if let Some(ac_hdr) = req.headers().get(APP_CHECK_HEADER) {
+        let Ok(raw_token) = ac_hdr.to_str() else {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "APP_CHECK_INVALID",
+                "Invalid Firebase App Check token.",
+                request_id,
+            );
+        };
+        let token = raw_token.trim();
+        if !token.is_empty() {
+            match state.verifier.verify(token).await {
+                Ok(_) => verified_app_check = true,
+                Err(AppCheckError::JwksUnavailable) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "APP_CHECK_UNAVAILABLE",
+                        "Authentication verifier temporarily unavailable.",
+                        request_id,
+                    );
+                }
+                Err(_) => {
+                    return error_response(
+                        StatusCode::UNAUTHORIZED,
+                        "APP_CHECK_INVALID",
+                        "Invalid Firebase App Check token.",
+                        request_id,
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Enforce composite (IP, uid) sliding-window rate limiting.
+    let verified_uid = verified_id_token.as_ref().map(|t| t.uid.as_str());
+    if let Err(retry_after) = state
+        .rate_limiter
+        .check_principal(client_ip, verified_uid)
+        .await
+    {
         let mut resp = error_response(
             StatusCode::TOO_MANY_REQUESTS,
             "RATE_LIMITED",
@@ -114,39 +198,37 @@ async fn auth_and_rate_limit_middleware(
         return resp;
     }
 
+    // 4. Enforce credential presence unless loopback local-dev bypass is explicitly enabled.
     if !is_local_dev_bypass_allowed(state.config.allow_unverified_local_dev, peer_ip) {
-        let token = req
-            .headers()
-            .get(APP_CHECK_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if token.is_empty() {
+        if state.config.require_both_auth_and_app_check {
+            if verified_id_token.is_none() {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "ID_TOKEN_REQUIRED",
+                    "Missing Firebase ID token.",
+                    request_id,
+                );
+            }
+            if !verified_app_check {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "APP_CHECK_REQUIRED",
+                    "Missing Firebase App Check token.",
+                    request_id,
+                );
+            }
+        } else if verified_id_token.is_none() && !verified_app_check {
             return error_response(
                 StatusCode::UNAUTHORIZED,
                 "APP_CHECK_REQUIRED",
-                "Missing Firebase App Check token.",
+                "Missing Firebase authentication or App Check token.",
                 request_id,
             );
         }
-        match state.verifier.verify(token).await {
-            Ok(_) => {}
-            Err(AppCheckError::JwksUnavailable) => {
-                return error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "APP_CHECK_UNAVAILABLE",
-                    "Authentication verifier temporarily unavailable.",
-                    request_id,
-                );
-            }
-            Err(_) => {
-                return error_response(
-                    StatusCode::UNAUTHORIZED,
-                    "APP_CHECK_INVALID",
-                    "Invalid Firebase App Check token.",
-                    request_id,
-                );
-            }
-        }
+    }
+
+    if let Some(id_token) = verified_id_token {
+        req.extensions_mut().insert(id_token);
     }
 
     next.run(req).await
@@ -162,7 +244,11 @@ async fn healthz_handler(State(state): State<AppState>) -> Json<HealthResponse> 
     })
 }
 
-async fn solve_wall_handler(State(state): State<AppState>, mut multipart: Multipart) -> Response {
+async fn solve_wall_handler(
+    State(state): State<AppState>,
+    id_token: Option<Extension<VerifiedIdToken>>,
+    mut multipart: Multipart,
+) -> Response {
     let request_id = Uuid::new_v4().to_string();
 
     let mut rgb_bytes: Option<(Vec<u8>, Option<String>)> = None;
@@ -537,10 +623,12 @@ async fn solve_wall_handler(State(state): State<AppState>, mut multipart: Multip
         );
     }
 
-    let (handoff_code, handoff_expires_at) = match state.handoff.put(&bundle).await {
-        Ok(created) => (Some(created.code), Some(created.expires_at)),
-        Err(_) => (None, None),
-    };
+    let owner_uid = id_token.as_ref().map(|ext| ext.0.uid.as_str());
+    let (handoff_code, handoff_expires_at) =
+        match state.handoff.put_with_owner(&bundle, owner_uid).await {
+            Ok(created) => (Some(created.code), Some(created.expires_at)),
+            Err(_) => (None, None),
+        };
 
     tracing::info!(
         request_id = %request_id,
@@ -567,7 +655,11 @@ async fn solve_wall_handler(State(state): State<AppState>, mut multipart: Multip
         .into_response()
 }
 
-async fn create_handoff_handler(State(state): State<AppState>, body: Bytes) -> Response {
+async fn create_handoff_handler(
+    State(state): State<AppState>,
+    id_token: Option<Extension<VerifiedIdToken>>,
+    body: Bytes,
+) -> Response {
     let request_id = Uuid::new_v4().to_string();
     if body.len() > MAX_HANDOFF_JSON_BYTES {
         return error_response(
@@ -588,7 +680,8 @@ async fn create_handoff_handler(State(state): State<AppState>, body: Bytes) -> R
             );
         }
     };
-    match state.handoff.put(&bundle).await {
+    let owner_uid = id_token.as_ref().map(|ext| ext.0.uid.as_str());
+    match state.handoff.put_with_owner(&bundle, owner_uid).await {
         Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
         Err(HandoffError::PayloadTooLarge) => error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -608,6 +701,18 @@ async fn create_handoff_handler(State(state): State<AppState>, body: Bytes) -> R
             "Temporary handoff store is full; please retry shortly.",
             request_id,
         ),
+        Err(HandoffError::AuthRequired) => error_response(
+            StatusCode::UNAUTHORIZED,
+            "ID_TOKEN_REQUIRED",
+            "Authentication required.",
+            request_id,
+        ),
+        Err(HandoffError::Forbidden) => error_response(
+            StatusCode::FORBIDDEN,
+            "HANDOFF_FORBIDDEN",
+            "Forbidden.",
+            request_id,
+        ),
         Err(HandoffError::NotFound) => error_response(
             StatusCode::NOT_FOUND,
             "NOT_FOUND",
@@ -617,10 +722,27 @@ async fn create_handoff_handler(State(state): State<AppState>, body: Bytes) -> R
     }
 }
 
-async fn get_handoff_handler(State(state): State<AppState>, Path(code): Path<String>) -> Response {
+async fn get_handoff_handler(
+    State(state): State<AppState>,
+    id_token: Option<Extension<VerifiedIdToken>>,
+    Path(code): Path<String>,
+) -> Response {
     let request_id = Uuid::new_v4().to_string();
-    match state.handoff.get(&code).await {
+    let requester_uid = id_token.as_ref().map(|ext| ext.0.uid.as_str());
+    match state.handoff.get_authorized(&code, requester_uid).await {
         Ok(bundle) => (StatusCode::OK, Json(bundle)).into_response(),
+        Err(HandoffError::AuthRequired) => error_response(
+            StatusCode::UNAUTHORIZED,
+            "ID_TOKEN_REQUIRED",
+            "Authentication is required to access this handoff code.",
+            request_id,
+        ),
+        Err(HandoffError::Forbidden) => error_response(
+            StatusCode::FORBIDDEN,
+            "HANDOFF_FORBIDDEN",
+            "You are not authorized to access this handoff code.",
+            request_id,
+        ),
         Err(_) => error_response(
             StatusCode::NOT_FOUND,
             "HANDOFF_NOT_FOUND",

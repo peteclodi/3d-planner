@@ -14,7 +14,9 @@ import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
 import com.threedplanner.roomscanner.model.WallSolveMetadata
 import com.threedplanner.roomscanner.security.AppCheckInterceptor
+import com.threedplanner.roomscanner.security.AppCheckTokenProvider
 import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
+import com.threedplanner.roomscanner.security.IdTokenProvider
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -170,5 +172,49 @@ class AppCheckAndApiClientTest {
 
     val loopback = VisionApiClient.validateAndResolveUrl("http://127.0.0.1:5001", "/api/vision/healthz")
     assertEquals("http://127.0.0.1:5001/api/vision/healthz", loopback.toString())
+  }
+
+  @Test
+  fun bearerIdToken_attachesAlongsideAppCheckAndSurvivesPlayIntegrityFailureOnSideload() = runTest {
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setHeader("Content-Type", "application/json")
+        .setBody("""{"status":"ok","version":"2.0.0","geminiEnabled":true}"""),
+    )
+    server.enqueue(
+      MockResponse()
+        .setResponseCode(200)
+        .setHeader("Content-Type", "application/json")
+        .setBody("""{"status":"ok","version":"2.0.0","geminiEnabled":true}"""),
+    )
+
+    // Case 1: Both Bearer ID token and App Check token present
+    val dualClient = VisionApiClient(
+      tokenProvider = DebugLoopbackTokenProvider("app-check-jwt"),
+      idTokenProvider = IdTokenProvider { "firebase-id-jwt-rs256" },
+    )
+    val health1 = dualClient.checkHealth(server.url("/").toString()).getOrThrow()
+    assertEquals("ok", health1.status)
+    val req1 = server.takeRequest()
+    assertEquals("Bearer firebase-id-jwt-rs256", req1.getHeader(AppCheckInterceptor.AUTHORIZATION_HEADER))
+    assertEquals("app-check-jwt", req1.getHeader(AppCheckInterceptor.HEADER_NAME))
+
+    // Case 2: Play Integrity fails (throws) on a sideloaded device, but valid Firebase ID token is present
+    val failingAppCheck = object : AppCheckTokenProvider {
+      override val providerName: String = "failing_play_integrity"
+      override suspend fun getToken(forceRefresh: Boolean): String? {
+        throw IllegalStateException("Play Integrity unavailable on sideloaded APK")
+      }
+    }
+    val sideloadClient = VisionApiClient(
+      tokenProvider = failingAppCheck,
+      idTokenProvider = IdTokenProvider { "firebase-id-jwt-sideload" },
+    )
+    val health2 = sideloadClient.checkHealth(server.url("/").toString()).getOrThrow()
+    assertEquals("ok", health2.status)
+    val req2 = server.takeRequest()
+    assertEquals("Bearer firebase-id-jwt-sideload", req2.getHeader(AppCheckInterceptor.AUTHORIZATION_HEADER))
+    assertNull(req2.getHeader(AppCheckInterceptor.HEADER_NAME))
   }
 }

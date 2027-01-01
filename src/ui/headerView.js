@@ -141,17 +141,22 @@ export class HeaderView {
 
   mount() {
     const summaryEl = mustGetElement('room-summary');
-    const photoBtn = mustGetElement('btn-photo-layout');
-    const clearBtn = mustGetElement('btn-clear-furniture');
+    const photoBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-photo-layout'));
+    const clearBtn = /** @type {HTMLButtonElement} */ (mustGetElement('btn-clear-furniture'));
     const exportBtn = mustGetElement('btn-export-json');
     const importInput = /** @type {HTMLInputElement} */ (mustGetElement('import-json'));
+    const importLabel = document.querySelector('label[for="import-json"]');
     const toggleSidebarBtn = mustGetElement('toggle-sidebar-btn');
     const closeSidebarBtn = mustGetElement('close-sidebar-btn');
     const cycleDetentBtn = /** @type {HTMLButtonElement | null} */ (
       document.getElementById('btn-cycle-sidebar-detent')
     );
-    const launchScanBtn = document.getElementById('btn-launch-android-scan');
-    const roomLaunchScanBtn = document.getElementById('btn-room-launch-android-scan');
+    const launchScanBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('btn-launch-android-scan')
+    );
+    const roomLaunchScanBtn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById('btn-room-launch-android-scan')
+    );
     const toolbarScrollEl =
       document.getElementById('toolbar-scroll') ?? document.querySelector('.toolbar-scroll');
     const backdropEl = mustGetElement('sidebar-backdrop');
@@ -300,6 +305,26 @@ export class HeaderView {
       this.mountToolbarScrollAffordance(toolbarScrollEl);
     }
 
+    const syncReadOnlyControls = () => {
+      const readOnly = this.store.isReadOnly();
+      photoBtn.disabled = readOnly;
+      clearBtn.disabled = readOnly;
+      importInput.disabled = readOnly;
+      if (importLabel instanceof HTMLElement) {
+        importLabel.classList.toggle('is-disabled', readOnly);
+        if (readOnly) {
+          importLabel.setAttribute('aria-disabled', 'true');
+        } else {
+          importLabel.removeAttribute('aria-disabled');
+        }
+      }
+      if (launchScanBtn) {
+        launchScanBtn.disabled = readOnly;
+      }
+      if (roomLaunchScanBtn) {
+        roomLaunchScanBtn.disabled = readOnly;
+      }
+    };
     const updateSummary = () => {
       const cfg = this.store.getRoomConfig();
       const knee = Math.min(cfg.kneeWallH, cfg.ceilingH);
@@ -387,10 +412,12 @@ export class HeaderView {
       () => compactMedia?.removeEventListener('change', onMediaChange),
       () => mobileSheetMedia?.removeEventListener('change', onMediaChange),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, updateSummary),
-      this.store.subscribe(StoreEvent.CLOCK_CHANGED, updateSummary)
+      this.store.subscribe(StoreEvent.CLOCK_CHANGED, updateSummary),
+      this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, syncReadOnlyControls)
     );
 
     applySidebarState();
+    syncReadOnlyControls();
     updateSummary();
   }
 

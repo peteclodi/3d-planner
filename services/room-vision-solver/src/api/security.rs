@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use image::{ImageFormat, ImageReader, Limits, RgbImage};
@@ -14,11 +14,15 @@ use tokio::sync::{Mutex, RwLock};
 use crate::config::{MAX_IMAGE_DIM, MAX_IMAGE_PIXELS, MAX_RGB_BYTES};
 
 const MAX_APP_CHECK_TOKEN_LEN: usize = 8192;
+const MAX_ID_TOKEN_LEN: usize = 8192;
+const MAX_UID_LEN: usize = 128;
+const ID_TOKEN_LEEWAY_SECS: u64 = 30;
 const MAX_JWKS_BODY_BYTES: usize = 256 * 1024;
 const JWKS_TIMEOUT_SECS: u64 = 5;
 const JWKS_DEFAULT_TTL_SECS: u64 = 3600;
 const JWKS_REFRESH_COOLDOWN_SECS: u64 = 30;
 const MAX_TRACKED_IPS: usize = 10_000;
+const MAX_TRACKED_UIDS: usize = 10_000;
 const RATE_WINDOW_SECS: u64 = 60;
 const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -41,6 +45,27 @@ pub enum AppCheckError {
 #[async_trait]
 pub trait AppCheckVerifier: Send + Sync {
     async fn verify(&self, token: &str) -> Result<VerifiedAppCheck, AppCheckError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedIdToken {
+    pub uid: String,
+    pub email_verified: Option<bool>,
+}
+
+#[derive(Debug, Error)]
+pub enum IdTokenError {
+    #[error("missing or malformed Firebase ID token")]
+    MissingOrMalformed,
+    #[error("invalid Firebase ID token")]
+    InvalidToken,
+    #[error("unable to verify Firebase ID token signature keys")]
+    JwksUnavailable,
+}
+
+#[async_trait]
+pub trait IdTokenVerifier: Send + Sync {
+    async fn verify(&self, token: &str) -> Result<VerifiedIdToken, IdTokenError>;
 }
 
 #[derive(Debug, Deserialize)]
@@ -69,36 +94,49 @@ struct AppCheckClaims {
     iss: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct FirebaseIdTokenClaims {
+    sub: String,
+    #[allow(dead_code)]
+    exp: u64,
+    iat: u64,
+    #[allow(dead_code)]
+    iss: String,
+    #[serde(default)]
+    email_verified: Option<bool>,
+}
+
 struct CachedJwks {
     keys: HashMap<String, JwkKey>,
     fetched_at: Instant,
     expires_at: Instant,
 }
 
-/// Firebase App Check JWT verifier using hardcoded RS256 against Google's JWKS endpoint.
-/// Rejects `none`, symmetric (`HS*`), and non-RS256 tokens unconditionally.
-pub struct JwksAppCheckVerifier {
-    project_number: String,
+enum JwksLookupError {
+    KeyNotFound,
+    Unavailable,
+}
+
+struct JwksKeyStore {
     jwks_url: String,
     client: reqwest::Client,
     cache: Arc<RwLock<Option<CachedJwks>>>,
 }
 
-impl JwksAppCheckVerifier {
-    pub fn new(project_number: String, jwks_url: String) -> Self {
+impl JwksKeyStore {
+    fn new(jwks_url: String) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(JWKS_TIMEOUT_SECS))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            project_number,
             jwks_url,
             client,
             cache: Arc::new(RwLock::new(None)),
         }
     }
 
-    async fn get_jwk(&self, kid: &str) -> Result<JwkKey, AppCheckError> {
+    async fn get_jwk(&self, kid: &str) -> Result<JwkKey, JwksLookupError> {
         let now = Instant::now();
         let mut need_refresh = true;
         {
@@ -118,25 +156,25 @@ impl JwksAppCheckVerifier {
             }
         }
         if !need_refresh {
-            return Err(AppCheckError::InvalidToken);
+            return Err(JwksLookupError::KeyNotFound);
         }
 
         let refreshed = self.fetch_jwks().await?;
         let found = refreshed.keys.get(kid).cloned();
         let mut guard = self.cache.write().await;
         *guard = Some(refreshed);
-        found.ok_or(AppCheckError::InvalidToken)
+        found.ok_or(JwksLookupError::KeyNotFound)
     }
 
-    async fn fetch_jwks(&self) -> Result<CachedJwks, AppCheckError> {
+    async fn fetch_jwks(&self) -> Result<CachedJwks, JwksLookupError> {
         let resp = self
             .client
             .get(&self.jwks_url)
             .send()
             .await
-            .map_err(|_| AppCheckError::JwksUnavailable)?;
+            .map_err(|_| JwksLookupError::Unavailable)?;
         if !resp.status().is_success() {
-            return Err(AppCheckError::JwksUnavailable);
+            return Err(JwksLookupError::Unavailable);
         }
 
         let max_age_secs = resp
@@ -150,13 +188,13 @@ impl JwksAppCheckVerifier {
         let bytes = resp
             .bytes()
             .await
-            .map_err(|_| AppCheckError::JwksUnavailable)?;
+            .map_err(|_| JwksLookupError::Unavailable)?;
         if bytes.len() > MAX_JWKS_BODY_BYTES {
-            return Err(AppCheckError::JwksUnavailable);
+            return Err(JwksLookupError::Unavailable);
         }
 
         let doc: JwksDocument =
-            serde_json::from_slice(&bytes).map_err(|_| AppCheckError::JwksUnavailable)?;
+            serde_json::from_slice(&bytes).map_err(|_| JwksLookupError::Unavailable)?;
         let mut keys = HashMap::new();
         for key in doc.keys {
             if key.kty == "RSA" && !key.kid.is_empty() && !key.n.is_empty() && !key.e.is_empty() {
@@ -164,7 +202,7 @@ impl JwksAppCheckVerifier {
             }
         }
         if keys.is_empty() {
-            return Err(AppCheckError::JwksUnavailable);
+            return Err(JwksLookupError::Unavailable);
         }
 
         let now = Instant::now();
@@ -173,6 +211,22 @@ impl JwksAppCheckVerifier {
             fetched_at: now,
             expires_at: now + Duration::from_secs(max_age_secs),
         })
+    }
+}
+
+/// Firebase App Check JWT verifier using hardcoded RS256 against Google's JWKS endpoint.
+/// Rejects `none`, symmetric (`HS*`), and non-RS256 tokens unconditionally.
+pub struct JwksAppCheckVerifier {
+    project_number: String,
+    jwks: JwksKeyStore,
+}
+
+impl JwksAppCheckVerifier {
+    pub fn new(project_number: String, jwks_url: String) -> Self {
+        Self {
+            project_number,
+            jwks: JwksKeyStore::new(jwks_url),
+        }
     }
 }
 
@@ -194,7 +248,10 @@ impl AppCheckVerifier for JwksAppCheckVerifier {
             return Err(AppCheckError::InvalidToken);
         }
 
-        let jwk = self.get_jwk(&kid).await?;
+        let jwk = self.jwks.get_jwk(&kid).await.map_err(|err| match err {
+            JwksLookupError::KeyNotFound => AppCheckError::InvalidToken,
+            JwksLookupError::Unavailable => AppCheckError::JwksUnavailable,
+        })?;
         let decoding_key = DecodingKey::from_rsa_components(&jwk.n, &jwk.e)
             .map_err(|_| AppCheckError::InvalidToken)?;
 
@@ -221,6 +278,80 @@ impl AppCheckVerifier for JwksAppCheckVerifier {
         Ok(VerifiedAppCheck {
             app_id: token_data.claims.sub,
             bypassed_local_dev: false,
+        })
+    }
+}
+
+/// Firebase Auth ID-Token JWT verifier using hardcoded RS256 against Google SecureToken JWKS.
+/// Rejects `none`, symmetric (`HS*`), and non-RS256 tokens unconditionally.
+pub struct JwksFirebaseIdTokenVerifier {
+    project_id: String,
+    jwks: JwksKeyStore,
+}
+
+impl JwksFirebaseIdTokenVerifier {
+    pub fn new(project_id: String, jwks_url: String) -> Self {
+        Self {
+            project_id,
+            jwks: JwksKeyStore::new(jwks_url),
+        }
+    }
+}
+
+#[async_trait]
+impl IdTokenVerifier for JwksFirebaseIdTokenVerifier {
+    async fn verify(&self, token: &str) -> Result<VerifiedIdToken, IdTokenError> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_ID_TOKEN_LEN {
+            return Err(IdTokenError::MissingOrMalformed);
+        }
+
+        // Inspect header strictly to enforce hardcoded RS256 and extract `kid`.
+        let header = decode_header(trimmed).map_err(|_| IdTokenError::InvalidToken)?;
+        if header.alg != Algorithm::RS256 {
+            return Err(IdTokenError::InvalidToken);
+        }
+        let kid = header.kid.ok_or(IdTokenError::InvalidToken)?;
+        if kid.is_empty() || kid.len() > 128 || !kid.is_ascii() {
+            return Err(IdTokenError::InvalidToken);
+        }
+
+        let jwk = self.jwks.get_jwk(&kid).await.map_err(|err| match err {
+            JwksLookupError::KeyNotFound => IdTokenError::InvalidToken,
+            JwksLookupError::Unavailable => IdTokenError::JwksUnavailable,
+        })?;
+        let decoding_key = DecodingKey::from_rsa_components(&jwk.n, &jwk.e)
+            .map_err(|_| IdTokenError::InvalidToken)?;
+
+        let expected_iss = format!("https://securetoken.google.com/{}", self.project_id);
+
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_audience(&[self.project_id.as_str()]);
+        validation.set_issuer(&[expected_iss]);
+        validation.set_required_spec_claims(&["exp", "iat", "aud", "iss", "sub"]);
+        validation.validate_exp = true;
+        validation.leeway = ID_TOKEN_LEEWAY_SECS;
+
+        let token_data = decode::<FirebaseIdTokenClaims>(trimmed, &decoding_key, &validation)
+            .map_err(|_| IdTokenError::InvalidToken)?;
+
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| IdTokenError::InvalidToken)?
+            .as_secs();
+        if token_data.claims.iat > now_secs.saturating_add(ID_TOKEN_LEEWAY_SECS) {
+            return Err(IdTokenError::InvalidToken);
+        }
+
+        let uid = token_data.claims.sub.trim();
+        if uid.is_empty() || uid.len() > MAX_UID_LEN || uid.chars().any(|c| c.is_control()) {
+            return Err(IdTokenError::InvalidToken);
+        }
+
+        // TODO(security): Optional MFA claim enforcement (firebase.sign_in_second_factor) is deferred to upstream Google Account 2SV/Passkeys for consumer v1.
+        Ok(VerifiedIdToken {
+            uid: uid.to_string(),
+            email_verified: token_data.claims.email_verified,
         })
     }
 }
@@ -261,12 +392,17 @@ pub fn resolve_rate_limit_ip(
     peer_ip.unwrap_or(IpAddr::from([0, 0, 0, 0]))
 }
 
-/// In-memory sliding-window per-IP rate limiter with bounded map cardinality.
+struct RateLimitBuckets {
+    by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+    by_uid: HashMap<String, VecDeque<Instant>>,
+}
+
+/// In-memory sliding-window composite `(ip, uid)` rate limiter with bounded map cardinality.
 #[derive(Clone)]
 pub struct IpRateLimiter {
     max_per_min: usize,
     window: Duration,
-    buckets: Arc<Mutex<HashMap<IpAddr, VecDeque<Instant>>>>,
+    buckets: Arc<Mutex<RateLimitBuckets>>,
 }
 
 impl IpRateLimiter {
@@ -274,51 +410,113 @@ impl IpRateLimiter {
         Self {
             max_per_min: max_per_min.max(1) as usize,
             window: Duration::from_secs(RATE_WINDOW_SECS),
-            buckets: Arc::new(Mutex::new(HashMap::new())),
+            buckets: Arc::new(Mutex::new(RateLimitBuckets {
+                by_ip: HashMap::new(),
+                by_uid: HashMap::new(),
+            })),
         }
     }
 
     pub async fn check(&self, ip: IpAddr) -> Result<(), u64> {
-        let now = Instant::now();
-        let mut map = self.buckets.lock().await;
+        self.check_principal(ip, None).await
+    }
 
-        if map.len() >= MAX_TRACKED_IPS && !map.contains_key(&ip) {
-            let window = self.window;
-            map.retain(|_, q| {
-                while let Some(&front) = q.front() {
-                    if now.duration_since(front) >= window {
-                        q.pop_front();
-                    } else {
-                        break;
-                    }
-                }
-                !q.is_empty()
-            });
-            if map.len() >= MAX_TRACKED_IPS {
-                return Err(RATE_WINDOW_SECS);
+    /// Enforces sliding-window rate limits on both client IP and (when present) authenticated `uid`.
+    /// Checks both buckets before recording so a rejected principal never consumes the other bucket.
+    pub async fn check_principal(&self, ip: IpAddr, uid: Option<&str>) -> Result<(), u64> {
+        let now = Instant::now();
+        let window = self.window;
+        let max_per_min = self.max_per_min;
+        let mut guard = self.buckets.lock().await;
+
+        Self::check_bucket_capacity(&mut guard.by_ip, &ip, MAX_TRACKED_IPS, now, window)?;
+        if let Some(queue) = guard.by_ip.get_mut(&ip) {
+            Self::prune_queue(queue, now, window);
+            if queue.len() >= max_per_min {
+                return Err(Self::retry_after_secs(queue, now, window));
             }
         }
 
-        let queue = map.entry(ip).or_default();
+        if let Some(uid_key) = uid {
+            Self::check_bucket_capacity_str(
+                &mut guard.by_uid,
+                uid_key,
+                MAX_TRACKED_UIDS,
+                now,
+                window,
+            )?;
+            if let Some(queue) = guard.by_uid.get_mut(uid_key) {
+                Self::prune_queue(queue, now, window);
+                if queue.len() >= max_per_min {
+                    return Err(Self::retry_after_secs(queue, now, window));
+                }
+            }
+        }
+
+        guard.by_ip.entry(ip).or_default().push_back(now);
+        if let Some(uid_key) = uid {
+            guard
+                .by_uid
+                .entry(uid_key.to_string())
+                .or_default()
+                .push_back(now);
+        }
+        Ok(())
+    }
+
+    fn prune_queue(queue: &mut VecDeque<Instant>, now: Instant, window: Duration) {
         while let Some(&front) = queue.front() {
-            if now.duration_since(front) >= self.window {
+            if now.duration_since(front) >= window {
                 queue.pop_front();
             } else {
                 break;
             }
         }
+    }
 
-        if queue.len() >= self.max_per_min {
-            let oldest = queue.front().copied().unwrap_or(now);
-            let remaining = self
-                .window
-                .saturating_sub(now.duration_since(oldest))
-                .as_secs()
-                .max(1);
-            return Err(remaining);
+    fn retry_after_secs(queue: &VecDeque<Instant>, now: Instant, window: Duration) -> u64 {
+        let oldest = queue.front().copied().unwrap_or(now);
+        window
+            .saturating_sub(now.duration_since(oldest))
+            .as_secs()
+            .max(1)
+    }
+
+    fn check_bucket_capacity<K: Eq + std::hash::Hash>(
+        map: &mut HashMap<K, VecDeque<Instant>>,
+        key: &K,
+        max_entries: usize,
+        now: Instant,
+        window: Duration,
+    ) -> Result<(), u64> {
+        if map.len() >= max_entries && !map.contains_key(key) {
+            map.retain(|_, q| {
+                Self::prune_queue(q, now, window);
+                !q.is_empty()
+            });
+            if map.len() >= max_entries {
+                return Err(RATE_WINDOW_SECS);
+            }
         }
+        Ok(())
+    }
 
-        queue.push_back(now);
+    fn check_bucket_capacity_str(
+        map: &mut HashMap<String, VecDeque<Instant>>,
+        key: &str,
+        max_entries: usize,
+        now: Instant,
+        window: Duration,
+    ) -> Result<(), u64> {
+        if map.len() >= max_entries && !map.contains_key(key) {
+            map.retain(|_, q| {
+                Self::prune_queue(q, now, window);
+                !q.is_empty()
+            });
+            if map.len() >= max_entries {
+                return Err(RATE_WINDOW_SECS);
+            }
+        }
         Ok(())
     }
 }
@@ -530,5 +728,22 @@ mod tests {
         assert!(limiter.check(ip).await.is_ok());
         let retry = limiter.check(ip).await.expect_err("third must be blocked");
         assert!(retry >= 1);
+    }
+
+    #[tokio::test]
+    async fn composite_rate_limiter_enforces_uid_across_distinct_ips() {
+        let limiter = IpRateLimiter::new(2);
+        let ip1: IpAddr = "198.51.100.1".parse().unwrap();
+        let ip2: IpAddr = "198.51.100.2".parse().unwrap();
+        let ip3: IpAddr = "198.51.100.3".parse().unwrap();
+        assert!(limiter.check_principal(ip1, Some("uid-a")).await.is_ok());
+        assert!(limiter.check_principal(ip2, Some("uid-a")).await.is_ok());
+        let retry = limiter
+            .check_principal(ip3, Some("uid-a"))
+            .await
+            .expect_err("uid-a exceeded limit");
+        assert!(retry >= 1);
+        // Distinct uid on ip3 still succeeds (ip3 was not consumed by rejected uid-a).
+        assert!(limiter.check_principal(ip3, Some("uid-b")).await.is_ok());
     }
 }

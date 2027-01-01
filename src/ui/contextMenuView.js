@@ -431,10 +431,12 @@ export class ContextMenuView {
       this.buildRoomMenu(container);
       return;
     }
+    const readOnly = this.store.isReadOnly();
     this.store.selectItem(item.id);
     this.appendHeader(container, item.name);
     this.appendItem(container, {
       label: 'Rotate 90°',
+      disabled: readOnly,
       onSelect: () => {
         this.store.rotateFurnitureById(item.id, 90);
         this.close();
@@ -443,17 +445,21 @@ export class ContextMenuView {
     this.appendItem(container, {
       label: 'Change Color…',
       swatchColor: item.color,
+      disabled: readOnly,
       onSelect: () => {
         this.triggerColorPicker(item.color, (nextColor) => {
           this.store.updateFurnitureColorById(item.id, nextColor);
         });
       },
     });
-    this.appendRoomPresetsRow(container, item.color, (hex) => {
-      this.store.updateFurnitureColorById(item.id, hex);
-    });
+    if (!readOnly) {
+      this.appendRoomPresetsRow(container, item.color, (hex) => {
+        this.store.updateFurnitureColorById(item.id, hex);
+      });
+    }
     this.appendItem(container, {
       label: 'Duplicate Item',
+      disabled: readOnly,
       onSelect: () => {
         this.store.duplicateFurnitureById(item.id);
         this.close();
@@ -463,6 +469,7 @@ export class ContextMenuView {
     this.appendItem(container, {
       label: 'Remove Item',
       danger: true,
+      disabled: readOnly,
       onSelect: () => {
         this.store.deleteFurnitureById(item.id);
         this.close();
@@ -614,6 +621,7 @@ export class ContextMenuView {
     this.appendDivider(container);
     this.appendItem(container, {
       label: 'Reset to Photo Layout',
+      disabled: this.store.isReadOnly(),
       onSelect: () => {
         this.store.resetToPhotoLayout();
         this.close();

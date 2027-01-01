@@ -6,7 +6,9 @@ use tracing_subscriber::EnvFilter;
 
 use room_vision_solver::api::handoff::HandoffStore;
 use room_vision_solver::api::routes::{build_router, AppState};
-use room_vision_solver::api::security::{IpRateLimiter, JwksAppCheckVerifier};
+use room_vision_solver::api::security::{
+    IpRateLimiter, JwksAppCheckVerifier, JwksFirebaseIdTokenVerifier,
+};
 use room_vision_solver::config::{AppConfig, MAX_HANDOFF_ENTRIES};
 use room_vision_solver::detectors::edge_depth::EdgeDepthDetector;
 use room_vision_solver::detectors::gemini::GeminiVisionDetector;
@@ -50,10 +52,15 @@ async fn main() {
         config.firebase_project_number.clone(),
         config.app_check_jwks_url.clone(),
     ));
+    let id_token_verifier = Arc::new(JwksFirebaseIdTokenVerifier::new(
+        config.firebase_project_id.clone(),
+        config.id_token_jwks_url.clone(),
+    ));
 
     let state = AppState {
         config: Arc::clone(&config),
         verifier,
+        id_token_verifier,
         rate_limiter: IpRateLimiter::new(config.rate_limit_per_min),
         handoff: HandoffStore::new(config.handoff_ttl_secs, MAX_HANDOFF_ENTRIES),
         detector,
