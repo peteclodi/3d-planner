@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "scanId": "scan_fixture_bundle_01",
+  "createdAt": "2027-01-01T20:00:00Z",
+  "sourceMode": "arcore_depth_fused",
+  "deviceModel": "Google Pixel 7 Pro",
+  "roomDimsIn": {
+    "width": 108.0,
+    "length": 168.0,
+    "ceilingH": 96.0,
+    "kneeWallH": 60.0
+  },
+  "walls": [
+    {
+      "wallId": "north",
+      "wallWidthIn": 168.0,
+      "wallHeightIn": 96.0,
+      "scalePxPerIn": 10.0,
+      "reprojectionErrorPx": 0.35,
+      "depthCoverageRatio": 0.88,
+      "detectorUsed": "edge_depth_v1",
+      "baseboard": {
+        "heightIn": 3.5,
+        "protrusionIn": 0.6,
+        "confidence": 0.91
+      },
+      "features": [
+        {
+          "id": "entry-door-1",
+          "kind": "door",
+          "label": "Entry Door",
+          "offsetIn": 6.0,
+          "widthIn": 30.0,
+          "heightIn": 80.0,
+          "bottomIn": 0.0,
+          "depthDeltaIn": -2.0,
+          "trimWidthIn": 2.4,
+          "hingeSide": "right",
+          "confidence": 0.93
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "wallId": "south",
+      "wallWidthIn": 168.0,
+      "wallHeightIn": 60.0,
+      "scalePxPerIn": 10.0,
+      "reprojectionErrorPx": 0.41,
+      "depthCoverageRatio": 0.84,
+      "detectorUsed": "edge_depth_v1",
+      "features": [
+        {
+          "id": "gb-1",
+          "kind": "glass_block_window",
+          "label": "Glass Block Window",
+          "offsetIn": 6.0,
+          "widthIn": 12.0,
+          "heightIn": 24.0,
+          "bottomIn": 34.0,
+          "depthDeltaIn": -3.5,
+          "gridCols": 2,
+          "gridRows": 4,
+          "confidence": 0.89
+        },
+        {
+          "id": "closet-1",
+          "kind": "closet_door",
+          "label": "Closet Door",
+          "offsetIn": 30.0,
+          "widthIn": 30.0,
+          "heightIn": 56.0,
+          "bottomIn": 0.0,
+          "hingeSide": "left",
+          "confidence": 0.91
+        },
+        {
+          "id": "bookcase-1",
+          "kind": "bookcase",
+          "label": "Built-in Bookcase",
+          "offsetIn": 72.0,
+          "widthIn": 48.0,
+          "heightIn": 48.0,
+          "bottomIn": 8.0,
+          "depthDeltaIn": -10.0,
+          "confidence": 0.87
+        }
+      ]
+    }
+  ]
+}

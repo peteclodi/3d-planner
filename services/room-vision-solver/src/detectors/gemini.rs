@@ -212,6 +212,8 @@ impl GeminiVisionDetector {
                 width_in: None,
                 height_in: None,
                 box_2d: Some(b),
+                x: None,
+                y: None,
                 hinge_side: item.hinge_side.as_deref().and_then(parse_hinge),
                 grid_cols: item.grid_cols.filter(|c| (1..=12).contains(c)),
                 grid_rows: item.grid_rows.filter(|r| (1..=12).contains(r)),

@@ -49,15 +49,25 @@ class AppCheckAndApiClientTest {
         .setBody(
           """
           {
-            "wallId": "north",
-            "wallWidthIn": 144.0,
-            "wallHeightIn": 96.0,
-            "scalePxPerIn": 10.0,
-            "reprojectionErrorPx": 0.35,
-            "depthCoverageRatio": 0.81,
-            "detectorUsed": "edge_depth",
-            "baseboard": {"heightIn": 4.25, "confidence": 0.9},
-            "features": []
+            "schemaVersion": 1,
+            "scanId": "scan_test_0001",
+            "createdAt": "2027-01-01T20:00:00Z",
+            "sourceMode": "arcore_depth_fused",
+            "deviceModel": "Google Pixel 10a",
+            "roomDimsIn": {"width": 120.0, "length": 144.0, "ceilingH": 96.0},
+            "wall": {
+              "wallId": "north",
+              "wallWidthIn": 144.0,
+              "wallHeightIn": 96.0,
+              "scalePxPerIn": 10.0,
+              "reprojectionErrorPx": 0.35,
+              "depthCoverageRatio": 0.81,
+              "detectorUsed": "edge_depth",
+              "baseboard": {"heightIn": 4.25, "confidence": 0.9},
+              "features": []
+            },
+            "handoffCode": "AB3K7M",
+            "handoffExpiresAt": "2027-01-01T20:15:00Z"
           }
           """.trimIndent(),
         ),
@@ -80,7 +90,13 @@ class AppCheckAndApiClientTest {
         wallHeightIn = 96.0,
         roomDimsIn = RoomDimsIn(120.0, 144.0, 96.0),
         intrinsics = CameraIntrinsicsDto(1000.0, 1000.0, 640.0, 360.0, 1280, 720),
-        cameraPose = CameraPoseDto(0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+        cameraPose = CameraPoseDto(
+          position = listOf(0.0, 1.0, 2.0),
+          rotationQuaternion = listOf(0.0, 0.0, 0.0, 1.0),
+          gravityInCamera = listOf(0.0, -1.0, 0.0),
+          pitchDeg = 0.0,
+          rollDeg = 0.0,
+        ),
         wallCornerPixels = listOf(
           Point2DDto(10.0, 10.0),
           Point2DDto(1000.0, 10.0),
@@ -101,6 +117,8 @@ class AppCheckAndApiClientTest {
     assertTrue(body.contains("name=\"rawDepth16\""))
     assertTrue(body.contains("name=\"depthConfidence\""))
     assertTrue(body.contains("name=\"metadata\""))
+    assertTrue(body.contains("\"rotationQuaternion\""))
+    assertTrue(body.contains("\"gravityInCamera\""))
   }
 
   @Test

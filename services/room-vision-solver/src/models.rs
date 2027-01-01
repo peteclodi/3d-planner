@@ -360,6 +360,10 @@ pub struct CameraPose {
     pub rotation_quaternion: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gravity_in_camera: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pitch_deg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roll_deg: Option<f64>,
 }
 
 impl CameraPose {
@@ -385,12 +389,32 @@ impl CameraPose {
                 ));
             }
         }
+        if let Some(pitch) = self.pitch_deg {
+            check_range("cameraPose.pitchDeg", pitch, -180.0, 180.0)?;
+        }
+        if let Some(roll) = self.roll_deg {
+            check_range("cameraPose.rollDeg", roll, -180.0, 180.0)?;
+        }
         Ok(())
     }
 
     /// Projects camera-frame gravity-up vector onto the 2D image plane direction if non-degenerate.
+    /// When `gravity_in_camera` is absent and `rotation_quaternion` `[qx, qy, qz, qw]` is present,
+    /// rotates world gravity `(0.0, -1.0, 0.0)` by the inverse unit quaternion `(-qx, -qy, -qz, qw)`.
     pub fn image_up_direction(&self) -> Option<[f64; 2]> {
-        let g = self.gravity_in_camera?;
+        let g = self.gravity_in_camera.or_else(|| {
+            let [qx, qy, qz, qw] = self.rotation_quaternion?;
+            let norm_sq = qx * qx + qy * qy + qz * qz + qw * qw;
+            if !norm_sq.is_finite() || norm_sq < 1e-12 {
+                return None;
+            }
+            let q_inv = nalgebra::UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+                qw, -qx, -qy, -qz,
+            ));
+            let rotated = q_inv.transform_vector(&nalgebra::Vector3::new(0.0, -1.0, 0.0));
+            let out = [rotated.x, rotated.y, rotated.z];
+            out.iter().all(|v| v.is_finite()).then_some(out)
+        })?;
         // In standard image coords (+X right, +Y down), "up" is opposite downward gravity.
         let ux = -g[0];
         let uy = -g[1];
@@ -420,6 +444,12 @@ pub struct RoughFeatureHint {
     /// Normalized `[ymin, xmin, ymax, xmax]` in `0..=1000` on the rectified wall image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub box_2d: Option<[f64; 4]>,
+    /// Normalized RGB tap coordinate X in `0.0..=1.0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Normalized RGB tap coordinate Y in `0.0..=1.0`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hinge_side: Option<HingeSide>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -440,9 +470,16 @@ impl RoughFeatureHint {
             && self.width_in.is_some()
             && self.height_in.is_some();
         let has_box = self.box_2d.is_some();
-        if !has_inches && !has_box {
+        if self.x.is_some() != self.y.is_some() {
             return Err(ValidationError(
-                "roughHint must provide either (offsetIn, bottomIn, widthIn, heightIn) or box2d"
+                "roughHint.x and roughHint.y must either both be provided or both be omitted"
+                    .to_string(),
+            ));
+        }
+        let has_tap = self.x.is_some() && self.y.is_some();
+        if !has_inches && !has_box && !has_tap {
+            return Err(ValidationError(
+                "roughHint must provide (offsetIn, bottomIn, widthIn, heightIn), box2d, or (x, y)"
                     .to_string(),
             ));
         }
@@ -484,6 +521,12 @@ impl RoughFeatureHint {
                 ));
             }
         }
+        if let Some(x) = self.x {
+            check_range("roughHint.x", x, 0.0, 1.0)?;
+        }
+        if let Some(y) = self.y {
+            check_range("roughHint.y", y, 0.0, 1.0)?;
+        }
         if let Some(cols) = self.grid_cols {
             if !(1..=12).contains(&cols) {
                 return Err(ValidationError(
@@ -502,6 +545,79 @@ impl RoughFeatureHint {
             check_range("roughHint.confidence", conf, 0.0, 1.0)?;
         }
         Ok(())
+    }
+
+    /// Projects a tap-only normalized RGB hint `(x, y)` through the wall homography to seed
+    /// metric wall-inch architectural prior bounds clamped within `[0..wall_w_in, 0..wall_h_in]`.
+    /// Returns `Some(self.clone())` unchanged if the hint already specifies inches or `box_2d`.
+    pub fn resolve_tap_with_homography(
+        &self,
+        rgb_w: u32,
+        rgb_h: u32,
+        h_img_to_wall: &nalgebra::Matrix3<f64>,
+        wall_w_in: f64,
+        wall_h_in: f64,
+    ) -> Option<RoughFeatureHint> {
+        let has_inches = self.offset_in.is_some()
+            && self.bottom_in.is_some()
+            && self.width_in.is_some()
+            && self.height_in.is_some();
+        if has_inches || self.box_2d.is_some() {
+            return Some(self.clone());
+        }
+
+        let (nx, ny) = (self.x?, self.y?);
+        if rgb_w == 0
+            || rgb_h == 0
+            || !wall_w_in.is_finite()
+            || !wall_h_in.is_finite()
+            || wall_w_in < 1.0
+            || wall_h_in < 1.0
+            || !nx.is_finite()
+            || !ny.is_finite()
+            || !(0.0..=1.0).contains(&nx)
+            || !(0.0..=1.0).contains(&ny)
+        {
+            return None;
+        }
+
+        let tap_px = Point2D::new(nx * rgb_w as f64, ny * rgb_h as f64);
+        let wall_pt = crate::math::homography::project_point(h_img_to_wall, tap_px)?;
+        let (wx_in, wy_in) = (wall_pt.x, wall_pt.y);
+
+        let (offset_in, bottom_in, width_in, height_in) = match self.kind {
+            FeatureKind::Baseboard => (0.0, 0.0, wall_w_in, 4.5_f64.min(wall_h_in)),
+            _ => {
+                let (prior_w, prior_h, floor_anchored): (f64, f64, bool) = match self.kind {
+                    FeatureKind::Door => (32.0, 80.0, true),
+                    FeatureKind::ClosetDoor => (30.0, 68.0, true),
+                    FeatureKind::Window => (30.0, 42.0, false),
+                    FeatureKind::GlassBlockWindow => (18.0, 24.0, false),
+                    FeatureKind::Bookcase => (36.0, 48.0, false),
+                    FeatureKind::Radiator => (36.0, 12.0, true),
+                    FeatureKind::Baseboard => unreachable!(),
+                    FeatureKind::DoorTrim | FeatureKind::WindowTrim | FeatureKind::FurnitureBox => {
+                        (28.0, 28.0, false)
+                    }
+                };
+                let w = prior_w.min(wall_w_in);
+                let h = prior_h.min(wall_h_in);
+                let off = (wx_in - w * 0.5).clamp(0.0, (wall_w_in - w).max(0.0));
+                let bot = if floor_anchored {
+                    0.0
+                } else {
+                    (wy_in - h * 0.5).clamp(0.0, (wall_h_in - h).max(0.0))
+                };
+                (off, bot, w, h)
+            }
+        };
+
+        let mut resolved = self.clone();
+        resolved.offset_in = Some(offset_in);
+        resolved.bottom_in = Some(bottom_in);
+        resolved.width_in = Some(width_in);
+        resolved.height_in = Some(height_in);
+        Some(resolved)
     }
 
     /// Converts hint bounds into `(offset_in, bottom_in, width_in, height_in)` metric wall inches.
@@ -551,7 +667,11 @@ pub struct WallSolveMetadata {
     #[serde(default)]
     pub allow_gemini: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_mode: Option<SourceMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub device_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth_coverage_ratio: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -594,6 +714,9 @@ impl WallSolveMetadata {
         if let Some(model) = &self.device_model {
             check_str_len("deviceModel", model, 0, 64)?;
         }
+        if let Some(ratio) = self.depth_coverage_ratio {
+            check_range("depthCoverageRatio", ratio, 0.0, 1.0)?;
+        }
         if let Some(dw) = self.depth_width {
             if dw == 0 || dw > 4096 {
                 return Err(ValidationError(
@@ -613,7 +736,7 @@ impl WallSolveMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SolvedWallResponse {
     pub schema_version: u32,
     pub scan_id: String,
@@ -627,6 +750,30 @@ pub struct SolvedWallResponse {
     pub handoff_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_expires_at: Option<String>,
+}
+
+impl SolvedWallResponse {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.schema_version != SCHEMA_VERSION {
+            return Err(ValidationError(format!(
+                "schemaVersion must equal {SCHEMA_VERSION}"
+            )));
+        }
+        check_str_len("scanId", &self.scan_id, 1, 64)?;
+        check_str_len("createdAt", &self.created_at, 1, 64)?;
+        if let Some(model) = &self.device_model {
+            check_str_len("deviceModel", model, 0, 64)?;
+        }
+        self.room_dims_in.validate()?;
+        self.wall.validate()?;
+        if let Some(code) = &self.handoff_code {
+            check_str_len("handoffCode", code, 1, 32)?;
+        }
+        if let Some(exp) = &self.handoff_expires_at {
+            check_str_len("handoffExpiresAt", exp, 1, 64)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -773,6 +920,8 @@ mod tests {
             width_in: None,
             height_in: None,
             box_2d: Some([166.6667, 100.0, 1000.0, 400.0]),
+            x: None,
+            y: None,
             hinge_side: Some(HingeSide::Left),
             grid_cols: None,
             grid_rows: None,
@@ -783,5 +932,130 @@ mod tests {
         assert!(bot.abs() < 0.01);
         assert!((w - 30.0).abs() < 0.01);
         assert!((h - 80.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn validates_camera_pose_angles_and_derives_up_from_quaternion() {
+        let mut pose = CameraPose {
+            position: Some([0.0, 1.5, -2.0]),
+            rotation_quaternion: Some([0.0, 0.0, 0.0, 1.0]),
+            gravity_in_camera: None,
+            pitch_deg: Some(15.0),
+            roll_deg: Some(-10.0),
+        };
+        pose.validate().expect("valid pose");
+        let up = pose.image_up_direction().expect("derived from quaternion");
+        assert!(up[0].abs() < 1e-6);
+        assert!((up[1] - 1.0).abs() < 1e-6);
+
+        // 90 deg roll about +Z: q = [0, 0, sin(45), cos(45)]
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        pose.rotation_quaternion = Some([0.0, 0.0, s, s]);
+        let rolled_up = pose.image_up_direction().expect("rolled up");
+        assert!((rolled_up[0] - 1.0).abs() < 1e-6);
+        assert!(rolled_up[1].abs() < 1e-6);
+
+        // Reject out-of-range pitch/roll
+        pose.pitch_deg = Some(181.0);
+        assert!(pose.validate().is_err());
+        pose.pitch_deg = Some(0.0);
+        pose.roll_deg = Some(-180.5);
+        assert!(pose.validate().is_err());
+    }
+
+    #[test]
+    fn resolves_tap_hints_with_homography_and_priors() {
+        // Axis-aligned wall in 1000x1000 image: [0..1000]x[0..1000] -> [0..144]x[96..0]
+        let corners = [
+            Point2D::new(0.0, 0.0),
+            Point2D::new(1000.0, 0.0),
+            Point2D::new(1000.0, 1000.0),
+            Point2D::new(0.0, 1000.0),
+        ];
+        let h = crate::math::homography::solve_wall_homography(&corners, 144.0, 96.0, None)
+            .expect("homography");
+
+        let make_tap = |kind: FeatureKind, x: f64, y: f64| RoughFeatureHint {
+            kind,
+            label: None,
+            offset_in: None,
+            bottom_in: None,
+            width_in: None,
+            height_in: None,
+            box_2d: None,
+            x: Some(x),
+            y: Some(y),
+            hinge_side: None,
+            grid_cols: None,
+            grid_rows: None,
+            confidence: None,
+        };
+
+        let cases = [
+            (FeatureKind::Door, 0.5, 0.5, (56.0, 0.0, 32.0, 80.0)),
+            (FeatureKind::ClosetDoor, 0.5, 0.5, (57.0, 0.0, 30.0, 68.0)),
+            (FeatureKind::Window, 0.5, 0.5, (57.0, 27.0, 30.0, 42.0)),
+            (
+                FeatureKind::GlassBlockWindow,
+                0.5,
+                0.5,
+                (63.0, 36.0, 18.0, 24.0),
+            ),
+            (FeatureKind::Bookcase, 0.5, 0.5, (54.0, 24.0, 36.0, 48.0)),
+            (FeatureKind::Radiator, 0.5, 0.5, (54.0, 0.0, 36.0, 12.0)),
+            (FeatureKind::Baseboard, 0.5, 0.9, (0.0, 0.0, 144.0, 4.5)),
+            (
+                FeatureKind::FurnitureBox,
+                0.5,
+                0.5,
+                (58.0, 34.0, 28.0, 28.0),
+            ),
+        ];
+
+        for (kind, tx, ty, expected) in cases {
+            let hint = make_tap(kind, tx, ty);
+            hint.validate().expect("valid tap hint");
+            let resolved = hint
+                .resolve_tap_with_homography(1000, 1000, &h.h_img_to_wall, 144.0, 96.0)
+                .expect("resolved");
+            let got = resolved.to_wall_inches(144.0, 96.0).expect("wall inches");
+            assert!(
+                (got.0 - expected.0).abs() < 0.1
+                    && (got.1 - expected.1).abs() < 0.1
+                    && (got.2 - expected.2).abs() < 0.1
+                    && (got.3 - expected.3).abs() < 0.1,
+                "{kind:?}: got {got:?}, expected {expected:?}"
+            );
+        }
+
+        // Clamps near edge taps inside [0..wall_w_in, 0..wall_h_in]
+        let edge_win = make_tap(FeatureKind::Window, 0.01, 0.01);
+        let resolved_edge = edge_win
+            .resolve_tap_with_homography(1000, 1000, &h.h_img_to_wall, 144.0, 96.0)
+            .expect("clamped");
+        let (off, bot, w, ht) = resolved_edge.to_wall_inches(144.0, 96.0).unwrap();
+        assert!(off >= 0.0 && off + w <= 144.0 + 1e-6);
+        assert!(bot >= 0.0 && bot + ht <= 96.0 + 1e-6);
+
+        // Passthrough when inches already present
+        let explicit = RoughFeatureHint {
+            kind: FeatureKind::Door,
+            label: None,
+            offset_in: Some(10.0),
+            bottom_in: Some(0.0),
+            width_in: Some(30.0),
+            height_in: Some(80.0),
+            box_2d: None,
+            x: None,
+            y: None,
+            hinge_side: None,
+            grid_cols: None,
+            grid_rows: None,
+            confidence: None,
+        };
+        assert_eq!(
+            explicit.resolve_tap_with_homography(1000, 1000, &h.h_img_to_wall, 144.0, 96.0),
+            Some(explicit)
+        );
     }
 }

@@ -309,6 +309,40 @@ object DepthFrameEncoder {
   }
 
   /**
+   * Rotates world gravity `(0.0, -1.0, 0.0)` into the camera coordinate frame using the
+   * inverse unit quaternion `(-x, -y, -z, w)` of ARCore's camera-to-world pose quaternion.
+   * When `q = (0, 0, 0, 1)`, returns `[0.0, -1.0, 0.0]`.
+   */
+  fun computeGravityInCamera(
+    qx: Float,
+    qy: Float,
+    qz: Float,
+    qw: Float,
+  ): List<Double> {
+    val dx = qx.toDouble()
+    val dy = qy.toDouble()
+    val dz = qz.toDouble()
+    val dw = qw.toDouble()
+    val norm = sqrt(dx * dx + dy * dy + dz * dz + dw * dw)
+    if (norm < 1e-6) return listOf(0.0, -1.0, 0.0)
+    val x = dx / norm
+    val y = dy / norm
+    val z = dz / norm
+    val w = dw / norm
+
+    // g_cam = q^{-1} * (0, -1, 0) * q with q^{-1} = (-x, -y, -z, w).
+    val gx = -2.0 * (x * y + w * z)
+    val gy = -(1.0 - 2.0 * (x * x + z * z))
+    val gz = -2.0 * (y * z - w * x)
+
+    return listOf(
+      if (gx == 0.0) 0.0 else gx,
+      if (gy == 0.0) 0.0 else gy,
+      if (gz == 0.0) 0.0 else gz,
+    )
+  }
+
+  /**
    * Computes camera gravity pitch & roll (degrees) relative to a vertical upright wall target.
    * For ARCore's right-handed camera frame (+Y up, -Z forward), holding the phone upright
    * facing a wall yields pitch ≈ 0° and roll ≈ 0°.
@@ -319,12 +353,16 @@ object DepthFrameEncoder {
     qz: Float,
     qw: Float,
   ): Pair<Double, Double> {
-    val norm = sqrt((qx * qx + qy * qy + qz * qz + qw * qw).toDouble())
+    val dx = qx.toDouble()
+    val dy = qy.toDouble()
+    val dz = qz.toDouble()
+    val dw = qw.toDouble()
+    val norm = sqrt(dx * dx + dy * dy + dz * dz + dw * dw)
     if (norm < 1e-6) return 0.0 to 0.0
-    val x = qx / norm
-    val y = qy / norm
-    val z = qz / norm
-    val w = qw / norm
+    val x = dx / norm
+    val y = dy / norm
+    val z = dz / norm
+    val w = dw / norm
 
     // Rotate camera forward vector (0, 0, -1) and right vector (1, 0, 0) into gravity world (+Y up).
     val forwardY = -2.0 * (y * z - w * x)

@@ -487,6 +487,8 @@ async fn rough_hint_snapping_tightens_noisy_user_box() {
         width_in: Some(scene.gt_bookcase.2 + 3.5),
         height_in: Some(scene.gt_bookcase.3 - 3.0),
         box_2d: None,
+        x: None,
+        y: None,
         hinge_side: None,
         grid_cols: None,
         grid_rows: None,

@@ -192,6 +192,11 @@ jobs:
                 android/room-scanner/*)
                   run_android=true
                   ;;
+                docs/schemas/*)
+                  run_verify=true
+                  run_rust=true
+                  run_android=true
+                  ;;
                 .github/workflows/*|docs/*|*.md|Makefile|.githooks/*|.gitignore)
                   ;;
                 *)
@@ -396,16 +401,47 @@ jobs:
           APP_VERSION: ${{ needs.detect.outputs.app_version }}
           BUILD_NUMBER: ${{ needs.detect.outputs.build_number }}
           BUILT_AT: ${{ needs.detect.outputs.built_at }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug \
-            -PappVersion="${APP_VERSION}" \
-            -PversionCode="${BUILD_NUMBER}" \
-            -PbuildNumber="${BUILD_NUMBER}" \
-            -PcommitSha="${GITHUB_SHA}" \
-            -PbuiltAt="${BUILT_AT}" \
-            --no-daemon
-          echo "debug" > app/build/outputs/apk/debug/android-signing-mode.txt
+          rm -rf .staged-apk && mkdir -p .staged-apk
+          KEYSTORE_FILE=""
+          cleanup_keystore() {
+            if [[ -n "${KEYSTORE_FILE}" && -f "${KEYSTORE_FILE}" ]]; then
+              rm -f "${KEYSTORE_FILE}"
+            fi
+          }
+          trap cleanup_keystore EXIT
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            KEYSTORE_FILE="${RUNNER_TEMP:-/tmp}/room-scanner-release.keystore"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            chmod 600 "${KEYSTORE_FILE}"
+            export ANDROID_KEYSTORE_PATH="${KEYSTORE_FILE}"
+            ./gradlew testDebugUnitTest lintDebug assembleRelease \
+              -PappVersion="${APP_VERSION}" \
+              -PversionCode="${BUILD_NUMBER}" \
+              -PbuildNumber="${BUILD_NUMBER}" \
+              -PcommitSha="${GITHUB_SHA}" \
+              -PbuiltAt="${BUILT_AT}" \
+              --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk .staged-apk/3d-planner-room-scanner-android.apk
+            echo "release" > .staged-apk/android-signing-mode.txt
+          else
+            ./gradlew testDebugUnitTest lintDebug assembleDebug \
+              -PappVersion="${APP_VERSION}" \
+              -PversionCode="${BUILD_NUMBER}" \
+              -PbuildNumber="${BUILD_NUMBER}" \
+              -PcommitSha="${GITHUB_SHA}" \
+              -PbuiltAt="${BUILT_AT}" \
+              --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk .staged-apk/3d-planner-room-scanner-android.apk
+            echo "debug" > .staged-apk/android-signing-mode.txt
+          fi
 
       - name: Upload stamped Android APK artifact
         if: inputs.upload_artifacts == true
@@ -413,8 +449,8 @@ jobs:
         with:
           name: room-scanner-android-apk
           path: |
-            android/room-scanner/app/build/outputs/apk/debug/app-debug.apk
-            android/room-scanner/app/build/outputs/apk/debug/android-signing-mode.txt
+            android/room-scanner/.staged-apk/3d-planner-room-scanner-android.apk
+            android/room-scanner/.staged-apk/android-signing-mode.txt
           retention-days: 1
 
   ci-gate:

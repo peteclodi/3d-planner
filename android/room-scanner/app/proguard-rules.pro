@@ -14,6 +14,13 @@
 -keepclasseswithmembers class com.threedplanner.roomscanner.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.threedplanner.roomscanner.data.**$$serializer { *; }
+-keepclassmembers class com.threedplanner.roomscanner.data.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.threedplanner.roomscanner.data.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # ARCore
 -keep class com.google.ar.core.** { *; }

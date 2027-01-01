@@ -145,7 +145,13 @@ class ScanModelsTest {
       wallHeightIn = 96.0,
       roomDimsIn = RoomDimsIn(120.0, 144.0, 96.0),
       intrinsics = CameraIntrinsicsDto(1250.0, 1252.0, 960.0, 540.0, 1920, 1080),
-      cameraPose = CameraPoseDto(0.0, 1.2, 2.5, 0.0, 0.0, 0.0, 1.0, 0.5, -0.3),
+      cameraPose = CameraPoseDto(
+        position = listOf(0.0, 1.2, 2.5),
+        rotationQuaternion = listOf(0.0, 0.0, 0.0, 1.0),
+        gravityInCamera = listOf(0.0, -1.0, 0.0),
+        pitchDeg = 0.5,
+        rollDeg = -0.3,
+      ),
       wallCornerPixels = listOf(
         Point2DDto(100.0, 100.0),
         Point2DDto(1800.0, 100.0),

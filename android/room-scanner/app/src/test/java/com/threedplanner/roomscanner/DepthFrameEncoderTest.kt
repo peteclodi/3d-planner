@@ -128,4 +128,25 @@ class DepthFrameEncoderTest {
     assertTrue(abs(pitch) < 0.001)
     assertTrue(abs(roll) < 0.001)
   }
+
+  @Test
+  fun computeGravityInCamera_rotatesWorldDownIntoCameraFrame() {
+    assertEquals(
+      listOf(0.0, -1.0, 0.0),
+      DepthFrameEncoder.computeGravityInCamera(0f, 0f, 0f, 1f),
+    )
+
+    // 90-degree pitch up around +X: camera -Z points to +Y_world, so +Z_cam points down (-Y_world)
+    val s = kotlin.math.sqrt(0.5).toFloat()
+    val pitchedUp = DepthFrameEncoder.computeGravityInCamera(s, 0f, 0f, s)
+    assertEquals(0.0, pitchedUp[0], 1e-6)
+    assertEquals(0.0, pitchedUp[1], 1e-6)
+    assertEquals(1.0, pitchedUp[2], 1e-6)
+
+    // 90-degree roll around +Z: camera +X points to +Y_world, so -X_cam points down (-Y_world)
+    val rolled = DepthFrameEncoder.computeGravityInCamera(0f, 0f, s, s)
+    assertEquals(-1.0, rolled[0], 1e-6)
+    assertEquals(0.0, rolled[1], 1e-6)
+    assertEquals(0.0, rolled[2], 1e-6)
+  }
 }

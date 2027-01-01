@@ -442,6 +442,9 @@ async fn solve_wall_handler(State(state): State<AppState>, mut multipart: Multip
     drop(depth_bytes);
     drop(conf_bytes);
 
+    let rgb_w = rgb_image.width();
+    let rgb_h = rgb_image.height();
+
     let rectified = rectify_wall(
         &rgb_image,
         wall_w_in,
@@ -451,10 +454,24 @@ async fn solve_wall_handler(State(state): State<AppState>, mut multipart: Multip
     );
     drop(rgb_image);
 
+    let resolved_hints: Vec<_> = metadata
+        .rough_hints
+        .iter()
+        .filter_map(|hint| {
+            hint.resolve_tap_with_homography(
+                rgb_w,
+                rgb_h,
+                &homography.h_img_to_wall,
+                wall_w_in,
+                wall_h_in,
+            )
+        })
+        .collect();
+
     let detector_input = DetectorInput {
         rectified: &rectified,
         wall_id: metadata.wall_id,
-        rough_hints: &metadata.rough_hints,
+        rough_hints: &resolved_hints,
         allow_gemini: metadata.allow_gemini,
     };
     let det_out = match state.detector.detect(&detector_input).await {

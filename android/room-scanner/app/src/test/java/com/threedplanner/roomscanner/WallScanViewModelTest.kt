@@ -114,7 +114,13 @@ class WallScanViewModelTest {
   private fun sampleCapture(): SynchronizedArCapture = SynchronizedArCapture(
     frame = CapturedWallFrame(rgbJpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte())),
     intrinsics = CameraIntrinsicsDto(1000.0, 1000.0, 640.0, 360.0, 1280, 720),
-    cameraPose = CameraPoseDto(0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    cameraPose = CameraPoseDto(
+      position = listOf(0.0, 1.0, 2.0),
+      rotationQuaternion = listOf(0.0, 0.0, 0.0, 1.0),
+      gravityInCamera = listOf(0.0, -1.0, 0.0),
+      pitchDeg = 0.0,
+      rollDeg = 0.0,
+    ),
     wallCornerPixels = listOf(
       Point2DDto(10.0, 10.0),
       Point2DDto(1200.0, 10.0),
