@@ -274,6 +274,41 @@ export class PlannerStore {
   }
 
   /**
+   * Emits a cross-store domain event (`HOUSE_CHANGED`, `COMMENTS_CHANGED`) to `PlannerStore` subscribers.
+   * @param {import('../domain/enums.js').StoreEventValue} eventName
+   */
+  notifyExternalEvent(eventName) {
+    this.emit(eventName);
+  }
+
+  /**
+   * Loads the active room's configuration and furniture into `PlannerStore` during room/floor
+   * navigation (permitted in `Viewer` read-only mode because switching rooms is non-mutating).
+   * @param {{ cfg: import('../domain/roomConfig.js').RoomConfig, furniture: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, savedColors?: ReadonlyArray<string> }} snapshot
+   */
+  applyActiveRoomState(snapshot) {
+    this.roomConfig = createRoomConfig(snapshot.cfg);
+    this.furnitureItems = snapshot.furniture.map((item) => ({
+      ...item,
+      ...(item.drawerConfig ? { drawerConfig: { ...item.drawerConfig } } : {}),
+    }));
+    if (Array.isArray(snapshot.savedColors)) {
+      for (const color of snapshot.savedColors) {
+        this.recordRoomColor(color);
+      }
+    }
+    for (const item of this.furnitureItems) {
+      this.recordRoomColor(item.color);
+    }
+    this.reclampAllFurniture();
+    this.selectedItemId = null;
+    this.emit(StoreEvent.ROOM_CHANGED);
+    this.emit(StoreEvent.FURNITURE_CHANGED);
+    this.emit(StoreEvent.SELECTION_CHANGED);
+    this.recomputeWarnings();
+  }
+
+  /**
    * Applies an authoritative remote cloud room snapshot (used by Firestore `onSnapshot`
    * even while `this.readOnly` is `true` for `Viewer`s).
    * @param {{ cfg: import('../domain/roomConfig.js').RoomConfig, furniture: import('../domain/furnitureCatalog.js').FurnitureItem[] }} snapshot

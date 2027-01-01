@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { ContextTargetKind } from '../domain/enums.js';
+import { CommentTargetKind, ContextTargetKind } from '../domain/enums.js';
+import { findDollhouseRoomId } from './floorSceneCoordinator.js';
 
 const RIGHT_CLICK_DRAG_THRESHOLD_PX = 5;
 const LEFT_CLICK_DRAG_THRESHOLD_PX = 5;
@@ -44,12 +45,16 @@ export class DragInteractionController {
    * @param {import('three/addons/controls/OrbitControls.js').OrbitControls} options.controls
    * @param {THREE.Group} options.furnitureGroup
    * @param {THREE.Group} [options.roomGroup]
+   * @param {THREE.Group} [options.multiRoomGroup]
    * @param {(itemId: string | null) => void} options.onSelect
    * @param {(itemId: string, rawX: number, rawZ: number) => void} options.onMove
    * @param {(target: ContextTarget, clientX: number, clientY: number) => void} [options.onContextMenu]
    * @param {(hover: HoverInfo | null, clientX: number, clientY: number) => void} [options.onHover]
    * @param {(feature: FeatureTarget | null, clientX: number, clientY: number) => void} [options.onSelectFeature]
    * @param {() => boolean} [options.canDragFurniture]
+   * @param {() => boolean} [options.isCommentPinMode]
+   * @param {(pick: { targetKind: import('../domain/enums.js').CommentTargetKindValue, targetId: string | null, label: string, worldPoint: THREE.Vector3, roomId: string | null }) => void} [options.onPickCommentSpot]
+   * @param {(roomId: string) => void} [options.onSelectDollhouseRoom]
    */
   constructor({
     scene,
@@ -58,12 +63,16 @@ export class DragInteractionController {
     controls,
     furnitureGroup,
     roomGroup,
+    multiRoomGroup,
     onSelect,
     onMove,
     onContextMenu,
     onHover,
     onSelectFeature,
     canDragFurniture,
+    isCommentPinMode,
+    onPickCommentSpot,
+    onSelectDollhouseRoom,
   }) {
     this.scene = scene;
     this.camera = camera;
@@ -71,12 +80,16 @@ export class DragInteractionController {
     this.controls = controls;
     this.furnitureGroup = furnitureGroup;
     this.roomGroup = roomGroup ?? null;
+    this.multiRoomGroup = multiRoomGroup ?? null;
     this.onSelect = onSelect;
     this.onMove = onMove;
     this.onContextMenu = onContextMenu ?? null;
     this.onHover = onHover ?? null;
     this.onSelectFeature = onSelectFeature ?? null;
     this.canDragFurniture = canDragFurniture ?? (() => true);
+    this.isCommentPinMode = isCommentPinMode ?? (() => false);
+    this.onPickCommentSpot = onPickCommentSpot ?? null;
+    this.onSelectDollhouseRoom = onSelectDollhouseRoom ?? null;
 
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
@@ -136,99 +149,21 @@ export class DragInteractionController {
         this.startLongPress(event);
       }
 
-      this.updatePointer(event);
-      this.raycaster.setFromCamera(this.pointer, this.camera);
-
-      const hits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
-      if (hits.length === 0) {
-        this.onSelect(null);
+      if (this.isCommentPinMode()) {
         this.leftDownPos = { x: event.clientX, y: event.clientY };
         return;
       }
 
-      let obj = hits[0].object;
-      while (obj.parent && obj.parent !== this.furnitureGroup) {
-        obj = obj.parent;
-      }
-      const itemId = typeof obj.userData.itemId === 'string' ? obj.userData.itemId : null;
-      if (!itemId) {
-        return;
-      }
-
-      this.leftDownPos = null;
-      this.onSelectFeature?.(null, event.clientX, event.clientY);
-      this.onHover?.(null, event.clientX, event.clientY);
-      this.onSelect(itemId);
-
-      if (!this.canDragFurniture()) {
-        return;
-      }
-
-      if (event.pointerType === 'touch') {
-        this.pendingTouchDrag = {
-          pointerId: event.pointerId,
-          itemId,
-          object: obj,
-          startX: event.clientX,
-          startY: event.clientY,
-        };
-        return;
-      }
-
-      this.draggingItemId = itemId;
-      this.draggingObject = obj;
-      this.controls.enabled = false;
-
-      const intersectPt = new THREE.Vector3();
-      this.raycaster.ray.intersectPlane(this.dragPlane, intersectPt);
-      this.dragOffset.copy(obj.position).sub(intersectPt);
+      this.beginPrimaryFurnitureInteraction(event);
     };
 
     /** @private */
     this.handlePointerMove = (/** @type {PointerEvent} */ event) => {
-      if (this.longPressOrigin) {
-        const moved = Math.hypot(
-          event.clientX - this.longPressOrigin.x,
-          event.clientY - this.longPressOrigin.y
-        );
-        if (moved > LONG_PRESS_MOVE_THRESHOLD_PX) {
-          this.cancelLongPress();
-        }
-      }
-
-      if (this.pendingTouchDrag && event.pointerId === this.pendingTouchDrag.pointerId) {
-        const touchDist = Math.hypot(
-          event.clientX - this.pendingTouchDrag.startX,
-          event.clientY - this.pendingTouchDrag.startY
-        );
-        if (touchDist < TOUCH_DRAG_THRESHOLD_PX) {
-          return;
-        }
-        const pending = this.pendingTouchDrag;
-        this.pendingTouchDrag = null;
-        this.cancelLongPress();
-        this.draggingItemId = pending.itemId;
-        this.draggingObject = pending.object;
-        this.controls.enabled = false;
-
-        this.updatePointerAt(pending.startX, pending.startY);
-        this.raycaster.setFromCamera(this.pointer, this.camera);
-        const startIntersect = new THREE.Vector3();
-        if (this.raycaster.ray.intersectPlane(this.dragPlane, startIntersect)) {
-          this.dragOffset.copy(pending.object.position).sub(startIntersect);
-        } else {
-          this.dragOffset.set(0, 0, 0);
-        }
-      }
+      this.updateLongPressDrift(event);
+      this.promotePendingTouchDragIfMoved(event);
 
       if (!this.draggingItemId || !this.draggingObject) {
-        if (this.onHover && event.buttons === 0) {
-          const hoverInfo = this.pickHoverInfoAt(event.clientX, event.clientY);
-          this.onHover(hoverInfo, event.clientX, event.clientY);
-          if (this.domElement.style) {
-            this.domElement.style.cursor = hoverInfo ? 'pointer' : '';
-          }
-        }
+        this.updateIdleCursorAndHover(event);
         return;
       }
       this.updatePointer(event);
@@ -265,9 +200,10 @@ export class DragInteractionController {
           event.clientY - this.leftDownPos.y
         );
         this.leftDownPos = null;
-        if (dist <= LEFT_CLICK_DRAG_THRESHOLD_PX && this.onSelectFeature) {
-          const feature = this.pickFeatureTargetAt(event.clientX, event.clientY);
-          this.onSelectFeature(feature, event.clientX, event.clientY);
+        const clickThreshold =
+          event.pointerType === 'touch' ? TOUCH_DRAG_THRESHOLD_PX : LEFT_CLICK_DRAG_THRESHOLD_PX;
+        if (dist <= clickThreshold) {
+          this.handlePrimaryCanvasTap(event.clientX, event.clientY);
         }
       }
       this.cancelFurnitureDrag();
@@ -302,6 +238,292 @@ export class DragInteractionController {
     this.domElement.addEventListener('contextmenu', this.handleContextMenu);
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerCancel);
+  }
+
+  /**
+   * @private
+   * @param {PointerEvent} event
+   */
+  beginPrimaryFurnitureInteraction(event) {
+    this.updatePointer(event);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    const hits = this.furnitureGroup.visible
+      ? this.raycaster.intersectObjects(this.furnitureGroup.children, true)
+      : [];
+    if (hits.length === 0) {
+      this.onSelect(null);
+      this.leftDownPos = { x: event.clientX, y: event.clientY };
+      return;
+    }
+
+    let obj = hits[0].object;
+    while (obj.parent && obj.parent !== this.furnitureGroup) {
+      obj = obj.parent;
+    }
+    const itemId = typeof obj.userData.itemId === 'string' ? obj.userData.itemId : null;
+    if (!itemId) {
+      return;
+    }
+
+    this.leftDownPos = null;
+    this.onSelectFeature?.(null, event.clientX, event.clientY);
+    this.onHover?.(null, event.clientX, event.clientY);
+    this.onSelect(itemId);
+
+    if (!this.canDragFurniture()) {
+      return;
+    }
+
+    if (event.pointerType === 'touch') {
+      this.pendingTouchDrag = {
+        pointerId: event.pointerId,
+        itemId,
+        object: obj,
+        startX: event.clientX,
+        startY: event.clientY,
+      };
+      return;
+    }
+
+    this.draggingItemId = itemId;
+    this.draggingObject = obj;
+    this.controls.enabled = false;
+
+    const intersectPt = new THREE.Vector3();
+    this.raycaster.ray.intersectPlane(this.dragPlane, intersectPt);
+    this.dragOffset.copy(obj.position).sub(intersectPt);
+  }
+
+  /**
+   * @private
+   * @param {PointerEvent} event
+   */
+  updateLongPressDrift(event) {
+    if (!this.longPressOrigin) {
+      return;
+    }
+    const moved = Math.hypot(
+      event.clientX - this.longPressOrigin.x,
+      event.clientY - this.longPressOrigin.y
+    );
+    if (moved > LONG_PRESS_MOVE_THRESHOLD_PX) {
+      this.cancelLongPress();
+    }
+  }
+
+  /**
+   * @private
+   * @param {PointerEvent} event
+   */
+  promotePendingTouchDragIfMoved(event) {
+    if (!this.pendingTouchDrag || event.pointerId !== this.pendingTouchDrag.pointerId) {
+      return;
+    }
+    const touchDist = Math.hypot(
+      event.clientX - this.pendingTouchDrag.startX,
+      event.clientY - this.pendingTouchDrag.startY
+    );
+    if (touchDist < TOUCH_DRAG_THRESHOLD_PX) {
+      return;
+    }
+    const pending = this.pendingTouchDrag;
+    this.pendingTouchDrag = null;
+    this.cancelLongPress();
+    this.draggingItemId = pending.itemId;
+    this.draggingObject = pending.object;
+    this.controls.enabled = false;
+
+    this.updatePointerAt(pending.startX, pending.startY);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const startIntersect = new THREE.Vector3();
+    if (this.raycaster.ray.intersectPlane(this.dragPlane, startIntersect)) {
+      this.dragOffset.copy(pending.object.position).sub(startIntersect);
+    } else {
+      this.dragOffset.set(0, 0, 0);
+    }
+  }
+
+  /**
+   * @private
+   * @param {PointerEvent} event
+   */
+  updateIdleCursorAndHover(event) {
+    if (this.isCommentPinMode()) {
+      if (this.domElement.style) {
+        this.domElement.style.cursor = 'crosshair';
+      }
+      return;
+    }
+    if (this.onHover && event.buttons === 0) {
+      const hoverInfo = this.pickHoverInfoAt(event.clientX, event.clientY);
+      this.onHover(hoverInfo, event.clientX, event.clientY);
+      if (this.domElement.style) {
+        this.domElement.style.cursor = hoverInfo ? 'pointer' : '';
+      }
+    }
+  }
+
+  /**
+   * Handles a non-dragging primary click/tap on the 3D canvas:
+   * 1. Drops a 3D comment pin if `isCommentPinMode()` is armed,
+   * 2. Focuses/selects a dollhouse or neighbor room if hit,
+   * 3. Otherwise selects a room feature target (`FeaturePopupView`).
+   * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   */
+  handlePrimaryCanvasTap(clientX, clientY) {
+    if (this.isCommentPinMode() && this.onPickCommentSpot) {
+      const pick = this.pickCommentSpotAt(clientX, clientY);
+      this.onPickCommentSpot(pick);
+      return;
+    }
+    const hitRoomId = this.pickDollhouseRoomAt(clientX, clientY);
+    if (hitRoomId && this.onSelectDollhouseRoom) {
+      this.onSelectDollhouseRoom(hitRoomId);
+      return;
+    }
+    if (this.onSelectFeature) {
+      const feature = this.pickFeatureTargetAt(clientX, clientY);
+      this.onSelectFeature(feature, clientX, clientY);
+    }
+  }
+
+  /**
+   * Raycasts `multiRoomGroup` to find a clicked dollhouse or neighbor ghost room.
+   * @private
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {string | null}
+   */
+  pickDollhouseRoomAt(clientX, clientY) {
+    if (!this.multiRoomGroup || !this.multiRoomGroup.visible) {
+      return null;
+    }
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return null;
+    }
+    this.updatePointerAt(clientX, clientY);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(this.multiRoomGroup.children, true);
+    for (const hit of hits) {
+      const roomId = findDollhouseRoomId(hit.object, this.multiRoomGroup);
+      if (roomId) {
+        return roomId;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * @private
+   * @returns {{ targetKind: import('../domain/enums.js').CommentTargetKindValue, targetId: string | null, label: string, worldPoint: THREE.Vector3, roomId: string | null } | null}
+   */
+  pickFurnitureCommentSpot() {
+    if (!this.furnitureGroup.visible) {
+      return null;
+    }
+    const fHits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
+    if (fHits.length === 0) {
+      return null;
+    }
+    let obj = fHits[0].object;
+    while (obj.parent && obj.parent !== this.furnitureGroup) {
+      obj = obj.parent;
+    }
+    return {
+      targetKind: CommentTargetKind.FURNITURE,
+      targetId: typeof obj.userData.itemId === 'string' ? obj.userData.itemId : null,
+      label: typeof obj.userData.itemName === 'string' ? obj.userData.itemName : 'Furniture',
+      worldPoint: fHits[0].point.clone(),
+      roomId: null,
+    };
+  }
+
+  /**
+   * @private
+   * @returns {{ targetKind: import('../domain/enums.js').CommentTargetKindValue, targetId: string | null, label: string, worldPoint: THREE.Vector3, roomId: string | null } | null}
+   */
+  pickRoomArchitectureCommentSpot() {
+    if (!this.roomGroup || !this.roomGroup.visible) {
+      return null;
+    }
+    const rHits = this.raycaster.intersectObjects(this.roomGroup.children, true);
+    for (const hit of rHits) {
+      if (!hit.object.visible) {
+        continue;
+      }
+      const matched = this.findRoomContextTarget(hit.object);
+      if (matched?.featureId) {
+        const isWall = matched.featureId.startsWith('wall_');
+        return {
+          targetKind: isWall ? CommentTargetKind.WALL : CommentTargetKind.WALL_FEATURE,
+          targetId: matched.featureId,
+          label: matched.label ?? matched.featureId,
+          worldPoint: hit.point.clone(),
+          roomId: null,
+        };
+      }
+      return {
+        targetKind: CommentTargetKind.POINT_3D,
+        targetId: null,
+        label: '3D Floor Spot',
+        worldPoint: hit.point.clone(),
+        roomId: null,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Raycasts furniture, room architecture, multi-room dollhouse meshes, or the floor plane
+   * to produce a precise 3D spatial comment anchor.
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {{ targetKind: import('../domain/enums.js').CommentTargetKindValue, targetId: string | null, label: string, worldPoint: THREE.Vector3, roomId: string | null }}
+   */
+  pickCommentSpotAt(clientX, clientY) {
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      this.updatePointerAt(clientX, clientY);
+    } else {
+      this.pointer.set(0, 0);
+    }
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+
+    const furnitureHit = this.pickFurnitureCommentSpot();
+    if (furnitureHit) {
+      return furnitureHit;
+    }
+    const roomHit = this.pickRoomArchitectureCommentSpot();
+    if (roomHit) {
+      return roomHit;
+    }
+    if (this.multiRoomGroup && this.multiRoomGroup.visible) {
+      const mHits = this.raycaster.intersectObjects(this.multiRoomGroup.children, true);
+      if (mHits.length > 0) {
+        const roomId = findDollhouseRoomId(mHits[0].object, this.multiRoomGroup);
+        return {
+          targetKind: CommentTargetKind.POINT_3D,
+          targetId: roomId,
+          label: '3D Dollhouse Spot',
+          worldPoint: mHits[0].point.clone(),
+          roomId,
+        };
+      }
+    }
+
+    const floorPt = new THREE.Vector3(48, 0, 72);
+    this.raycaster.ray.intersectPlane(this.dragPlane, floorPt);
+    return {
+      targetKind: CommentTargetKind.POINT_3D,
+      targetId: null,
+      label: '3D Room Spot',
+      worldPoint: floorPt,
+      roomId: null,
+    };
   }
 
   /**

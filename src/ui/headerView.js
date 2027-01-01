@@ -1,5 +1,6 @@
 import { SheetDetent, StatusTone, StoreEvent } from '../domain/enums.js';
 import { clamp, formatDecimalFeet } from '../domain/geometryMath.js';
+import { MAX_HOUSE_IMPORT_BYTES } from '../domain/houseModel.js';
 import {
   MAX_IMPORT_BYTES,
   parseAndValidateLayout,
@@ -102,6 +103,7 @@ function getBackgroundLandmarks() {
   const candidates = [
     document.querySelector('main'),
     document.querySelector('header'),
+    document.getElementById('house-navigator-bar'),
     document.getElementById('selected-floating'),
   ];
   return candidates.filter((el) => el instanceof HTMLElement);
@@ -116,11 +118,13 @@ export class HeaderView {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {import('../state/houseStore.js').HouseStore} [options.houseStore]
    * @param {(preset: string) => void} options.onCameraPreset
    * @param {() => void} [options.onLaunchAndroidScan]
    */
-  constructor({ store, onCameraPreset, onLaunchAndroidScan }) {
+  constructor({ store, houseStore, onCameraPreset, onLaunchAndroidScan }) {
     this.store = store;
+    this.houseStore = houseStore ?? null;
     this.onCameraPreset = onCameraPreset;
     this.onLaunchAndroidScan = onLaunchAndroidScan ?? null;
     /** @type {Array<() => void>} */
@@ -332,7 +336,11 @@ export class HeaderView {
       const lengthLabel = formatDecimalFeet(cfg.length);
       const clockLabel = this.store.getClockTimeLabel();
       const timeSuffix = clockLabel ? ` • ${clockLabel}` : '';
-      summaryEl.textContent = `${widthLabel} × ${lengthLabel} • Knee ${formatDecimalFeet(knee)} / Ceil ${formatDecimalFeet(cfg.ceilingH)}${timeSuffix}`;
+      const hasMultiRooms =
+        this.houseStore !== null &&
+        (this.houseStore.getRooms().length > 1 || this.houseStore.getFloors().length > 1);
+      const roomPrefix = hasMultiRooms ? `${this.houseStore?.getActiveRoom().name} • ` : '';
+      summaryEl.textContent = `${roomPrefix}${widthLabel} × ${lengthLabel} • Knee ${formatDecimalFeet(knee)} / Ceil ${formatDecimalFeet(cfg.ceilingH)}${timeSuffix}`;
       document.title = `3D Bedroom Layout Planner (${widthLabel} × ${lengthLabel})`;
     };
 
@@ -412,6 +420,7 @@ export class HeaderView {
       () => compactMedia?.removeEventListener('change', onMediaChange),
       () => mobileSheetMedia?.removeEventListener('change', onMediaChange),
       this.store.subscribe(StoreEvent.ROOM_CHANGED, updateSummary),
+      this.store.subscribe(StoreEvent.HOUSE_CHANGED, updateSummary),
       this.store.subscribe(StoreEvent.CLOCK_CHANGED, updateSummary),
       this.store.subscribe(StoreEvent.READ_ONLY_CHANGED, syncReadOnlyControls)
     );
@@ -570,6 +579,15 @@ export class HeaderView {
   }
 
   /**
+   * Opens the editor drawer / mobile bottom sheet (defaulting to non-modal `HALF` detent on mobile).
+   */
+  openDrawer() {
+    if (this.setSidebarOpenFn) {
+      this.setSidebarOpenFn(true);
+    }
+  }
+
+  /**
    * Closes the editor drawer when running in compact overlay mode.
    */
   closeDrawerIfCompact() {
@@ -582,7 +600,9 @@ export class HeaderView {
    * @private
    */
   exportJson() {
-    const json = serializeLayout(this.store.getRoomConfig(), this.store.getFurnitureItems());
+    const json = this.houseStore
+      ? this.houseStore.exportHouseJson()
+      : serializeLayout(this.store.getRoomConfig(), this.store.getFurnitureItems());
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -607,14 +627,24 @@ export class HeaderView {
       return;
     }
 
-    if (file.size > MAX_IMPORT_BYTES) {
-      this.store.setStatusMessage('Layout file exceeds the 1 MB size limit.', StatusTone.ERROR);
+    const byteLimit = this.houseStore ? MAX_HOUSE_IMPORT_BYTES : MAX_IMPORT_BYTES;
+    if (file.size > byteLimit) {
+      this.store.setStatusMessage(
+        this.houseStore
+          ? 'House layout file exceeds the 4 MB size limit.'
+          : 'Layout file exceeds the 1 MB size limit.',
+        StatusTone.ERROR
+      );
       return;
     }
 
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
+      if (this.houseStore) {
+        this.houseStore.importHouseJson(content);
+        return;
+      }
       const result = parseAndValidateLayout(content);
       if (!result.ok) {
         this.store.setStatusMessage(result.error, StatusTone.ERROR);

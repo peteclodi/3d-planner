@@ -28,6 +28,7 @@ export const SidebarTab = Object.freeze({
   FURNITURE: 'furniture',
   ROOM: 'room',
   FEATURES: 'features',
+  COMMENTS: 'comments',
 });
 
 export const SheetDetent = Object.freeze({
@@ -54,6 +55,8 @@ export const StoreEvent = Object.freeze({
   STATUS_MESSAGE: 'status_message',
   CLOCK_CHANGED: 'clock_changed',
   READ_ONLY_CHANGED: 'read_only_changed',
+  HOUSE_CHANGED: 'house_changed',
+  COMMENTS_CHANGED: 'comments_changed',
 });
 
 export const StatusTone = Object.freeze({
@@ -169,6 +172,44 @@ export const SyncStatus = Object.freeze({
   ERROR: 'error',
 });
 
+export const RoomType = Object.freeze({
+  BEDROOM: 'bedroom',
+  PRIMARY_BEDROOM: 'primary_bedroom',
+  LIVING_ROOM: 'living_room',
+  KITCHEN: 'kitchen',
+  DINING_ROOM: 'dining_room',
+  BATHROOM: 'bathroom',
+  HALLWAY: 'hallway',
+  OFFICE: 'office',
+  CLOSET: 'closet',
+  CUSTOM: 'custom',
+});
+
+export const CeilingMode = Object.freeze({
+  FLAT: 'flat',
+  KNEE_WALL_SLOPE: 'knee_wall_slope',
+  GABLE: 'gable',
+});
+
+export const HouseViewMode = Object.freeze({
+  FOCUSED_ROOM: 'focused_room',
+  FLOOR_DOLLHOUSE: 'floor_dollhouse',
+  HOUSE_STACK: 'house_stack',
+});
+
+export const CommentTargetKind = Object.freeze({
+  POINT_3D: 'point_3d',
+  FURNITURE: 'furniture',
+  WALL_FEATURE: 'wall_feature',
+  WALL: 'wall',
+  ROOM: 'room',
+});
+
+export const CommentStatus = Object.freeze({
+  OPEN: 'open',
+  RESOLVED: 'resolved',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
@@ -191,3 +232,8 @@ export const SyncStatus = Object.freeze({
 /** @typedef {typeof HouseRole[keyof typeof HouseRole]} HouseRoleValue */
 /** @typedef {typeof AuthStatus[keyof typeof AuthStatus]} AuthStatusValue */
 /** @typedef {typeof SyncStatus[keyof typeof SyncStatus]} SyncStatusValue */
+/** @typedef {typeof RoomType[keyof typeof RoomType]} RoomTypeValue */
+/** @typedef {typeof CeilingMode[keyof typeof CeilingMode]} CeilingModeValue */
+/** @typedef {typeof HouseViewMode[keyof typeof HouseViewMode]} HouseViewModeValue */
+/** @typedef {typeof CommentTargetKind[keyof typeof CommentTargetKind]} CommentTargetKindValue */
+/** @typedef {typeof CommentStatus[keyof typeof CommentStatus]} CommentStatusValue */

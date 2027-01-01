@@ -10,30 +10,36 @@ import {
 } from './domain/androidHandoffModel.js';
 import { ClearanceEvaluator } from './domain/clearanceRules.js';
 import { DetectedDevice, detectUserDevice } from './domain/downloadsModel.js';
-import { CameraPreset, StatusTone, StoreEvent } from './domain/enums.js';
+import { CameraPreset, HouseViewMode, SidebarTab, StatusTone, StoreEvent } from './domain/enums.js';
 import { computeRoomDoorOpenAngles } from './domain/geometryMath.js';
 import { AppClock } from './domain/roomClock.js';
 import { DEFAULT_ROOM_CONFIG } from './domain/roomConfig.js';
+import { localToFloorPoint } from './domain/roomPolygonMath.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
 import { CloudSyncController } from './integrations/cloudHouseRepository.js';
 import { WebUpdateController, WebUpdateState } from './integrations/webUpdateController.js';
 import { CameraController } from './scene/cameraController.js';
 import { disposeObject3D } from './scene/disposeUtils.js';
 import { DragInteractionController } from './scene/dragInteractionController.js';
+import { FloorSceneCoordinator } from './scene/floorSceneCoordinator.js';
 import { FurnitureMeshRegistry } from './scene/furnitureMeshRegistry.js';
 import { RoomBuilder } from './scene/roomBuilder.js';
 import { ScanGhostOverlay } from './scene/scanGhostOverlay.js';
 import { SceneManager } from './scene/sceneManager.js';
 import { TextureProvider } from './scene/textureProvider.js';
 import { WallCutawayController } from './scene/wallCutawayController.js';
+import { HouseStore } from './state/houseStore.js';
 import { PlannerStore } from './state/plannerStore.js';
 import { AccountMenuView } from './ui/accountMenuView.js';
+import { CommentsOverlayView } from './ui/commentsOverlayView.js';
+import { CommentsPanelView } from './ui/commentsPanelView.js';
 import { ContextMenuView } from './ui/contextMenuView.js';
 import { DimensionLabelsView } from './ui/dimensionLabelsView.js';
 import { mustGetElement } from './ui/domUtils.js';
 import { FeaturePopupView } from './ui/featurePopupView.js';
 import { HeaderView } from './ui/headerView.js';
 import { HelpPopoverView } from './ui/helpPopoverView.js';
+import { HouseNavigatorView } from './ui/houseNavigatorView.js';
 import { ScanImportModalView } from './ui/scanImportModalView.js';
 import { SelectionBarView } from './ui/selectionBarView.js';
 import { ShareHouseModalView } from './ui/shareHouseModalView.js';
@@ -89,7 +95,21 @@ function getSafeStorage() {
 }
 
 /**
- * Composition root wiring domain services, state store, Three.js scene,
+ * Captures the current Three.js camera pose as a `CommentCameraBookmark` tuple.
+ * @param {import('three').PerspectiveCamera} camera
+ * @param {import('three/addons/controls/OrbitControls.js').OrbitControls} controls
+ * @returns {import('./domain/commentModel.js').CommentCameraBookmark}
+ */
+function captureCameraBookmark(camera, controls) {
+  const round = (/** @type {number} */ v) => Math.round(v * 10) / 10;
+  return {
+    pos: [round(camera.position.x), round(camera.position.y), round(camera.position.z)],
+    target: [round(controls.target.x), round(controls.target.y), round(controls.target.z)],
+  };
+}
+
+/**
+ * Composition root wiring domain services, state stores, Three.js scene,
  * and UI views together via explicit dependency injection.
  */
 function bootstrap() {
@@ -98,9 +118,11 @@ function bootstrap() {
   // Domain & State
   const clearanceEvaluator = new ClearanceEvaluator();
   const store = new PlannerStore(clearanceEvaluator);
+  const houseStore = new HouseStore(store);
   const appClock = new AppClock();
   const cloudSync = new CloudSyncController({
     store,
+    houseStore,
     onAfterSignOut: () => {
       const hasTestHook = Boolean(
         /** @type {{ __3D_PLANNER_TEST_CLOUD_REPO__?: unknown }} */ (globalThis)
@@ -135,6 +157,16 @@ function bootstrap() {
     textureProvider
   );
   const furnitureRegistry = new FurnitureMeshRegistry();
+  const floorSceneCoordinator = new FloorSceneCoordinator({
+    scene: sceneManager.scene,
+    singleRoomGroup: sceneManager.roomGroup,
+    singleFurnitureGroup: sceneManager.furnitureGroup,
+    singleHelpersGroup: sceneManager.helpersGroup,
+    furnitureRegistry,
+    textureProvider,
+    houseStore,
+    plannerStore: store,
+  });
   const cutawayController = new WallCutawayController();
   const scanGhostOverlay = new ScanGhostOverlay(sceneManager.scene);
 
@@ -152,6 +184,10 @@ function bootstrap() {
     if (!dragController) {
       return;
     }
+    if (houseStore.getViewMode() !== HouseViewMode.FOCUSED_ROOM) {
+      dragController.setSelectionObject(null);
+      return;
+    }
     const selected = store.getSelectedItem();
     const entry = selected ? meshEntries.get(selected.id) : undefined;
     if (entry) {
@@ -164,6 +200,23 @@ function bootstrap() {
     dragController.setSelectionObject(featureObj ?? null);
   };
 
+  const openCommentComposerFromPick = (
+    /** @type {{ targetKind: import('./domain/enums.js').CommentTargetKindValue, targetId: string | null, label: string, worldPoint: import('three').Vector3, roomId: string | null }} */ pick
+  ) => {
+    const targetRoomId = pick.roomId ?? houseStore.getActiveRoomId();
+    const room = houseStore.getRoomById(targetRoomId) ?? houseStore.getActiveRoom();
+    const anchorPosIn = floorSceneCoordinator.worldPointToRoomLocal(pick.worldPoint, room.id);
+    houseStore.setPendingCommentDraft({
+      floorId: room.floorId,
+      roomId: room.id,
+      targetKind: pick.targetKind,
+      targetId: pick.targetId,
+      targetLabel: pick.label,
+      anchorPosIn,
+      cameraBookmark: captureCameraBookmark(sceneManager.camera, sceneManager.controls),
+    });
+  };
+
   const featurePopupView = new FeaturePopupView({
     store,
     onActiveFeatureChange: () => syncSelectionBox(),
@@ -173,6 +226,13 @@ function bootstrap() {
     onConfigureFeature: (featureId) => {
       store.selectItem(null);
       featurePopupView.open(featureId);
+    },
+    onAddComment: (_target, clientX, clientY) => {
+      if (!dragController) {
+        return;
+      }
+      const pick = dragController.pickCommentSpotAt(clientX, clientY);
+      openCommentComposerFromPick(pick);
     },
   });
   const dimensionLabelsView = new DimensionLabelsView({
@@ -187,11 +247,13 @@ function bootstrap() {
       return;
     }
     const cloudIds = cloudSync.getActiveHandoffIds();
+    const activeRoom = houseStore.getActiveRoom();
     const context = createScanHandoffContext(
       {
         houseId: cloudIds.houseId,
         floorId: cloudIds.floorId,
         roomId: cloudIds.roomId,
+        roomName: activeRoom.name,
         returnOrigin: window.location.origin,
         returnPath: window.location.pathname || '/',
       },
@@ -207,9 +269,25 @@ function bootstrap() {
     scanImportModalRef?.openForDesktopScanHandoff(buildDownloadsHandoffPath(context));
   };
 
+  const frameActiveViewMode = (
+    /** @type {import('./domain/enums.js').HouseViewModeValue} */ mode
+  ) => {
+    if (mode === HouseViewMode.FOCUSED_ROOM) {
+      cameraController.applyPreset(CameraPreset.PERSPECTIVE, store.getRoomConfig());
+      return;
+    }
+    cameraController.frameWorldBounds(floorSceneCoordinator.getWorldBounds());
+  };
+
   const headerView = new HeaderView({
     store,
-    onCameraPreset: (preset) => cameraController.applyPreset(preset, store.getRoomConfig()),
+    houseStore,
+    onCameraPreset: (preset) => {
+      if (houseStore.getViewMode() !== HouseViewMode.FOCUSED_ROOM) {
+        houseStore.setViewMode(HouseViewMode.FOCUSED_ROOM);
+      }
+      cameraController.applyPreset(preset, store.getRoomConfig());
+    },
     onLaunchAndroidScan: launchAndroidRoomScan,
   });
   const sidebarView = new SidebarView({
@@ -223,6 +301,68 @@ function bootstrap() {
       }
     },
   });
+
+  const openCommentsDrawerTab = () => {
+    headerView.openDrawer();
+    sidebarView.activateTab(SidebarTab.COMMENTS, false);
+  };
+
+  const houseNavigatorView = new HouseNavigatorView({
+    store,
+    houseStore,
+    onViewModeChanged: (mode) => frameActiveViewMode(mode),
+    onOpenCommentsTab: openCommentsDrawerTab,
+  });
+  const commentsOverlayView = new CommentsOverlayView({
+    camera: sceneManager.camera,
+    viewportElement: canvasContainer,
+    store,
+    houseStore,
+    floorSceneCoordinator,
+    onSelectThread: () => openCommentsDrawerTab(),
+  });
+  const commentsPanelView = new CommentsPanelView({
+    store,
+    houseStore,
+    onArmPinFromPanel: () => headerView.closeDrawerIfCompact(),
+    onFocusCommentIn3D: (comment) => {
+      houseStore.selectRoom(comment.roomId);
+      if (comment.cameraBookmark) {
+        if (houseStore.getViewMode() === HouseViewMode.FOCUSED_ROOM) {
+          cameraController.flyToBookmark(comment.cameraBookmark);
+        } else {
+          const room = houseStore.getRoomById(comment.roomId);
+          const floor = room ? houseStore.getFloorById(room.floorId) : null;
+          const yBase =
+            houseStore.getViewMode() === HouseViewMode.HOUSE_STACK ? (floor?.elevationIn ?? 0) : 0;
+          if (room && comment.anchorPosIn) {
+            const fp = localToFloorPoint(
+              { x: comment.anchorPosIn.x, z: comment.anchorPosIn.z },
+              room.floorTransform
+            );
+            cameraController.flyToBookmark({
+              pos: [fp.x + 95, yBase + comment.anchorPosIn.y + 85, fp.z + 95],
+              target: [fp.x, yBase + comment.anchorPosIn.y, fp.z],
+            });
+          }
+        }
+      } else if (comment.anchorPosIn) {
+        const a = comment.anchorPosIn;
+        houseStore.setViewMode(HouseViewMode.FOCUSED_ROOM);
+        cameraController.flyToBookmark({
+          pos: [a.x + 80, a.y + 70, a.z + 80],
+          target: [a.x, a.y, a.z],
+        });
+      }
+      if (
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 640px)').matches
+      ) {
+        headerView.closeDrawerIfCompact();
+      }
+    },
+  });
+
   const selectionBarView = new SelectionBarView({ store });
   const helpPopoverView = new HelpPopoverView();
   const scanImportModalView = new ScanImportModalView({
@@ -286,7 +426,20 @@ function bootstrap() {
     controls: sceneManager.controls,
     furnitureGroup: sceneManager.furnitureGroup,
     roomGroup: sceneManager.roomGroup,
-    canDragFurniture: () => !store.isReadOnly(),
+    multiRoomGroup: floorSceneCoordinator.multiRoomGroup,
+    canDragFurniture: () =>
+      !store.isReadOnly() && houseStore.getViewMode() === HouseViewMode.FOCUSED_ROOM,
+    isCommentPinMode: () => houseStore.isCommentPinModeArmed(),
+    onPickCommentSpot: openCommentComposerFromPick,
+    onSelectDollhouseRoom: (roomId) => {
+      featurePopupView.close();
+      houseStore.selectRoom(roomId, { switchToFocused: true });
+      frameActiveViewMode(HouseViewMode.FOCUSED_ROOM);
+      const room = houseStore.getRoomById(roomId);
+      if (room) {
+        store.setStatusMessage(`Focused ${room.name}.`, StatusTone.INFO);
+      }
+    },
     onSelect: (itemId) => {
       if (itemId) {
         featurePopupView.close();
@@ -306,6 +459,22 @@ function bootstrap() {
     },
   });
 
+  const syncDimensionAnchors = () => {
+    const extra = floorSceneCoordinator.getExtraDimensionAnchors();
+    if (houseStore.getViewMode() === HouseViewMode.FOCUSED_ROOM && currentRoom) {
+      dimensionLabelsView.setAnchors([...currentRoom.dimensionAnchors, ...extra]);
+    } else {
+      dimensionLabelsView.setAnchors(extra);
+    }
+  };
+
+  const syncMultiRoomScene = () => {
+    floorSceneCoordinator.rebuild();
+    syncDimensionAnchors();
+    syncSelectionBox();
+    commentsOverlayView.updatePositions();
+  };
+
   const applyHelperVisibility = () => {
     if (!currentRoom) {
       return;
@@ -322,6 +491,10 @@ function bootstrap() {
       currentRoom.wallMeshes.slope.visible = helpers.showCeiling;
     }
     dimensionLabelsView.setVisible(helpers.showLabels);
+    if (houseStore.getViewMode() !== HouseViewMode.FOCUSED_ROOM) {
+      floorSceneCoordinator.rebuild();
+      syncDimensionAnchors();
+    }
   };
 
   const syncDoorAngles = () => {
@@ -345,7 +518,8 @@ function bootstrap() {
       store.getFurnitureItems()
     );
     currentRoom.wallClock?.setTime(appClock.getCurrentTime());
-    dimensionLabelsView.setAnchors(currentRoom.dimensionAnchors);
+    floorSceneCoordinator.rebuild();
+    syncDimensionAnchors();
     applyHelperVisibility();
     syncSelectionBox();
   };
@@ -361,7 +535,6 @@ function bootstrap() {
     const items = store.getFurnitureItems();
     const activeIds = new Set(items.map((item) => item.id));
 
-    // Remove deleted meshes and dispose GPU resources
     for (const [id, entry] of meshEntries.entries()) {
       if (!activeIds.has(id)) {
         sceneManager.furnitureGroup.remove(entry.group);
@@ -370,7 +543,6 @@ function bootstrap() {
       }
     }
 
-    // Add new meshes or update existing ones
     for (const item of items) {
       const signature = getMeshSignature(item);
       const existing = meshEntries.get(item.id);
@@ -401,6 +573,7 @@ function bootstrap() {
     store.subscribe(StoreEvent.HELPERS_CHANGED, applyHelperVisibility),
     store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes),
     store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox),
+    houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncMultiRoomScene),
   ];
 
   // Mount UI Views
@@ -409,6 +582,9 @@ function bootstrap() {
   dimensionLabelsView.mount();
   headerView.mount();
   sidebarView.mount();
+  houseNavigatorView.mount();
+  commentsOverlayView.mount();
+  commentsPanelView.mount();
   selectionBarView.mount();
   helpPopoverView.mount();
   scanImportModalView.mount();
@@ -428,6 +604,12 @@ function bootstrap() {
   // Inbound return deep-link from Android (`/?handoffCode=AB3K7M&roomId=...`)
   const inboundReturn = parseInboundReturnSearch(window.location.search);
   if (inboundReturn) {
+    if (inboundReturn.floorId || inboundReturn.roomId) {
+      houseStore.setPreferredNavigationTarget({
+        floorId: inboundReturn.floorId,
+        roomId: inboundReturn.roomId,
+      });
+    }
     const cleanUrl = buildCleanUrlWithoutHandoffCode(
       window.location.pathname,
       window.location.search,
@@ -463,7 +645,7 @@ function bootstrap() {
 
   // Per-frame updates
   sceneManager.registerFrameCallback((elapsedSeconds) => {
-    if (currentRoom) {
+    if (currentRoom && houseStore.getViewMode() === HouseViewMode.FOCUSED_ROOM) {
       cutawayController.update(
         sceneManager.camera,
         currentRoom.wallMeshes,
@@ -474,6 +656,7 @@ function bootstrap() {
       currentRoom.wallClock?.setTime(appClock.getCurrentTime());
     }
     dimensionLabelsView.updatePositions();
+    commentsOverlayView.updatePositions();
   });
 
   sceneManager.start();
@@ -495,17 +678,22 @@ function bootstrap() {
     dimensionLabelsView.destroy();
     headerView.destroy();
     sidebarView.destroy();
+    houseNavigatorView.destroy();
+    commentsOverlayView.destroy();
+    commentsPanelView.destroy();
     selectionBarView.destroy();
     helpPopoverView.destroy();
     scanImportModalView.destroy();
     shareHouseModalView.destroy();
     accountMenuView.destroy();
     cloudSync.destroy();
+    houseStore.destroy();
     themeSwitcherView.destroy();
     warningBannerView.destroy();
     updateReloadBtn?.removeEventListener('click', onReloadUpdate);
     webUpdater.destroy();
     scanGhostOverlay.dispose();
+    floorSceneCoordinator.destroy();
 
     const sharedTextures = textureProvider.getSharedTextures();
     for (const entry of meshEntries.values()) {

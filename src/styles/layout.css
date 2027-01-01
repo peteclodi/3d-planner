@@ -20,6 +20,18 @@
   z-index: var(--z-labels);
 }
 
+.comments-overlay-container {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: calc(var(--z-labels) + 2);
+}
+
+.comments-overlay-container[hidden] {
+  display: none;
+}
+
 .top-bar {
   position: fixed;
   top: max(0.75rem, env(safe-area-inset-top));
@@ -86,17 +98,54 @@
   max-inline-size: 100%;
 }
 
-.viewer-readonly-banner {
+.canvas-top-hud {
   position: fixed;
-  top: max(6.75rem, calc(6.25rem + env(safe-area-inset-top)));
-  left: 50%;
-  transform: translateX(-50%);
+  top: max(6.5rem, calc(6rem + env(safe-area-inset-top)));
+  left: max(0.75rem, env(safe-area-inset-left));
+  right: max(0.75rem, env(safe-area-inset-right));
   z-index: calc(var(--z-ui) + 1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
   pointer-events: none;
-  max-inline-size: calc(100dvw - 2rem);
 }
 
-.viewer-readonly-banner[hidden] {
+.house-nav-bar {
+  display: flex;
+  align-items: center;
+  max-inline-size: 100%;
+  padding: 0.25rem 0.375rem;
+  border-radius: var(--radius-lg);
+  pointer-events: auto;
+}
+
+.house-nav-scroll {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  white-space: nowrap;
+}
+
+.house-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.viewer-readonly-banner,
+.comment-pin-banner {
+  pointer-events: none;
+  max-inline-size: calc(100dvw - 1.5rem);
+}
+
+.viewer-readonly-banner[hidden],
+.comment-pin-banner[hidden] {
   display: none;
 }
 
@@ -185,14 +234,15 @@
     align-self: start;
   }
 
-  .viewer-readonly-banner {
+  .canvas-top-hud {
     position: relative;
     top: auto;
     left: auto;
-    transform: none;
+    right: auto;
     grid-row: 2;
     grid-column: 1;
     place-self: start center;
+    max-inline-size: 100%;
   }
 
   .sidebar {
@@ -364,8 +414,20 @@
     max-inline-size: 7.75rem;
   }
 
+  .canvas-top-hud {
+    top: max(5.625rem, calc(5.25rem + env(safe-area-inset-top)));
+    left: max(0.5rem, env(safe-area-inset-left));
+    right: max(0.5rem, env(safe-area-inset-right));
+    gap: 0.25rem;
+  }
+
+  .house-nav-bar {
+    width: 100%;
+    padding: 0.1875rem 0.25rem;
+    border-radius: var(--radius-md);
+  }
+
   .viewer-readonly-banner {
-    top: max(6.25rem, calc(5.875rem + env(safe-area-inset-top)));
     max-inline-size: calc(100dvw - 1rem);
     white-space: nowrap;
   }

@@ -10,8 +10,10 @@ import com.threedplanner.roomscanner.auth.maskEmailForDisplay
 import com.threedplanner.roomscanner.auth.sanitizeAuthDisplayName
 import com.threedplanner.roomscanner.data.CapturedWallFrame
 import com.threedplanner.roomscanner.data.FirestoreHousePayloads
+import com.threedplanner.roomscanner.data.FloorSummary
 import com.threedplanner.roomscanner.data.HouseSummary
 import com.threedplanner.roomscanner.data.HouseSyncRepository
+import com.threedplanner.roomscanner.data.RoomSummary
 import com.threedplanner.roomscanner.data.RoomVisionApi
 import com.threedplanner.roomscanner.data.UploadedScanRecord
 import com.threedplanner.roomscanner.model.CameraIntrinsicsDto
@@ -27,6 +29,7 @@ import com.threedplanner.roomscanner.model.SolvedFeature
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
 import com.threedplanner.roomscanner.model.WallSolveMetadata
+import com.threedplanner.roomscanner.security.DeepLinkContract
 import com.threedplanner.roomscanner.ui.WallScanViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -213,6 +216,355 @@ class AuthAndHouseSyncTest {
     assertEquals("floor-main", parsedSummary.defaultFloorId)
   }
 
+  private fun sampleCapture(): SynchronizedArCapture = SynchronizedArCapture(
+    frame = CapturedWallFrame(rgbJpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte())),
+    intrinsics = CameraIntrinsicsDto(1000.0, 1000.0, 640.0, 360.0, 1280, 720),
+    cameraPose = CameraPoseDto(
+      position = listOf(0.0, 1.0, 2.0),
+      rotationQuaternion = listOf(0.0, 0.0, 0.0, 1.0),
+      gravityInCamera = listOf(0.0, -1.0, 0.0),
+      pitchDeg = 0.0,
+      rollDeg = 0.0,
+    ),
+    wallCornerPixels = listOf(
+      Point2DDto(10.0, 10.0),
+      Point2DDto(1200.0, 10.0),
+      Point2DDto(1200.0, 700.0),
+      Point2DDto(10.0, 700.0),
+    ),
+    depthCoverageRatio = 0.75,
+    sourceMode = ScanSourceMode.ARCORE_DEPTH_FUSED,
+    deviceModel = "Google Pixel 10a",
+  )
+
+  private val editorHouse = HouseSummary("house_a", "Family House", HouseRole.EDITOR, defaultFloorId = "f1")
+  private val multiFloors = mapOf(
+    "house_a" to listOf(
+      FloorSummary("f2", "Upper Floor", 2, 96.0),
+      FloorSummary("f1", "Main Floor", 1, 96.0),
+      FloorSummary("f0", "Basement", 0, 90.0),
+    ),
+  )
+  private val multiRooms = mapOf(
+    "house_a" to listOf(
+      RoomSummary("r1", "f1", "Kitchen", "kitchen", 100.0, 150.0, 96.0, null),
+      RoomSummary("r1b", "f1", "Living Room", "living_room", 130.0, 200.0, 96.0, null),
+      RoomSummary("r2", "f2", "Attic Bedroom", "bedroom", 110.0, 160.0, 100.0, 50.0),
+      RoomSummary("r0", "f0", "Rec Room", "custom", null, null, null, null),
+    ),
+  )
+
+  private fun newMultiRoomVm(
+    fakeSync: FakeHouseSyncRepository,
+  ): WallScanViewModel =
+    WallScanViewModel(
+      apiClient = StubVisionApi(),
+      authRepository = FakeAuthRepository(AuthUserSummary("uid_editor", "Editor", "e***@gmail.com")),
+      houseSyncRepository = fakeSync,
+    )
+
+  @Test
+  fun floorAndRoomPayloads_matchFirestoreRulesWhitelistsAndCaps() {
+    val ts = "SERVER_TS"
+    val floorDoc = FirestoreHousePayloads.buildFloorDoc(
+      name = "Basement",
+      levelIndex = 0,
+      defaultCeilingHeightIn = 90.0,
+      serverTimestamp = ts,
+    )
+    assertEquals(FirestoreHousePayloads.ALLOWED_FLOOR_KEYS, floorDoc.keys)
+    assertEquals("Basement", floorDoc["name"])
+    assertEquals(0, floorDoc["levelIndex"])
+    assertEquals(-100.0, floorDoc["elevationIn"])
+    assertEquals(90.0, floorDoc["defaultCeilingHeightIn"])
+    assertEquals(10.0, floorDoc["floorThicknessIn"])
+    assertEquals(emptyList<Any>(), floorDoc["openings"])
+
+    val clamped = FirestoreHousePayloads.buildFloorDoc("x".repeat(200), 99, 9999.0, ts)
+    assertEquals(80, (clamped["name"] as String).length)
+    assertEquals(20, clamped["levelIndex"])
+    assertEquals(360.0, clamped["defaultCeilingHeightIn"])
+
+    val dims = RoomDimsIn(width = 120.0, length = 144.0, ceilingH = 96.0, kneeWallH = 60.0)
+    val roomDoc = FirestoreHousePayloads.buildNewRoomDoc(
+      uid = "uid_editor",
+      floorId = "f1",
+      name = "Guest Bedroom",
+      roomType = "bedroom",
+      dims = dims,
+      serverTimestamp = ts,
+    )
+    assertEquals(FirestoreHousePayloads.ALLOWED_NEW_ROOM_KEYS, roomDoc.keys)
+    assertTrue(FirestoreHousePayloads.ALLOWED_NEW_ROOM_KEYS.containsAll(FirestoreHousePayloads.ALLOWED_ROOM_KEYS))
+    assertEquals("f1", roomDoc["floorId"])
+    assertEquals("bedroom", roomDoc["roomType"])
+    assertEquals(emptyList<Any>(), roomDoc["furniture"])
+    assertEquals("uid_editor", roomDoc["updatedByUid"])
+    @Suppress("UNCHECKED_CAST")
+    val legacy = roomDoc["legacyRoomConfig"] as Map<String, Any>
+    assertEquals(setOf("width", "length", "ceilingH", "kneeWallH"), legacy.keys)
+    assertEquals(120.0, legacy["width"])
+    assertEquals(60.0, legacy["kneeWallH"])
+
+    val flat = FirestoreHousePayloads.buildNewRoomDoc(
+      uid = "uid_editor",
+      floorId = "f1",
+      name = "N".repeat(300),
+      roomType = "Living Room!",
+      dims = RoomDimsIn(108.0, 168.0, 96.0),
+      serverTimestamp = ts,
+    )
+    assertEquals(120, (flat["name"] as String).length)
+    assertEquals("livingroom", flat["roomType"])
+    @Suppress("UNCHECKED_CAST")
+    val flatLegacy = flat["legacyRoomConfig"] as Map<String, Any>
+    assertFalse(flatLegacy.containsKey("kneeWallH"))
+  }
+
+  @Test
+  fun writeAccessGuard_blocksViewerAndAllowsOwnerAndEditor() {
+    assertNull(FirestoreHousePayloads.writeAccessError(HouseRole.OWNER, "add floors"))
+    assertNull(FirestoreHousePayloads.writeAccessError(HouseRole.EDITOR, "add rooms"))
+    val blocked = FirestoreHousePayloads.writeAccessError(HouseRole.VIEWER, "add rooms")
+    assertNotNull(blocked)
+    assertTrue(blocked is SecurityException)
+    assertTrue(blocked!!.message!!.contains("Viewer"))
+  }
+
+  @Test
+  fun floorAndRoomSummaries_parseLegacyPerimeterAndMissingDimensions() {
+    val floor = FirestoreHousePayloads.parseFloorSummary(
+      "f9",
+      mapOf("name" to "Upper Floor", "levelIndex" to 2L, "defaultCeilingHeightIn" to 96L),
+    )
+    assertEquals(FloorSummary("f9", "Upper Floor", 2, 96.0), floor)
+    assertNull(FirestoreHousePayloads.parseFloorSummary("bad", mapOf("name" to "No level")))
+
+    val legacyRoom = FirestoreHousePayloads.parseRoomSummary(
+      "r1",
+      mapOf(
+        "floorId" to "f1",
+        "name" to "Primary Bedroom",
+        "roomType" to "primary_bedroom",
+        "legacyRoomConfig" to mapOf(
+          "width" to 132L,
+          "length" to 168.5,
+          "ceilingH" to 96L,
+          "kneeWallH" to 54.0,
+        ),
+      ),
+    )
+    assertNotNull(legacyRoom)
+    assertEquals(132.0, legacyRoom!!.widthIn!!, 1e-9)
+    assertEquals(168.5, legacyRoom.lengthIn!!, 1e-9)
+    assertEquals(54.0, legacyRoom.kneeWallHIn!!, 1e-9)
+    assertTrue(legacyRoom.hasStoredDimensions)
+
+    val perimeterRoom = FirestoreHousePayloads.parseRoomSummary(
+      "r2",
+      mapOf(
+        "floorId" to "f1",
+        "name" to "L Den",
+        "roomType" to "living_room",
+        "perimeter" to mapOf(
+          "vertices" to listOf(
+            mapOf("xIn" to 10L, "zIn" to 20L),
+            mapOf("xIn" to 150.0, "zIn" to 20L),
+            mapOf("xIn" to 150.0, "zIn" to 230L),
+            mapOf("xIn" to 10L, "zIn" to 230L),
+          ),
+        ),
+        "ceilingProfile" to mapOf("ceilingHIn" to 102L, "kneeWallHIn" to 48L),
+      ),
+    )
+    assertEquals(140.0, perimeterRoom!!.widthIn!!, 1e-9)
+    assertEquals(210.0, perimeterRoom.lengthIn!!, 1e-9)
+    assertEquals(102.0, perimeterRoom.ceilingHIn!!, 1e-9)
+    assertEquals(48.0, perimeterRoom.kneeWallHIn!!, 1e-9)
+
+    val noDims = FirestoreHousePayloads.parseRoomSummary(
+      "r3",
+      mapOf("floorId" to "f1", "name" to "Main Room", "roomType" to "bedroom"),
+    )
+    assertFalse(noDims!!.hasStoredDimensions)
+    assertNull(FirestoreHousePayloads.parseRoomSummary("r4", mapOf("name" to "No floor")))
+  }
+
+  @Test
+  fun viewModel_selectsFloorsRoomsAndPrefillsDimensionsUntilWallsAreSolved() = runTest {
+    val fakeSync = FakeHouseSyncRepository(listOf(editorHouse), multiFloors, multiRooms)
+    val vm = newMultiRoomVm(fakeSync)
+    advanceUntilIdle()
+
+    // Floors sorted by level; default floor f1 preselected; two rooms on f1 -> no silent auto-select
+    assertEquals(listOf("f0", "f1", "f2"), vm.uiState.value.floors.map { it.floorId })
+    assertEquals("f1", vm.uiState.value.selectedFloorId)
+    assertNull(vm.uiState.value.selectedRoomId)
+    assertTrue(vm.uiState.value.needsRoomSelection)
+    assertFalse(vm.uiState.value.canUploadScanToSelectedHouse)
+
+    // Manual room selection pre-fills Step 1 perimeter (no walls solved yet)
+    vm.selectRoom("r1b")
+    assertEquals("130", vm.uiState.value.widthInput)
+    assertEquals("200", vm.uiState.value.lengthInput)
+    assertEquals("96", vm.uiState.value.ceilingHInput)
+    assertEquals("", vm.uiState.value.kneeWallHInput)
+    assertFalse(vm.uiState.value.needsRoomSelection)
+
+    // Floor switch moves to the only room on f2 and keeps it selected; knee wall from stored dims
+    vm.selectFloor("f2")
+    assertEquals("f2", vm.uiState.value.selectedFloorId)
+    assertEquals("r2", vm.uiState.value.selectedRoomId)
+    vm.loadSelectedRoomDimensions()
+    assertEquals("110", vm.uiState.value.widthInput)
+    assertEquals("160", vm.uiState.value.lengthInput)
+    assertEquals("100", vm.uiState.value.ceilingHInput)
+    assertEquals("50", vm.uiState.value.kneeWallHInput)
+
+    // Once walls are solved, manual room selection must NOT overwrite captured perimeter inputs
+    vm.proceedToCapture()
+    vm.updateDfmWarmupForTesting(
+      DepthWarmupStatus(coverageRatio = 0.8, validPixelCount = 80, totalRoiPixels = 100, isReady = true),
+    )
+    vm.submitCapturedFrame(sampleCapture())
+    advanceUntilIdle()
+    vm.acceptCurrentWallAndContinue(goToHandoff = true)
+    vm.selectFloor("f1")
+    vm.selectRoom("r1")
+    assertEquals("110", vm.uiState.value.widthInput)
+    assertEquals("r1", vm.uiState.value.selectedRoomId)
+
+    // A room without stored dimensions reports a clear message instead of blanking inputs
+    vm.selectFloor("f0")
+    vm.selectRoom("r0")
+    vm.loadSelectedRoomDimensions()
+    assertEquals("110", vm.uiState.value.widthInput)
+    assertTrue(vm.uiState.value.errorMessage!!.contains("no stored dimensions"))
+  }
+
+  @Test
+  fun deepLink_selectsHouseFloorRoomOnceLoadedAndPreservesLinkedDimensions() = runTest {
+    val fakeSync = FakeHouseSyncRepository(listOf(editorHouse), multiFloors, multiRooms)
+    val vm = newMultiRoomVm(fakeSync)
+
+    // Deep link arrives BEFORE houses/floors/rooms finish loading (cold start via intent)
+    val linkedWithDims = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=house_a&floorId=f2&roomId=r2&roomName=Attic+Bedroom" +
+        "&widthIn=112&lengthIn=164&ceilingHIn=98&kneeWallHIn=52&wallId=south",
+    )!!
+    vm.applyIncomingDeepLink(linkedWithDims)
+    advanceUntilIdle()
+
+    var state = vm.uiState.value
+    assertEquals("house_a", state.selectedHouseId)
+    assertEquals("f2", state.selectedFloorId)
+    assertEquals("r2", state.selectedRoomId)
+    // Linked dimensions win over the room's stored dimensions (110 x 160 x 100 / knee 50)
+    assertEquals("112", state.widthInput)
+    assertEquals("164", state.lengthInput)
+    assertEquals("98", state.ceilingHInput)
+    assertEquals("52", state.kneeWallHInput)
+    assertEquals(WallId.SOUTH, state.selectedWall)
+
+    // Deep link WITHOUT dimensions pre-fills from the matched room's stored dimensions
+    val linkedNoDims = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=house_a&floorId=f1&roomId=r1b",
+    )!!
+    vm.applyIncomingDeepLink(linkedNoDims)
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertEquals("f1", state.selectedFloorId)
+    assertEquals("r1b", state.selectedRoomId)
+    assertEquals("130", state.widthInput)
+    assertEquals("200", state.lengthInput)
+
+    // Unknown linked room id (e.g. web-local 'default-room') never auto-picks a different room
+    val linkedUnknown = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=house_a&floorId=f1&roomId=default-room",
+    )!!
+    vm.applyIncomingDeepLink(linkedUnknown)
+    advanceUntilIdle()
+    assertNull(vm.uiState.value.selectedRoomId)
+    assertEquals("default-room", vm.uiState.value.effectiveRoomId)
+  }
+
+  @Test
+  fun upload_and_returnUrl_recordSelectedHouseFloorRoomAndScanId() = runTest {
+    val fakeSync = FakeHouseSyncRepository(listOf(editorHouse), multiFloors, multiRooms)
+    val vm = newMultiRoomVm(fakeSync)
+    advanceUntilIdle()
+
+    // Multiple rooms on the selected floor and none chosen: upload is blocked with a clear message
+    vm.proceedToCapture()
+    vm.updateDfmWarmupForTesting(
+      DepthWarmupStatus(coverageRatio = 0.8, validPixelCount = 80, totalRoiPixels = 100, isReady = true),
+    )
+    vm.submitCapturedFrame(sampleCapture())
+    advanceUntilIdle()
+    vm.acceptCurrentWallAndContinue(goToHandoff = true)
+    assertFalse(vm.uiState.value.canUploadScanToSelectedHouse)
+    vm.uploadScanToCloudHouse()
+    advanceUntilIdle()
+    assertEquals(0, fakeSync.uploadedRecords.size)
+    assertTrue(vm.uiState.value.errorMessage!!.contains("target room"))
+
+    vm.selectFloor("f2")
+    assertEquals("r2", vm.uiState.value.selectedRoomId)
+    assertTrue(vm.uiState.value.canUploadScanToSelectedHouse)
+    assertEquals("Family House › Upper Floor › Attic Bedroom", vm.uiState.value.targetSummary)
+
+    vm.uploadScanToCloudHouse()
+    advanceUntilIdle()
+    val record = fakeSync.uploadedRecords.single()
+    assertEquals("house_a", record.houseId)
+    assertEquals("f2", record.floorId)
+    assertEquals("r2", record.roomId)
+
+    var launchedUrl: String? = null
+    vm.openInWebPlanner { url -> launchedUrl = url }
+    advanceUntilIdle()
+    assertNotNull(launchedUrl)
+    assertTrue(launchedUrl!!.contains("houseId=house_a"))
+    assertTrue(launchedUrl!!.contains("floorId=f2"))
+    assertTrue(launchedUrl!!.contains("roomId=r2"))
+    assertTrue(launchedUrl!!.contains("scanId=${record.scanId}"))
+    assertTrue(launchedUrl!!.contains("handoffCode=A7K9M2"))
+  }
+
+  @Test
+  fun createFloorAndRoom_updateSelectionAndCreateRoomUsesCurrentPerimeter() = runTest {
+    val fakeSync = FakeHouseSyncRepository(listOf(editorHouse), multiFloors, multiRooms)
+    val vm = newMultiRoomVm(fakeSync)
+    advanceUntilIdle()
+
+    vm.createFloor("Attic", 3)
+    advanceUntilIdle()
+    assertEquals(1, fakeSync.floorCreates)
+    assertEquals("Attic", vm.uiState.value.selectedFloor?.name)
+    assertNull(vm.uiState.value.selectedRoomId)
+    assertEquals(listOf(0, 1, 2, 3), vm.uiState.value.floors.map { it.levelIndex })
+
+    vm.updateWidth("126")
+    vm.updateLength("150")
+    vm.createRoom("Reading Nook", "office")
+    advanceUntilIdle()
+    assertEquals(1, fakeSync.roomCreates)
+    val created = vm.uiState.value.selectedRoom
+    assertNotNull(created)
+    assertEquals("Reading Nook", created!!.name)
+    assertEquals("office", created.roomType)
+    assertEquals(126.0, created.widthIn!!, 1e-9)
+    assertEquals(150.0, created.lengthIn!!, 1e-9)
+    assertEquals(vm.uiState.value.selectedFloorId, created.floorId)
+
+    // Invalid perimeter dimensions block room creation locally
+    vm.updateWidth("10")
+    vm.createRoom("Broken", "bedroom")
+    advanceUntilIdle()
+    assertEquals(1, fakeSync.roomCreates)
+    assertTrue(vm.uiState.value.errorMessage!!.contains("perimeter"))
+  }
+
   @Test
   fun viewModel_blocksViewerUploadsAllowsHouseCreationAndEmitsScanIdInReturnUrl() = runTest {
     val fakeAuth = FakeAuthRepository(
@@ -360,7 +712,15 @@ class AuthAndHouseSyncTest {
 
   private class FakeHouseSyncRepository(
     initialHouses: List<HouseSummary>,
+    initialFloors: Map<String, List<FloorSummary>> = emptyMap(),
+    initialRooms: Map<String, List<RoomSummary>> = emptyMap(),
   ) : HouseSyncRepository {
+    private val floorsByHouse: MutableMap<String, MutableList<FloorSummary>> =
+      initialFloors.mapValues { it.value.toMutableList() }.toMutableMap()
+    private val roomsByHouse: MutableMap<String, MutableList<RoomSummary>> =
+      initialRooms.mapValues { it.value.toMutableList() }.toMutableMap()
+    var floorCreates = 0
+    var roomCreates = 0
     private val houses = initialHouses.toMutableList()
     private val existingScanKeys = mutableSetOf<String>()
     val uploadedRecords = mutableListOf<UploadedScanRecord>()
@@ -371,6 +731,53 @@ class AuthAndHouseSyncTest {
     override suspend fun listUserHouses(uid: String): Result<List<HouseSummary>> =
       Result.success(houses.toList())
 
+    override suspend fun listFloors(houseId: String): Result<List<FloorSummary>> =
+      Result.success(
+        floorsByHouse[houseId].orEmpty().sortedBy { it.levelIndex },
+      )
+
+    override suspend fun listRooms(houseId: String): Result<List<RoomSummary>> =
+      Result.success(roomsByHouse[houseId].orEmpty().toList())
+
+    override suspend fun createFloor(
+      houseId: String,
+      role: HouseRole,
+      name: String,
+      levelIndex: Int,
+      defaultCeilingHeightIn: Double,
+    ): Result<FloorSummary> {
+      FirestoreHousePayloads.writeAccessError(role, "add floors")?.let { return Result.failure(it) }
+      floorCreates += 1
+      val doc = FirestoreHousePayloads.buildFloorDoc(name, levelIndex, defaultCeilingHeightIn, "TS")
+      assertEquals(FirestoreHousePayloads.ALLOWED_FLOOR_KEYS, doc.keys)
+      val created = FloorSummary(
+        floorId = "floor_new_$floorCreates",
+        name = doc["name"] as String,
+        levelIndex = doc["levelIndex"] as Int,
+        defaultCeilingHeightIn = doc["defaultCeilingHeightIn"] as Double,
+      )
+      floorsByHouse.getOrPut(houseId) { mutableListOf() }.add(created)
+      return Result.success(created)
+    }
+
+    override suspend fun createRoom(
+      houseId: String,
+      role: HouseRole,
+      uid: String,
+      floorId: String,
+      name: String,
+      roomType: String,
+      dims: RoomDimsIn,
+    ): Result<RoomSummary> {
+      FirestoreHousePayloads.writeAccessError(role, "add rooms")?.let { return Result.failure(it) }
+      roomCreates += 1
+      val doc = FirestoreHousePayloads.buildNewRoomDoc(uid, floorId, name, roomType, dims, "TS")
+      assertEquals(FirestoreHousePayloads.ALLOWED_NEW_ROOM_KEYS, doc.keys)
+      val created = FirestoreHousePayloads.parseRoomSummary("room_new_$roomCreates", doc)!!
+      roomsByHouse.getOrPut(houseId) { mutableListOf() }.add(created)
+      return Result.success(created)
+    }
+
     override suspend fun createDefaultHouse(
       uid: String,
       displayName: String,
@@ -379,6 +786,10 @@ class AuthAndHouseSyncTest {
     ): Result<HouseSummary> {
       val created = HouseSummary("house_created_${houses.size}", houseName, HouseRole.OWNER)
       houses.add(0, created)
+      floorsByHouse[created.houseId] = mutableListOf(FloorSummary("floor-main", "Main Floor", 1, 96.0))
+      roomsByHouse[created.houseId] = mutableListOf(
+        RoomSummary("room-main", "floor-main", "Main Room", "bedroom"),
+      )
       return Result.success(created)
     }
 

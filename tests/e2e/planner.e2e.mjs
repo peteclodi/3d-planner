@@ -1108,3 +1108,239 @@ test('Google SSO, Guest-to-Cloud promotion, ShareHouseModalView family invites, 
 
   expect(errors).toEqual([]);
 });
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @param {string} label
+ */
+async function assertAxeDarkAndLight(page, label) {
+  for (const theme of THEMES) {
+    await page.selectOption('#theme-select', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axe.violations, `${label} axe (${theme})`).toEqual([]);
+  }
+}
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @param {string | undefined} screenshotDir
+ * @param {string} filename
+ */
+async function captureOptionalScreenshot(page, screenshotDir, filename) {
+  if (!screenshotDir) {
+    return;
+  }
+  await page.evaluate(() =>
+    Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+  );
+  await page.screenshot({ path: `${screenshotDir}/${filename}` });
+}
+
+test('Phase 3 Whole-House: + Room, + Floor, Snap Doorway 3D Dollhouse, House Stack & 3D spatial comment threads pass axe WCAG 2.2 AA', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+  // 1. Add a second room (Kitchen) on Main Floor
+  await page.click('#btn-open-add-room');
+  await expect(page.locator('#add-room-popover')).toBeVisible();
+  await page.selectOption('#add-room-type', 'kitchen');
+  await page.fill('#add-room-name', 'Family Kitchen');
+  await page.click('#btn-submit-add-room');
+
+  await expect(page.locator('#house-room-select')).toContainText('Family Kitchen');
+  await expect(page.locator('#room-summary')).toContainText('Family Kitchen');
+
+  // 2. Snap Family Kitchen doorway to Main Room Entry Door -> switches to Floor 3D Dollhouse
+  await page.click('#btn-open-snap-doorway');
+  await expect(page.locator('#snap-doorway-popover')).toBeVisible();
+  await page.click('#btn-submit-snap-doorway');
+
+  await expect(page.locator('#btn-view-floor-dollhouse')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#labels-container')).toContainText('Main Room');
+  await expect(page.locator('#labels-container')).toContainText('Family Kitchen');
+
+  await captureOptionalScreenshot(
+    page,
+    screenshotDir,
+    'desktop-1280x800-floor-dollhouse-snapped.png'
+  );
+
+  // 3. Add a second floor (Upper Floor) and switch across House 3D Stack -> Floor 3D -> Focused Room
+  await page.click('#btn-open-add-floor');
+  await expect(page.locator('#add-floor-popover')).toBeVisible();
+  await page.fill('#add-floor-name', 'Upper Floor');
+  await page.click('#btn-submit-add-floor');
+  await expect(page.locator('#house-floor-select')).toContainText('Upper Floor');
+
+  await page.click('#btn-view-house-stack');
+  await expect(page.locator('#btn-view-house-stack')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#labels-container')).toContainText('Main Floor · Main Room');
+  await expect(page.locator('#labels-container')).toContainText('Upper Floor');
+
+  // Switch back to Main Floor Dollhouse and drop a 3D comment pin + threaded reply
+  await page.selectOption('#house-floor-select', 'floor-main');
+  await page.click('#btn-view-floor-dollhouse');
+
+  await page.click('#btn-add-comment-pin');
+  await expect(page.locator('#btn-add-comment-pin')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#comment-pin-banner')).toBeVisible();
+
+  await page.locator('#canvas-container canvas').click({ position: { x: 460, y: 420 } });
+  await expect(page.locator('#comment-composer-modal')).toBeVisible();
+  await page.fill('#comment-composer-input', 'Check island walkway clearance near doorway.');
+  await page.click('#btn-submit-pin-comment');
+
+  await expect(page.locator('.comment-pin-btn')).toHaveCount(1);
+  await expect(page.locator('#btn-open-comments-tab')).toHaveText('Comments (1)');
+
+  await page.click('#btn-open-comments-tab');
+  await page.click('#btn-comments-scope-house');
+  await expect(page.locator('#comments-thread-list')).toContainText(
+    'Check island walkway clearance near doorway.'
+  );
+
+  await captureOptionalScreenshot(
+    page,
+    screenshotDir,
+    'desktop-1280x800-comments-pins-and-threads.png'
+  );
+
+  await assertAxeDarkAndLight(page, 'Phase 3 desktop Dollhouse + 3D comments');
+  expect(errors).toEqual([]);
+});
+
+test('Phase 3 Viewer Read-Only 3D Commenting (412×915 & 1280×800): Viewer switches rooms/Dollhouse, pins 3D comment & reply while edits stay locked', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+
+  await page.addInitScript(() => {
+    window.__3D_PLANNER_TEST_CLOUD_REPO__ = {
+      startSignedIn: true,
+      testUser: {
+        uid: 'uid-e2e-viewer',
+        email: 'wife.clodi@gmail.com',
+        displayName: 'Sarah',
+        emailVerified: true,
+        idToken: 'e2e-viewer-rs256',
+      },
+      houses: [
+        {
+          houseId: 'house-shared-v2',
+          name: 'Clodi Family House',
+          ownerUid: 'uid-pete',
+          members: {
+            'uid-pete': { role: 'owner', displayName: 'Pete' },
+            'uid-e2e-viewer': { role: 'viewer', displayName: 'Sarah' },
+          },
+          floors: [{ id: 'floor-main', name: 'Main Floor', levelIndex: 1, elevationIn: 0 }],
+          rooms: [
+            {
+              id: 'room-main',
+              floorId: 'floor-main',
+              name: 'Kids Bedroom',
+              roomType: 'bedroom',
+              floorTransform: { originXIn: 0, originZIn: 0, rotationDeg: 0 },
+              legacyRoomConfig: { width: 108, length: 168, ceilingH: 96, kneeWallH: 60 },
+              furniture: [
+                {
+                  id: 'bed-kids-1',
+                  type: 'house_bed',
+                  name: 'Pink House Bed',
+                  w: 42,
+                  d: 78,
+                  h: 62,
+                  x: 54,
+                  z: 84,
+                  angle: 0,
+                  color: '#f5b8c2',
+                },
+              ],
+            },
+            {
+              id: 'room-playroom',
+              floorId: 'floor-main',
+              name: 'Playroom',
+              roomType: 'living_room',
+              floorTransform: { originXIn: 112.5, originZIn: 0, rotationDeg: 0 },
+              legacyRoomConfig: { width: 144, length: 168, ceilingH: 96, kneeWallH: 96 },
+              furniture: [],
+            },
+          ],
+        },
+      ],
+    };
+  });
+
+  for (const vp of [
+    { name: 'mobile-pixel', width: 412, height: 915 },
+    { name: 'desktop', width: 1280, height: 800 },
+  ]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.goto('/?houseId=house-shared-v2', { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('#viewer-readonly-banner')).toBeVisible();
+    await expect(page.locator('#btn-open-add-floor')).toBeDisabled();
+    await expect(page.locator('#btn-open-add-room')).toBeDisabled();
+    await expect(page.locator('#btn-open-snap-doorway')).toBeDisabled();
+    await expect(page.locator('#btn-photo-layout')).toBeDisabled();
+
+    // Viewer switches between Kids Bedroom and Playroom and toggles Floor 3D Dollhouse
+    await page.selectOption('#house-room-select', 'room-playroom');
+    await expect(page.locator('#room-summary')).toContainText('Playroom');
+    await page.click('#btn-view-floor-dollhouse');
+    await expect(page.locator('#btn-view-floor-dollhouse')).toHaveAttribute('aria-pressed', 'true');
+    await page.selectOption('#house-room-select', 'room-main');
+    await page.click('#btn-view-focused-room');
+
+    // Viewer drops a 3D comment pin on the scene and posts a comment
+    await page.click('#btn-add-comment-pin');
+    await page.locator('#canvas-container canvas').click({
+      position: { x: Math.round(vp.width * 0.5), y: Math.round(vp.height * 0.52) },
+    });
+    await expect(page.locator('#comment-composer-modal')).toBeVisible();
+    const noteText = `Viewer note (${vp.name}): keep reading lamp by the bed!`;
+    await page.fill('#comment-composer-input', noteText);
+    await page.click('#btn-submit-pin-comment');
+
+    await expect(page.locator('.comment-pin-btn').first()).toBeVisible();
+
+    // Open Comments tab -> post a threaded reply & fly to 3D pin
+    await page.click('#btn-open-comments-tab');
+    await page.click('#btn-comments-scope-house');
+    await expect(page.locator('#comments-thread-list')).toContainText(noteText);
+
+    await page.locator('#comments-thread-list [data-comment-action="reply"]').last().click();
+    await page
+      .locator('#comments-thread-list textarea[data-reply-input]')
+      .fill('Adding star rug idea too!');
+    await page.locator('#comments-thread-list button[data-reply-submit]').click();
+    await expect(page.locator('#comments-thread-list')).toContainText('Adding star rug idea too!');
+
+    if (vp.width === 412) {
+      await captureOptionalScreenshot(
+        page,
+        screenshotDir,
+        'mobile-412x915-viewer-3d-commenting.png'
+      );
+    }
+
+    await page.locator('#comments-thread-list [data-comment-action="focus-3d"]').last().click();
+
+    await assertAxeDarkAndLight(page, `Phase 3 Viewer 3D commenting (${vp.name})`);
+  }
+
+  expect(errors).toEqual([]);
+});

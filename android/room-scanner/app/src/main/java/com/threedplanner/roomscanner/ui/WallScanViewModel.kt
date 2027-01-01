@@ -13,8 +13,10 @@ import com.threedplanner.roomscanner.auth.AuthUserSummary
 import com.threedplanner.roomscanner.data.AppUpdateManager
 import com.threedplanner.roomscanner.data.AppUpdateState
 import com.threedplanner.roomscanner.data.AppUpdateStatus
+import com.threedplanner.roomscanner.data.FloorSummary
 import com.threedplanner.roomscanner.data.HouseSummary
 import com.threedplanner.roomscanner.data.HouseSyncRepository
+import com.threedplanner.roomscanner.data.RoomSummary
 import com.threedplanner.roomscanner.data.RoomVisionApi
 import com.threedplanner.roomscanner.data.UploadedScanRecord
 import com.threedplanner.roomscanner.data.VisionApiClient
@@ -71,6 +73,13 @@ data class WallScanUiState(
   val isAuthBusy: Boolean = false,
   val houses: List<HouseSummary> = emptyList(),
   val selectedHouseId: String? = null,
+  val floors: List<FloorSummary> = emptyList(),
+  val rooms: List<RoomSummary> = emptyList(),
+  val selectedFloorId: String? = null,
+  val selectedRoomId: String? = null,
+  val isLoadingHierarchy: Boolean = false,
+  val isCreatingFloor: Boolean = false,
+  val isCreatingRoom: Boolean = false,
   val isLoadingHouses: Boolean = false,
   val isCreatingHouse: Boolean = false,
   val isUploadingScanToHouse: Boolean = false,
@@ -157,7 +166,40 @@ data class WallScanUiState(
     get() = authUser != null &&
       selectedHouse?.canEditAndScan == true &&
       solvedWalls.isNotEmpty() &&
+      !needsRoomSelection &&
       !isUploadingScanToHouse
+
+  val selectedFloor: FloorSummary?
+    get() = floors.firstOrNull { it.floorId == selectedFloorId }
+
+  val selectedRoom: RoomSummary?
+    get() = rooms.firstOrNull { it.roomId == selectedRoomId }
+
+  val roomsOnSelectedFloor: List<RoomSummary>
+    get() = rooms.filter { it.floorId == selectedFloorId }
+
+  /** Target floor id: explicit picker selection, else linked web floor, else house default. */
+  val effectiveFloorId: String?
+    get() = selectedFloorId ?: linkedWebContext?.floorId ?: selectedHouse?.defaultFloorId
+
+  /** Target room id: explicit picker selection, else linked web room (may be null). */
+  val effectiveRoomId: String?
+    get() = selectedRoomId ?: linkedWebContext?.roomId
+
+  /** True when the selected floor has rooms but no target room has been chosen yet. */
+  val needsRoomSelection: Boolean
+    get() = effectiveRoomId == null && roomsOnSelectedFloor.isNotEmpty()
+
+  /** `House › Floor › Room` label for Step 4 target summary. */
+  val targetSummary: String?
+    get() {
+      val house = selectedHouse ?: return null
+      val floorLabel = selectedFloor?.name ?: effectiveFloorId ?: "Floor"
+      val roomLabel = selectedRoom?.name
+        ?: linkedWebContext?.displayRoomName?.takeIf { selectedRoomId == null && effectiveRoomId != null }
+        ?: "Room not selected"
+      return "${house.name} › $floorLabel › $roomLabel"
+    }
 
   fun buildReturnWebPlannerUrl(): String? {
     val code = handoffResponse?.code ?: return null
@@ -167,9 +209,9 @@ data class WallScanUiState(
     return DeepLinkContract.buildReturnWebUrl(
       rawHandoffCode = code,
       returnOrigin = linked?.returnOrigin ?: serverBaseUrl,
-      roomId = uploaded?.roomId ?: linked?.roomId,
+      roomId = uploaded?.roomId ?: effectiveRoomId,
       houseId = uploaded?.houseId ?: editableHouse?.houseId ?: linked?.houseId,
-      floorId = uploaded?.floorId ?: linked?.floorId ?: editableHouse?.defaultFloorId,
+      floorId = uploaded?.floorId ?: effectiveFloorId,
       scanId = uploaded?.scanId,
       fallbackReturnOrigin = BuildConfig.VISION_API_BASE_URL,
     )
@@ -181,6 +223,69 @@ data class WallScanUiState(
   companion object {
     fun generateScanId(): String =
       "scan_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+  }
+}
+
+/**
+ * Pre-fills Step 1 perimeter inputs from a room's stored dimensions (zero re-typing when
+ * re-scanning or adding walls to an existing room). No-op when the room has no stored dims.
+ */
+fun WallScanUiState.withRoomDimensions(room: RoomSummary): WallScanUiState {
+  if (!room.hasStoredDimensions) return this
+  return copy(
+    widthInput = DeepLinkContract.formatDimensionInput(room.widthIn!!),
+    lengthInput = DeepLinkContract.formatDimensionInput(room.lengthIn!!),
+    ceilingHInput = DeepLinkContract.formatDimensionInput(room.ceilingHIn!!),
+    kneeWallHInput = room.kneeWallHIn?.let(DeepLinkContract::formatDimensionInput).orEmpty(),
+  )
+}
+
+/**
+ * Pure `House → Floor → Room` selection resolver applied after floors/rooms load.
+ * Priority: linked deep-link room/floor → current picker selection → house default floor → first floor.
+ * Auto-selects a room only when it is the sole room on the floor (or the linked room);
+ * never overwrites linked dimensions provided by the web deep link.
+ */
+internal fun resolveHierarchySelection(
+  current: WallScanUiState,
+  floors: List<FloorSummary>,
+  rooms: List<RoomSummary>,
+): WallScanUiState {
+  val linked = current.linkedWebContext
+  val floorIds = floors.map { it.floorId }.toSet()
+  val linkedRoom = linked?.roomId?.let { id -> rooms.firstOrNull { it.roomId == id } }
+
+  val floorId = when {
+    linkedRoom != null -> linkedRoom.floorId
+    linked?.floorId != null && linked.floorId in floorIds -> linked.floorId
+    current.selectedFloorId != null && current.selectedFloorId in floorIds -> current.selectedFloorId
+    current.selectedHouse?.defaultFloorId in floorIds -> current.selectedHouse?.defaultFloorId
+    else -> floors.firstOrNull()?.floorId
+  }
+  val roomsOnFloor = rooms.filter { it.floorId == floorId }
+  val room = when {
+    linkedRoom != null && linkedRoom.floorId == floorId -> linkedRoom
+    // A linked room id that does not exist in this house (e.g. web-local 'default-room') must never
+    // fall back to a stale or arbitrary picker room; the upload targets the linked id instead.
+    linked?.roomId != null -> null
+    current.selectedRoomId != null && roomsOnFloor.any { it.roomId == current.selectedRoomId } ->
+      roomsOnFloor.first { it.roomId == current.selectedRoomId }
+    roomsOnFloor.size == 1 -> roomsOnFloor.first()
+    else -> null
+  }
+
+  val linkedHasDims = linked?.widthIn != null || linked?.lengthIn != null || linked?.ceilingHIn != null
+  val base = current.copy(
+    floors = floors,
+    rooms = rooms,
+    selectedFloorId = floorId,
+    selectedRoomId = room?.roomId,
+    isLoadingHierarchy = false,
+  )
+  return if (linkedRoom != null && room == linkedRoom && !linkedHasDims && base.solvedWalls.isEmpty()) {
+    base.withRoomDimensions(linkedRoom)
+  } else {
+    base
   }
 }
 
@@ -205,7 +310,12 @@ class WallScanViewModel(
                 authUser = null,
                 houses = emptyList(),
                 selectedHouseId = null,
+                floors = emptyList(),
+                rooms = emptyList(),
+                selectedFloorId = null,
+                selectedRoomId = null,
                 isLoadingHouses = false,
+                isLoadingHierarchy = false,
                 isCreatingHouse = false,
                 isUploadingScanToHouse = false,
                 lastUploadedScan = null,
@@ -259,6 +369,7 @@ class WallScanViewModel(
   }
 
   fun applyIncomingDeepLink(deepLink: IncomingScanDeepLink) {
+    val houseBefore = _uiState.value.selectedHouseId
     updatePerimeterField {
       val preferredHouseId = deepLink.houseId?.takeIf { targetId ->
         houses.any { it.houseId == targetId && it.canEditAndScan }
@@ -279,6 +390,15 @@ class WallScanViewModel(
         isHintModeArmed = false,
         statusMessage = "Linked from Web Planner: ${deepLink.displayRoomName}",
       )
+    }
+    val after = _uiState.value
+    if (after.selectedHouseId != houseBefore) {
+      _uiState.update {
+        it.copy(floors = emptyList(), rooms = emptyList(), selectedFloorId = null, selectedRoomId = null)
+      }
+      loadHierarchyForSelectedHouse()
+    } else if (after.floors.isNotEmpty()) {
+      _uiState.update { resolveHierarchySelection(it, it.floors, it.rooms) }
     }
   }
 
@@ -323,6 +443,10 @@ class WallScanViewModel(
           authUser = null,
           houses = emptyList(),
           selectedHouseId = null,
+          floors = emptyList(),
+          rooms = emptyList(),
+          selectedFloorId = null,
+          selectedRoomId = null,
           lastUploadedScan = null,
           statusMessage = "Signed out.",
           errorMessage = null,
@@ -338,16 +462,21 @@ class WallScanViewModel(
     viewModelScope.launch {
       repo.listUserHouses(uid)
         .onSuccess { fetched ->
+          var houseChanged = false
           _uiState.update { current ->
             val linkedId = current.linkedWebContext?.houseId
             val chosen = fetched.firstOrNull { it.houseId == linkedId && it.canEditAndScan }?.houseId
               ?: fetched.firstOrNull { it.houseId == current.selectedHouseId && it.canEditAndScan }?.houseId
               ?: fetched.firstOrNull { it.canEditAndScan }?.houseId
+            houseChanged = chosen != current.selectedHouseId || current.floors.isEmpty()
             current.copy(
               houses = fetched,
               selectedHouseId = chosen,
               isLoadingHouses = false,
             )
+          }
+          if (houseChanged) {
+            loadHierarchyForSelectedHouse()
           }
         }
         .onFailure { err ->
@@ -374,9 +503,159 @@ class WallScanViewModel(
     _uiState.update {
       it.copy(
         selectedHouseId = target.houseId,
+        floors = emptyList(),
+        rooms = emptyList(),
+        selectedFloorId = null,
+        selectedRoomId = null,
         lastUploadedScan = null,
         errorMessage = null,
       )
+    }
+    loadHierarchyForSelectedHouse()
+  }
+
+  /** Loads floors + rooms of the selected house and resolves the `House → Floor → Room` target. */
+  private fun loadHierarchyForSelectedHouse() {
+    val repo = houseSyncRepository ?: return
+    val house = _uiState.value.selectedHouse ?: return
+    _uiState.update { it.copy(isLoadingHierarchy = true) }
+    viewModelScope.launch {
+      val floorsResult = repo.listFloors(house.houseId)
+      val roomsResult = repo.listRooms(house.houseId)
+      val floors = floorsResult.getOrDefault(emptyList())
+      val rooms = roomsResult.getOrDefault(emptyList())
+      val failure = floorsResult.exceptionOrNull() ?: roomsResult.exceptionOrNull()
+      _uiState.update { current ->
+        if (current.selectedHouseId != house.houseId) return@update current
+        val resolved = resolveHierarchySelection(current, floors, rooms)
+        if (failure != null && floors.isEmpty() && rooms.isEmpty()) {
+          resolved.copy(errorMessage = failure.message ?: "Unable to load floors and rooms.")
+        } else {
+          resolved
+        }
+      }
+    }
+  }
+
+  fun selectFloor(floorId: String) {
+    val state = _uiState.value
+    val floor = state.floors.firstOrNull { it.floorId == floorId } ?: return
+    val roomsOnFloor = state.rooms.filter { it.floorId == floor.floorId }
+    val keepRoom = roomsOnFloor.firstOrNull { it.roomId == state.selectedRoomId }
+    val nextRoom = keepRoom ?: roomsOnFloor.singleOrNull()
+    _uiState.update {
+      it.copy(
+        selectedFloorId = floor.floorId,
+        selectedRoomId = nextRoom?.roomId,
+        lastUploadedScan = null,
+        errorMessage = null,
+      )
+    }
+  }
+
+  fun selectRoom(roomId: String) {
+    val state = _uiState.value
+    val room = state.rooms.firstOrNull { it.roomId == roomId } ?: return
+    val prefill = state.solvedWalls.isEmpty() && room.hasStoredDimensions
+    updatePerimeterField {
+      val next = copy(
+        selectedFloorId = room.floorId,
+        selectedRoomId = room.roomId,
+        lastUploadedScan = null,
+      )
+      if (prefill) next.withRoomDimensions(room) else next
+    }
+  }
+
+  /** Explicit "Load Room Dims" action: pre-fills Step 1 perimeter inputs from the selected room. */
+  fun loadSelectedRoomDimensions() {
+    val room = _uiState.value.selectedRoom ?: return
+    if (!room.hasStoredDimensions) {
+      _uiState.update {
+        it.copy(errorMessage = "${room.name} has no stored dimensions yet; enter them manually.")
+      }
+      return
+    }
+    updatePerimeterField { withRoomDimensions(room) }
+    _uiState.update { it.copy(statusMessage = "Loaded dimensions from ${room.name}.") }
+  }
+
+  fun createFloor(name: String, levelIndex: Int) {
+    val repo = houseSyncRepository ?: return
+    val state = _uiState.value
+    val house = state.selectedHouse ?: return
+    if (!house.canEditAndScan) {
+      _uiState.update { it.copy(errorMessage = "Viewer role is read-only; cannot add floors.") }
+      return
+    }
+    if (state.isCreatingFloor) return
+    val ceiling = state.parsedRoomDims?.ceilingH ?: 96.0
+    _uiState.update { it.copy(isCreatingFloor = true, errorMessage = null) }
+    viewModelScope.launch {
+      repo.createFloor(house.houseId, house.role, name, levelIndex, ceiling)
+        .onSuccess { created ->
+          _uiState.update { current ->
+            current.copy(
+              floors = (current.floors.filterNot { it.floorId == created.floorId } + created)
+                .sortedWith(compareBy<FloorSummary> { it.levelIndex }.thenBy { it.name.lowercase() }),
+              selectedFloorId = created.floorId,
+              selectedRoomId = null,
+              isCreatingFloor = false,
+              lastUploadedScan = null,
+              statusMessage = "Added floor '${created.name}'.",
+              errorMessage = null,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(isCreatingFloor = false, errorMessage = err.message ?: "Unable to add floor.")
+          }
+        }
+    }
+  }
+
+  /** Creates a room on the selected floor using the current (validated) Step 1 perimeter inputs. */
+  fun createRoom(name: String, roomType: String) {
+    val repo = houseSyncRepository ?: return
+    val state = _uiState.value
+    val house = state.selectedHouse ?: return
+    val user = state.authUser ?: return
+    if (!house.canEditAndScan) {
+      _uiState.update { it.copy(errorMessage = "Viewer role is read-only; cannot add rooms.") }
+      return
+    }
+    val floorId = state.selectedFloorId ?: run {
+      _uiState.update { it.copy(errorMessage = "Select or add a floor before creating a room.") }
+      return
+    }
+    val dims = state.parsedRoomDims ?: run {
+      _uiState.update { it.copy(errorMessage = "Fix room perimeter dimensions before creating a room.") }
+      return
+    }
+    if (state.isCreatingRoom) return
+    _uiState.update { it.copy(isCreatingRoom = true, errorMessage = null) }
+    viewModelScope.launch {
+      repo.createRoom(house.houseId, house.role, user.uid, floorId, name, roomType, dims)
+        .onSuccess { created ->
+          _uiState.update { current ->
+            current.copy(
+              rooms = (current.rooms.filterNot { it.roomId == created.roomId } + created)
+                .sortedWith(compareBy<RoomSummary> { it.floorId }.thenBy { it.name.lowercase() }),
+              selectedFloorId = created.floorId,
+              selectedRoomId = created.roomId,
+              isCreatingRoom = false,
+              lastUploadedScan = null,
+              statusMessage = "Added room '${created.name}'.",
+              errorMessage = null,
+            )
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(isCreatingRoom = false, errorMessage = err.message ?: "Unable to add room.")
+          }
+        }
     }
   }
 
@@ -398,11 +677,16 @@ class WallScanViewModel(
           current.copy(
             houses = updatedList,
             selectedHouseId = created.houseId,
+            floors = emptyList(),
+            rooms = emptyList(),
+            selectedFloorId = null,
+            selectedRoomId = null,
             isCreatingHouse = false,
             statusMessage = "Created cloud house '${created.name}'.",
             errorMessage = null,
           )
         }
+        loadHierarchyForSelectedHouse()
       }.onFailure { err ->
         _uiState.update {
           it.copy(
@@ -437,8 +721,14 @@ class WallScanViewModel(
     }
     if (state.isUploadingScanToHouse) return
 
-    val targetFloorId = state.linkedWebContext?.floorId ?: house.defaultFloorId
-    val targetRoomId = state.linkedWebContext?.roomId ?: HouseSummary.DEFAULT_ROOM_ID
+    val targetFloorId = state.effectiveFloorId ?: house.defaultFloorId
+    val targetRoomId = state.effectiveRoomId ?: run {
+      if (state.roomsOnSelectedFloor.isNotEmpty()) {
+        _uiState.update { it.copy(errorMessage = "Select a target room before saving to Cloud House.") }
+        return
+      }
+      HouseSummary.DEFAULT_ROOM_ID
+    }
 
     _uiState.update { it.copy(isUploadingScanToHouse = true, errorMessage = null) }
     viewModelScope.launch {
@@ -799,7 +1089,9 @@ class WallScanViewModel(
 
   fun startNewRoomScan() {
     _uiState.update { current ->
-      current.copy(
+      // A new room scan must not silently reuse the previous room target: clear the linked web
+      // context and room selection, then re-resolve (auto-selecting only a sole room on the floor).
+      val reset = current.copy(
         currentStep = ScanStep.PERIMETER_SETUP,
         selectedWall = WallId.NORTH,
         isHintModeArmed = false,
@@ -808,10 +1100,17 @@ class WallScanViewModel(
         solvedWalls = emptyMap(),
         handoffResponse = null,
         lastUploadedScan = null,
+        linkedWebContext = null,
+        selectedRoomId = null,
         activeScanId = WallScanUiState.generateScanId(),
         statusMessage = null,
         errorMessage = null,
       )
+      if (reset.floors.isNotEmpty()) {
+        resolveHierarchySelection(reset, reset.floors, reset.rooms)
+      } else {
+        reset
+      }
     }
   }
 
