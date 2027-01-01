@@ -113,4 +113,57 @@ describe('SelectionBarView', () => {
 
     view.destroy();
   });
+
+  it('defaults to compact mode on <= 640px mobile, separates Deselect from Delete, and tracks visualViewport keyboard offset', () => {
+    const { doc, visualViewport } = installStubDom(vi, {
+      innerWidth: 412,
+      innerHeight: 915,
+      matchMediaMatches: true,
+      mobileMediaMatches: true,
+    });
+    const dom = setupSelectionBarDom(doc);
+    const deselectBtn = doc.registerElement('btn-deselect-item', 'button');
+    const toggleDetailsBtn = doc.registerElement('btn-toggle-selection-details', 'button');
+    const detailsBodyEl = doc.registerElement('selection-details-body', 'div');
+
+    const store = new PlannerStore(new ClearanceEvaluator());
+    const view = new SelectionBarView({ store });
+    view.mount();
+
+    store.resetToPhotoLayout();
+    const initialCount = store.getFurnitureItems().length;
+    const first = store.getFurnitureItems()[0];
+    store.selectItem(first.id);
+
+    // Compact by default on mobile
+    expect(dom.bar.hidden).toBe(false);
+    expect(dom.bar.classList.contains('is-compact')).toBe(true);
+    expect(detailsBodyEl.hidden).toBe(true);
+    expect(toggleDetailsBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(toggleDetailsBtn.textContent).toBe('Details ▾');
+
+    // Tap Details ▾ -> expands details body
+    toggleDetailsBtn.click();
+    expect(detailsBodyEl.hidden).toBe(false);
+    expect(toggleDetailsBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(toggleDetailsBtn.textContent).toBe('Compact ▴');
+
+    // Virtual keyboard opening shifts bar upward via --vv-keyboard-offset
+    visualViewport.height = 595;
+    visualViewport.dispatchEvent({ type: 'resize' });
+    expect(dom.bar.classList.contains('is-keyboard-shifted')).toBe(true);
+    expect(dom.bar.style.getPropertyValue('--vv-keyboard-offset')).toBe('320px');
+
+    visualViewport.height = 915;
+    visualViewport.dispatchEvent({ type: 'resize' });
+    expect(dom.bar.classList.contains('is-keyboard-shifted')).toBe(false);
+
+    // Deselect (✕) closes inspector without deleting the furniture item
+    deselectBtn.click();
+    expect(store.getSelectedItem()).toBeNull();
+    expect(dom.bar.hidden).toBe(true);
+    expect(store.getFurnitureItems()).toHaveLength(initialCount);
+
+    view.destroy();
+  });
 });

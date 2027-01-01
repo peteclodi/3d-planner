@@ -23,6 +23,40 @@ export function createStubEvent(type, init = {}) {
   };
 }
 
+class StubStyleDeclaration {
+  constructor() {
+    this.left = '';
+    this.top = '';
+    this.backgroundColor = '';
+    this.cursor = '';
+    /** @type {Map<string, string>} */
+    this.customProps = new Map();
+  }
+
+  /**
+   * @param {string} name
+   * @param {string} val
+   */
+  setProperty(name, val) {
+    this.customProps.set(name, String(val));
+  }
+
+  /**
+   * @param {string} name
+   */
+  removeProperty(name) {
+    this.customProps.delete(name);
+  }
+
+  /**
+   * @param {string} name
+   * @returns {string}
+   */
+  getPropertyValue(name) {
+    return this.customProps.get(name) ?? '';
+  }
+}
+
 class StubClassList {
   constructor() {
     /** @type {Set<string>} */
@@ -86,6 +120,7 @@ export class StubElement {
     this.max = '';
     this.min = '';
     this.type = '';
+    this.href = '';
     this.isConnected = true;
     /** @type {string} */
     this.textContentValue = '';
@@ -97,8 +132,9 @@ export class StubElement {
     this.attrs = new Map();
     /** @type {Record<string, string>} */
     this.dataset = {};
-    /** @type {Record<string, string>} */
-    this.style = { left: '', top: '' };
+    this.style = new StubStyleDeclaration();
+    /** @type {Set<number>} */
+    this.capturedPointers = new Set();
     this.classList = new StubClassList();
     /** @type {Map<string, Set<(event: unknown) => void>>} */
     this.listeners = new Map();
@@ -155,6 +191,8 @@ export class StubElement {
       this.ownerDoc.elementsById.set(str, this);
     } else if (name === 'type') {
       this.type = str;
+    } else if (name === 'href') {
+      this.href = str;
     } else if (name === 'value') {
       this.value = str;
     } else if (name === 'min') {
@@ -177,6 +215,9 @@ export class StubElement {
   getAttribute(name) {
     if (name === 'id') {
       return this.id || null;
+    }
+    if (name === 'href' && this.href) {
+      return this.href;
     }
     return this.attrs.has(name) ? (this.attrs.get(name) ?? null) : null;
   }
@@ -310,6 +351,24 @@ export class StubElement {
     this.popoverOpen = false;
   }
 
+  /** @param {number} pointerId */
+  setPointerCapture(pointerId) {
+    this.capturedPointers.add(pointerId);
+  }
+
+  /** @param {number} pointerId */
+  releasePointerCapture(pointerId) {
+    this.capturedPointers.delete(pointerId);
+  }
+
+  /**
+   * @param {number} pointerId
+   * @returns {boolean}
+   */
+  hasPointerCapture(pointerId) {
+    return this.capturedPointers.has(pointerId);
+  }
+
   getBoundingClientRect() {
     return { ...this.rect };
   }
@@ -367,6 +426,23 @@ export class StubTextNode {
 }
 
 /**
+ * @param {StubElement} el
+ * @param {string} key
+ * @param {string | undefined} expected
+ * @returns {boolean}
+ */
+function matchesAttributeClause(el, key, expected) {
+  if (key === 'hidden') {
+    return el.hidden;
+  }
+  if (key === 'inert') {
+    return el.inert;
+  }
+  const actual = el.getAttribute(key);
+  return expected === undefined ? actual !== null : actual === expected;
+}
+
+/**
  * Matches basic compound selectors used by views and focusTrap tests.
  * @param {StubElement} el
  * @param {string} selector
@@ -393,27 +469,14 @@ function matchesSimpleSelector(el, selector) {
     remaining = remaining.slice(tagMatch[0].length);
   }
 
+  for (const classMatch of remaining.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+    if (!el.classList.contains(classMatch[1])) {
+      return false;
+    }
+  }
+
   for (const attrMatch of remaining.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)) {
-    const key = attrMatch[1];
-    const expected = attrMatch[2];
-    if (key === 'hidden') {
-      if (!el.hidden) {
-        return false;
-      }
-      continue;
-    }
-    if (key === 'inert') {
-      if (!el.inert) {
-        return false;
-      }
-      continue;
-    }
-    const actual = el.getAttribute(key);
-    if (expected === undefined) {
-      if (actual === null) {
-        return false;
-      }
-    } else if (actual !== expected) {
+    if (!matchesAttributeClause(el, attrMatch[1], attrMatch[2])) {
       return false;
     }
   }
@@ -523,28 +586,72 @@ export class StubDocument {
 /**
  * Installs a StubDocument and matching DOM constructors onto globalThis via Vitest `vi.stubGlobal`.
  * @param {typeof import('vitest').vi} vi
- * @param {{ innerWidth?: number, innerHeight?: number, matchMediaMatches?: boolean, cssSupportsAnchor?: boolean }} [opts]
+ * @param {{
+ *   innerWidth?: number,
+ *   innerHeight?: number,
+ *   matchMediaMatches?: boolean,
+ *   mobileMediaMatches?: boolean,
+ *   cssSupportsAnchor?: boolean,
+ * }} [opts]
  */
 export function installStubDom(vi, opts = {}) {
   const doc = new StubDocument();
   /** @type {Set<() => void>} */
-  const mediaListeners = new Set();
-  const mediaState = { matches: Boolean(opts.matchMediaMatches) };
+  const compactListeners = new Set();
+  /** @type {Set<() => void>} */
+  const mobileListeners = new Set();
+  const compactState = { matches: Boolean(opts.matchMediaMatches || opts.mobileMediaMatches) };
+  const mobileState = { matches: Boolean(opts.mobileMediaMatches) };
 
-  const matchMedia = vi.fn(() => ({
-    get matches() {
-      return mediaState.matches;
+  const matchMedia = vi.fn((/** @type {string} */ query = '') => {
+    const isMobileQuery = String(query).includes('640px');
+    const targetState = isMobileQuery ? mobileState : compactState;
+    const targetListeners = isMobileQuery ? mobileListeners : compactListeners;
+    return {
+      media: query,
+      get matches() {
+        return targetState.matches;
+      },
+      addEventListener: (/** @type {string} */ _type, /** @type {() => void} */ cb) =>
+        targetListeners.add(cb),
+      removeEventListener: (/** @type {string} */ _type, /** @type {() => void} */ cb) =>
+        targetListeners.delete(cb),
+    };
+  });
+
+  /** @type {Map<string, Set<() => void>>} */
+  const vvListeners = new Map();
+  const visualViewport = {
+    width: opts.innerWidth ?? 1280,
+    height: opts.innerHeight ?? 800,
+    offsetTop: 0,
+    offsetLeft: 0,
+    addEventListener(/** @type {string} */ type, /** @type {() => void} */ cb) {
+      let set = vvListeners.get(type);
+      if (!set) {
+        set = new Set();
+        vvListeners.set(type, set);
+      }
+      set.add(cb);
     },
-    addEventListener: (/** @type {string} */ _type, /** @type {() => void} */ cb) =>
-      mediaListeners.add(cb),
-    removeEventListener: (/** @type {string} */ _type, /** @type {() => void} */ cb) =>
-      mediaListeners.delete(cb),
-  }));
+    removeEventListener(/** @type {string} */ type, /** @type {() => void} */ cb) {
+      vvListeners.get(type)?.delete(cb);
+    },
+    dispatchEvent(/** @type {{ type: string }} */ event) {
+      const set = vvListeners.get(event.type);
+      if (set) {
+        for (const cb of set) {
+          cb();
+        }
+      }
+    },
+  };
 
   const win = {
     innerWidth: opts.innerWidth ?? 1280,
     innerHeight: opts.innerHeight ?? 800,
     matchMedia,
+    visualViewport,
   };
 
   vi.stubGlobal('document', doc);
@@ -562,9 +669,28 @@ export function installStubDom(vi, opts = {}) {
   return {
     doc,
     win,
+    visualViewport,
     setCompactMode(/** @type {boolean} */ matches) {
-      mediaState.matches = matches;
-      for (const cb of mediaListeners) {
+      compactState.matches = matches;
+      if (!matches) {
+        mobileState.matches = false;
+      }
+      for (const cb of compactListeners) {
+        cb();
+      }
+      for (const cb of mobileListeners) {
+        cb();
+      }
+    },
+    setMobileMode(/** @type {boolean} */ matches) {
+      mobileState.matches = matches;
+      if (matches) {
+        compactState.matches = true;
+      }
+      for (const cb of mobileListeners) {
+        cb();
+      }
+      for (const cb of compactListeners) {
         cb();
       }
     },

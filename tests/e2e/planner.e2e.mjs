@@ -606,3 +606,259 @@ test('downloads page renders release manifest, APK link, SHA-256 checksums, and 
 
   expect(errors).toEqual([]);
 });
+
+test('mobile Pixel 7 Pro / Pixel 10a (412×915): compact top bar, 3-detent sheet, compact selection inspector & deselect pass WCAG 2.2 AA', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+  await expect(page.locator('#btn-launch-android-scan')).toBeVisible();
+
+  // Verify compact mobile top-bar stays sleek (<= 96px tall) so 3D viewport dominates
+  const topBarHeight = await page.evaluate(() => {
+    const el = document.querySelector('.top-bar');
+    return el ? el.getBoundingClientRect().height : 999;
+  });
+  expect(topBarHeight).toBeLessThanOrEqual(96);
+
+  // Open 3-detent mobile bottom sheet -> defaults to HALF detent without setting <main> inert
+  await page.click('#toggle-sidebar-btn');
+  await expect(page.locator('#sidebar')).toHaveAttribute('data-detent', 'half');
+  await expect(page.locator('#sidebar-backdrop')).toBeHidden();
+  const mainInertInHalf = await page.evaluate(() => Boolean(document.querySelector('main')?.inert));
+  expect(mainInertInHalf).toBe(false);
+
+  // Cycle HALF -> FULL (modal backdrop + inert) -> PEEK (non-modal 30dvh) -> HALF
+  await page.click('#btn-cycle-sidebar-detent');
+  await expect(page.locator('#sidebar')).toHaveAttribute('data-detent', 'full');
+  await expect(page.locator('#sidebar-backdrop')).toBeVisible();
+
+  await page.click('#btn-cycle-sidebar-detent');
+  await expect(page.locator('#sidebar')).toHaveAttribute('data-detent', 'peek');
+  await expect(page.locator('#sidebar-backdrop')).toBeHidden();
+
+  await page.click('#btn-cycle-sidebar-detent');
+  await expect(page.locator('#sidebar')).toHaveAttribute('data-detent', 'half');
+
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+  if (screenshotDir) {
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    await page.screenshot({ path: `${screenshotDir}/mobile-412x915-sheet-half.png` });
+  }
+
+  // Add first catalog item -> closes mobile sheet automatically and opens compact selection bar
+  const countBeforeAdd = await page.locator('#placed-items-list [role="listitem"]').count();
+  await page.locator('.catalog-card').first().click();
+  await expect(page.locator('#sidebar')).toHaveAttribute('data-detent', 'collapsed');
+  await expect(page.locator('#selected-floating')).toBeVisible();
+  await expect(page.locator('#selection-details-body')).toBeHidden();
+  await expect(page.locator('#btn-toggle-selection-details')).toHaveAttribute(
+    'aria-expanded',
+    'false'
+  );
+
+  // Compact selection bar stays <= 155px tall on <= 640px
+  const compactBarHeight = await page.evaluate(() => {
+    const el = document.getElementById('selected-floating');
+    return el ? el.getBoundingClientRect().height : 999;
+  });
+  expect(compactBarHeight).toBeLessThanOrEqual(155);
+
+  if (screenshotDir) {
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    await page.screenshot({ path: `${screenshotDir}/mobile-412x915-selection-compact.png` });
+  }
+
+  // Expand details body, verify >= 36px room color preset swatches, and run axe in dark & light themes
+  await page.click('#btn-toggle-selection-details');
+  await expect(page.locator('#selection-details-body')).toBeVisible();
+  await expect(page.locator('#btn-toggle-selection-details')).toHaveAttribute(
+    'aria-expanded',
+    'true'
+  );
+
+  const swatchSize = await page.evaluate(() => {
+    const swatch = document.querySelector('#sel-color-presets .color-preset-swatch');
+    if (!swatch) {
+      return { width: 0, height: 0 };
+    }
+    const r = swatch.getBoundingClientRect();
+    return { width: r.width, height: r.height };
+  });
+  expect(swatchSize.width).toBeGreaterThanOrEqual(36);
+  expect(swatchSize.height).toBeGreaterThanOrEqual(36);
+
+  for (const theme of THEMES) {
+    await page.evaluate((t) => {
+      document.documentElement.setAttribute('data-theme', t);
+    }, theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axe.violations, `mobile 412x915 expanded selection axe (${theme})`).toEqual([]);
+  }
+
+  // Separate Deselect (✕) closes inspector WITHOUT deleting the newly added furniture item
+  await page.click('#btn-deselect-item');
+  await expect(page.locator('#selected-floating')).toBeHidden();
+  await page.click('#toggle-sidebar-btn');
+  await expect(page.locator('#placed-items-list [role="listitem"]')).toHaveCount(
+    countBeforeAdd + 1
+  );
+
+  expect(errors).toEqual([]);
+});
+
+test('auto-opens ScanImportModalView, fetches scan, cleans URL, and enables 3D ghost preview on inbound /?handoffCode=AB3K7M', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.setViewportSize({ width: 412, height: 915 });
+
+  await page.route('**/api/vision/v1/handoff/AB3K7M', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 1,
+        scanId: 'scan_deeplink_ab3k7m',
+        createdAt: '2027-01-01T21:00:00Z',
+        sourceMode: 'arcore_depth_fused',
+        deviceModel: 'Pixel 10a',
+        roomDimsIn: { width: 120, length: 180, ceilingH: 96, kneeWallH: 60 },
+        walls: [
+          {
+            wallId: 'north',
+            wallWidthIn: 180,
+            wallHeightIn: 96,
+            scalePxPerIn: 10,
+            reprojectionErrorPx: 0.7,
+            depthCoverageRatio: 0.88,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.94 },
+            features: [],
+            warnings: [],
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto('/?handoffCode=ab3-k7m&roomId=kids-bedroom', { waitUntil: 'domcontentloaded' });
+
+  await expect(page.locator('#scan-import-modal')).toBeVisible();
+  await expect(page.locator('#scan-handoff-code')).toHaveValue('AB3K7M');
+  await expect(page.locator('#scan-review-section')).toContainText('scan_deeplink_ab3k7m');
+  await expect(page.locator('#btn-scan-preview')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#scan-import-modal')).toHaveClass(/is-previewing/);
+
+  // URL cleaned of handoffCode via history.replaceState
+  const currentSearch = await page.evaluate(() => window.location.search);
+  expect(currentSearch).not.toContain('handoffCode');
+  expect(currentSearch).toContain('roomId=kids-bedroom');
+
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+  if (screenshotDir) {
+    await page.screenshot({ path: `${screenshotDir}/mobile-412x915-inbound-handoff-preview.png` });
+  }
+
+  expect(errors).toEqual([]);
+});
+
+test('renders /downloads?handoff=1 2-step guided sideload & auto-resume banner and passes axe WCAG 2.2 AA in dark & light themes', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  await page.route('**/downloads/manifest.json*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 1,
+        appVersion: '1.0.26',
+        commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        shortSha: 'abcdef1',
+        builtAt: '2027-01-01T18:00:00Z',
+        runId: '987655',
+        androidSigningMode: 'release',
+        runUrl: 'https://github.com/peteclodi/3d-planner/releases/tag/latest',
+        artifacts: [
+          {
+            id: 'android-room-scanner-apk',
+            platform: 'android',
+            format: 'apk',
+            label: 'ARCore Room Scanner APK',
+            filename: '3d-planner-room-scanner-android.apk',
+            url: 'https://github.com/peteclodi/3d-planner/releases/download/latest/3d-planner-room-scanner-android.apk',
+            arch: 'arm64-v8a',
+            contentType: 'application/vnd.android.package-archive',
+            sizeBytes: 19_922_944,
+            sha256: 'a1b2c3d4'.repeat(8),
+            recommended: true,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.goto(
+    '/downloads/?handoff=1&roomId=master&roomName=Bedroom&widthIn=120&lengthIn=180&ceilingHIn=96&kneeWallHIn=60&returnPath=%2F',
+    { waitUntil: 'domcontentloaded' }
+  );
+
+  await expect(page.locator('#handoff-resume-banner')).toBeVisible();
+  await expect(page.locator('#handoff-room-context')).toContainText('120" × 180"');
+  await expect(page.locator('#btn-handoff-launch-scan')).toHaveAttribute(
+    'href',
+    /^intent:\/\/scan\?.*#Intent;scheme=threedplanner;package=com\.threedplanner\.roomscanner;S\.browser_fallback_url=.*;end$/
+  );
+
+  // Simulate Step 1 download tap followed by visibilitychange return from APK installer
+  await page.evaluate(() => {
+    const step1 = document.getElementById('btn-handoff-download-apk');
+    step1?.addEventListener('click', (e) => e.preventDefault(), { once: true });
+    step1?.click();
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  await expect(page.locator('#handoff-step-launch')).toHaveClass(/is-ready-to-launch/);
+  await expect(page.locator('#handoff-resume-status')).toContainText('Step 2');
+
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+  if (screenshotDir) {
+    await page.screenshot({ path: `${screenshotDir}/mobile-412x915-downloads-handoff.png` });
+  }
+
+  for (const theme of THEMES) {
+    await page.evaluate((t) => {
+      document.documentElement.setAttribute('data-theme', t);
+    }, theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const axe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(axe.violations, `downloads handoff banner axe (${theme})`).toEqual([]);
+  }
+
+  // Dismiss hides banner and clears pending handoff localStorage
+  await page.click('#btn-handoff-dismiss');
+  await expect(page.locator('#handoff-resume-banner')).toBeHidden();
+  const storedAfterDismiss = await page.evaluate(() =>
+    window.localStorage.getItem('3d_planner_pending_scan_handoff_v1')
+  );
+  expect(storedAfterDismiss).toBeNull();
+
+  expect(errors).toEqual([]);
+});

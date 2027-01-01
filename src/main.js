@@ -1,7 +1,19 @@
+import {
+  buildAndroidScanIntentUri,
+  buildCleanUrlWithoutHandoffCode,
+  buildDownloadsHandoffPath,
+  clearPendingScanHandoff,
+  createScanHandoffContext,
+  parseInboundReturnSearch,
+  parseScanHandoffSearch,
+  savePendingScanHandoff,
+} from './domain/androidHandoffModel.js';
 import { ClearanceEvaluator } from './domain/clearanceRules.js';
+import { DetectedDevice, detectUserDevice } from './domain/downloadsModel.js';
 import { CameraPreset, StatusTone, StoreEvent } from './domain/enums.js';
 import { computeRoomDoorOpenAngles } from './domain/geometryMath.js';
 import { AppClock } from './domain/roomClock.js';
+import { DEFAULT_ROOM_CONFIG } from './domain/roomConfig.js';
 import { BugSmasherIntegration } from './integrations/bugSmasherBridge.js';
 import { WebUpdateController, WebUpdateState } from './integrations/webUpdateController.js';
 import { CameraController } from './scene/cameraController.js';
@@ -37,6 +49,40 @@ function getMeshSignature(item) {
     ? `${item.drawerConfig.layout}:${item.drawerConfig.sizeProfile}:${item.drawerConfig.rows}x${item.drawerConfig.cols}`
     : '';
   return `${item.type}|${item.w}|${item.d}|${item.h}|${item.color}|${dc}`;
+}
+
+/**
+ * Handles uninstalled Android App Link browser fallback visits to `/app/scan?...`
+ * by saving `PendingScanHandoff` and redirecting cleanly to `/downloads?handoff=1&...`.
+ * @param {Pick<Location, 'pathname' | 'search' | 'origin' | 'replace'>} loc
+ * @param {import('./domain/androidHandoffModel.js').StorageLike | null} storage
+ * @returns {boolean} `true` when a redirect was triggered.
+ */
+export function handleAppScanFallbackRoute(loc, storage) {
+  if (loc.pathname !== '/app/scan' && !loc.pathname.startsWith('/app/scan/')) {
+    return false;
+  }
+  const context =
+    parseScanHandoffSearch(loc.search, {
+      roomConfig: DEFAULT_ROOM_CONFIG,
+      defaultOrigin: loc.origin,
+      requireHandoffFlag: false,
+    }) ?? createScanHandoffContext({ returnOrigin: loc.origin }, DEFAULT_ROOM_CONFIG);
+  savePendingScanHandoff(context, storage);
+  loc.replace(buildDownloadsHandoffPath(context));
+  return true;
+}
+
+/**
+ * Safely returns `window.localStorage` when accessible.
+ * @returns {import('./domain/androidHandoffModel.js').StorageLike | null}
+ */
+function getSafeStorage() {
+  try {
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -115,9 +161,31 @@ function bootstrap() {
     camera: sceneManager.camera,
     viewportElement: canvasContainer,
   });
+  /** @type {ScanImportModalView | null} */
+  let scanImportModalRef = null;
+
+  const launchAndroidRoomScan = () => {
+    const context = createScanHandoffContext(
+      {
+        returnOrigin: window.location.origin,
+        returnPath: window.location.pathname || '/',
+      },
+      store.getRoomConfig()
+    );
+    savePendingScanHandoff(context, getSafeStorage());
+    const device = detectUserDevice(navigator.userAgent, navigator.platform || '');
+    if (device === DetectedDevice.ANDROID) {
+      window.location.assign(buildAndroidScanIntentUri(context));
+      return;
+    }
+    headerView.closeDrawerIfCompact();
+    scanImportModalRef?.openForDesktopScanHandoff(buildDownloadsHandoffPath(context));
+  };
+
   const headerView = new HeaderView({
     store,
     onCameraPreset: (preset) => cameraController.applyPreset(preset, store.getRoomConfig()),
+    onLaunchAndroidScan: launchAndroidRoomScan,
   });
   const sidebarView = new SidebarView({
     store,
@@ -136,6 +204,7 @@ function bootstrap() {
     store,
     ghostOverlay: scanGhostOverlay,
   });
+  scanImportModalRef = scanImportModalView;
   const themeSwitcherView = new ThemeSwitcherView();
   const warningBannerView = new WarningBannerView({ store });
   const updateBannerEl = document.getElementById('web-update-banner');
@@ -317,6 +386,20 @@ function bootstrap() {
   store.resetToPhotoLayout();
   cameraController.applyPreset(CameraPreset.PERSPECTIVE, store.getRoomConfig());
 
+  // Inbound return deep-link from Android (`/?handoffCode=AB3K7M&roomId=...`)
+  const inboundReturn = parseInboundReturnSearch(window.location.search);
+  if (inboundReturn) {
+    const cleanUrl = buildCleanUrlWithoutHandoffCode(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash
+    );
+    window.history.replaceState(null, '', cleanUrl);
+    clearPendingScanHandoff(getSafeStorage());
+    headerView.closeDrawerIfCompact();
+    void scanImportModalView.openWithHandoffCode(inboundReturn.handoffCode, { autoPreview: true });
+  }
+
   const clockTimerId = window.setInterval(() => {
     store.setClockState(appClock.isNighttime(), appClock.getFormattedTime());
   }, 500);
@@ -398,6 +481,9 @@ function bootstrap() {
 }
 
 const initPlanner = () => {
+  if (handleAppScanFallbackRoute(window.location, getSafeStorage())) {
+    return;
+  }
   const destroyPlanner = bootstrap();
   const onPageHide = (/** @type {PageTransitionEvent} */ event) => {
     if (event.persisted) {
@@ -417,8 +503,10 @@ const initPlanner = () => {
   });
 };
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initPlanner, { once: true });
-} else {
-  initPlanner();
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initPlanner, { once: true });
+  } else {
+    initPlanner();
+  }
 }

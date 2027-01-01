@@ -22,6 +22,8 @@ import com.threedplanner.roomscanner.model.ScanSourceMode
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
 import com.threedplanner.roomscanner.model.WallSolveMetadata
+import com.threedplanner.roomscanner.security.DeepLinkContract
+import com.threedplanner.roomscanner.security.IncomingScanDeepLink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +39,13 @@ enum class ScanStep(val stepNumber: Int, val label: String) {
   HANDOFF_SHARE(4, "Handoff"),
 }
 
+enum class PerimeterField(val label: String) {
+  WIDTH("Width"),
+  LENGTH("Length"),
+  CEILING("Ceiling"),
+  KNEE_WALL("Knee Wall"),
+}
+
 data class WallScanUiState(
   val currentStep: ScanStep = ScanStep.PERIMETER_SETUP,
   val widthInput: String = "120",
@@ -48,8 +57,10 @@ data class WallScanUiState(
   val allowGemini: Boolean = true,
   val forcePhotoOnly: Boolean = false,
   val showDepthHeatmap: Boolean = false,
+  val isHintModeArmed: Boolean = false,
   val activeHintKind: ScanFeatureKind = ScanFeatureKind.DOOR,
   val roughHints: List<RoughFeatureHintDto> = emptyList(),
+  val linkedWebContext: IncomingScanDeepLink? = null,
   val serverBaseUrl: String = BuildConfig.VISION_API_BASE_URL,
   val hasCameraPermission: Boolean = false,
   val arTelemetry: ArTelemetryState = ArTelemetryState(),
@@ -108,6 +119,33 @@ data class WallScanUiState(
   val formattedHandoffCode: String?
     get() = handoffResponse?.code?.let { DepthFrameEncoder.formatHandoffCodeDisplay(it) }
 
+  val liveFeetInchesSummary: String
+    get() {
+      val w = widthInput.toDoubleOrNull()?.let(DeepLinkContract::formatFeetAndInches) ?: "—"
+      val l = lengthInput.toDoubleOrNull()?.let(DeepLinkContract::formatFeetAndInches) ?: "—"
+      val c = ceilingHInput.toDoubleOrNull()?.let(DeepLinkContract::formatFeetAndInches) ?: "—"
+      val kneeVal = kneeWallHInput.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+      val base = "$w × $l • Ceil $c"
+      return if (kneeVal != null) {
+        "$base • Knee ${DeepLinkContract.formatFeetAndInches(kneeVal)}"
+      } else {
+        base
+      }
+    }
+
+  fun buildReturnWebPlannerUrl(): String? {
+    val code = handoffResponse?.code ?: return null
+    val linked = linkedWebContext
+    return DeepLinkContract.buildReturnWebUrl(
+      rawHandoffCode = code,
+      returnOrigin = linked?.returnOrigin ?: serverBaseUrl,
+      roomId = linked?.roomId,
+      houseId = linked?.houseId,
+      floorId = linked?.floorId,
+      fallbackReturnOrigin = BuildConfig.VISION_API_BASE_URL,
+    )
+  }
+
   val exportJsonPreview: String?
     get() = buildRoomScanBundle()?.let { VisionApiClient.exportScanBundleJson(it) }
 
@@ -153,10 +191,76 @@ class WallScanViewModel(
     _uiState.update {
       it.copy(
         selectedWall = wallId,
+        isHintModeArmed = false,
         roughHints = emptyList(),
         pendingSolvedWall = null,
         errorMessage = null,
       )
+    }
+  }
+
+  fun applyIncomingDeepLink(deepLink: IncomingScanDeepLink) {
+    updatePerimeterField {
+      copy(
+        currentStep = ScanStep.PERIMETER_SETUP,
+        linkedWebContext = deepLink,
+        widthInput = deepLink.widthIn?.let(DeepLinkContract::formatDimensionInput) ?: widthInput,
+        lengthInput = deepLink.lengthIn?.let(DeepLinkContract::formatDimensionInput) ?: lengthInput,
+        ceilingHInput = deepLink.ceilingHIn?.let(DeepLinkContract::formatDimensionInput) ?: ceilingHInput,
+        kneeWallHInput = when {
+          deepLink.clearKneeWall -> ""
+          deepLink.kneeWallHIn != null -> DeepLinkContract.formatDimensionInput(deepLink.kneeWallHIn)
+          else -> kneeWallHInput
+        },
+        selectedWall = deepLink.wallId ?: selectedWall,
+        isHintModeArmed = false,
+        statusMessage = "Linked from Web Planner: ${deepLink.displayRoomName}",
+      )
+    }
+  }
+
+  fun clearLinkedWebContext() {
+    _uiState.update { it.copy(linkedWebContext = null) }
+  }
+
+  fun nudgeDimension(field: PerimeterField, deltaInches: Double) {
+    updatePerimeterField {
+      when (field) {
+        PerimeterField.WIDTH -> {
+          val base = widthInput.toDoubleOrNull() ?: 120.0
+          val next = (base + deltaInches).coerceIn(
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.WIDTH_MIN_IN,
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.WIDTH_MAX_IN,
+          )
+          copy(widthInput = DeepLinkContract.formatDimensionInput(next))
+        }
+        PerimeterField.LENGTH -> {
+          val base = lengthInput.toDoubleOrNull() ?: 144.0
+          val next = (base + deltaInches).coerceIn(
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.LENGTH_MIN_IN,
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.LENGTH_MAX_IN,
+          )
+          copy(lengthInput = DeepLinkContract.formatDimensionInput(next))
+        }
+        PerimeterField.CEILING -> {
+          val base = ceilingHInput.toDoubleOrNull() ?: 96.0
+          val next = (base + deltaInches).coerceIn(
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.CEILING_MIN_IN,
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.CEILING_MAX_IN,
+          )
+          copy(ceilingHInput = DeepLinkContract.formatDimensionInput(next))
+        }
+        PerimeterField.KNEE_WALL -> {
+          val base = kneeWallHInput.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull() ?: 60.0
+          val maxCeiling = ceilingHInput.toDoubleOrNull()
+            ?: com.threedplanner.roomscanner.model.RoomPerimeterLimits.KNEE_WALL_MAX_IN
+          val next = (base + deltaInches).coerceIn(
+            com.threedplanner.roomscanner.model.RoomPerimeterLimits.KNEE_WALL_MIN_IN,
+            minOf(com.threedplanner.roomscanner.model.RoomPerimeterLimits.KNEE_WALL_MAX_IN, maxCeiling),
+          )
+          copy(kneeWallHInput = DeepLinkContract.formatDimensionInput(next))
+        }
+      }
     }
   }
 
@@ -172,6 +276,14 @@ class WallScanViewModel(
     _uiState.update { it.copy(showDepthHeatmap = !it.showDepthHeatmap) }
   }
 
+  fun toggleHintMode() {
+    _uiState.update { it.copy(isHintModeArmed = !it.isHintModeArmed) }
+  }
+
+  fun setHintModeArmed(armed: Boolean) {
+    _uiState.update { it.copy(isHintModeArmed = armed) }
+  }
+
   fun setActiveHintKind(kind: ScanFeatureKind) {
     _uiState.update { it.copy(activeHintKind = kind) }
   }
@@ -180,6 +292,7 @@ class WallScanViewModel(
     val clampedX = normalizedX.coerceIn(0.0, 1.0)
     val clampedY = normalizedY.coerceIn(0.0, 1.0)
     _uiState.update { state ->
+      if (!state.isHintModeArmed) return@update state
       if (state.roughHints.size >= 16) return@update state
       val hint = RoughFeatureHintDto(
         kind = state.activeHintKind,
@@ -368,6 +481,7 @@ class WallScanViewModel(
       state.copy(
         solvedWalls = updatedWalls,
         pendingSolvedWall = null,
+        isHintModeArmed = false,
         roughHints = emptyList(),
         selectedWall = nextUnscanned ?: state.selectedWall,
         currentStep = if (shouldHandoff) ScanStep.HANDOFF_SHARE else ScanStep.AR_CAPTURE,
@@ -382,6 +496,7 @@ class WallScanViewModel(
     _uiState.update {
       it.copy(
         pendingSolvedWall = null,
+        isHintModeArmed = false,
         roughHints = emptyList(),
         currentStep = ScanStep.AR_CAPTURE,
         errorMessage = null,
@@ -390,7 +505,23 @@ class WallScanViewModel(
   }
 
   fun requestHandoffCode() {
+    createHandoffInternal(onReady = null)
+  }
+
+  fun openInWebPlanner(onLaunchUrl: (String) -> Unit) {
+    val existingUrl = _uiState.value.buildReturnWebPlannerUrl()
+    if (existingUrl != null) {
+      onLaunchUrl(existingUrl)
+      return
+    }
+    createHandoffInternal {
+      _uiState.value.buildReturnWebPlannerUrl()?.let(onLaunchUrl)
+    }
+  }
+
+  private fun createHandoffInternal(onReady: (() -> Unit)?) {
     val state = _uiState.value
+    if (state.isCreatingHandoff) return
     val bundle = state.buildRoomScanBundle() ?: run {
       _uiState.update { it.copy(errorMessage = "Accept at least one solved wall before creating a handoff code.") }
       return
@@ -407,6 +538,7 @@ class WallScanViewModel(
             statusMessage = "Handoff code ready (${response.ttlSeconds / 60}-min TTL, geometry only).",
           )
         }
+        onReady?.invoke()
       }.onFailure { error ->
         _uiState.update { current ->
           current.copy(
@@ -423,6 +555,7 @@ class WallScanViewModel(
       current.copy(
         currentStep = ScanStep.PERIMETER_SETUP,
         selectedWall = WallId.NORTH,
+        isHintModeArmed = false,
         roughHints = emptyList(),
         pendingSolvedWall = null,
         solvedWalls = emptyMap(),

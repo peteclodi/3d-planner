@@ -30,7 +30,11 @@
       </div>
 
       <nav class="glass toolbar-card" aria-label="Camera presets and layout actions">
-        <div class="toolbar-scroll">
+        <div id="toolbar-scroll" class="toolbar-scroll">
+          <button type="button" id="btn-launch-android-scan" class="btn btn-accent">
+            Scan Room
+          </button>
+          <span class="toolbar-divider" aria-hidden="true"></span>
           <button type="button" class="btn" data-camera-preset="perspective">Perspective</button>
           <button type="button" class="btn" data-camera-preset="top">Top-Down</button>
           <button type="button" class="btn" data-camera-preset="door">From Door</button>
@@ -72,7 +76,8 @@
           aria-expanded="true"
           aria-controls="sidebar"
         >
-          Edit Room &amp; Furniture
+          <span class="toolbar-toggle-label-full">Edit Room &amp; Furniture</span>
+          <span class="toolbar-toggle-label-short">Edit Room</span>
         </button>
       </nav>
     </header>
@@ -98,7 +103,7 @@
       hidden
     >
       <div class="selection-header">
-        <div>
+        <div class="selection-meta">
           <h2 id="sel-name" class="selection-title">Selected Item</h2>
           <p id="sel-dims-text" class="selection-dims">42" × 78" × 62"</p>
         </div>
@@ -125,37 +130,20 @@
             class="btn btn-compact btn-danger"
             aria-label="Delete selected item"
           >
+            Delete
+          </button>
+          <button
+            type="button"
+            id="btn-deselect-item"
+            class="btn btn-compact glass-light"
+            aria-label="Close selected item controls"
+          >
             ✕
           </button>
         </div>
       </div>
 
-      <div class="field-grid">
-        <label class="field-label" for="sel-w">
-          W (in)
-          <input id="sel-w" type="number" min="4" max="140" step="1" class="number-input" />
-        </label>
-        <label class="field-label" for="sel-d">
-          D/L (in)
-          <input id="sel-d" type="number" min="4" max="160" step="1" class="number-input" />
-        </label>
-        <label class="field-label" for="sel-h">
-          H (in)
-          <input id="sel-h" type="number" min="0.5" max="96" step="0.5" class="number-input" />
-        </label>
-      </div>
-
-      <div class="position-row">
-        <div class="position-inputs">
-          <label class="field-label" for="sel-x">
-            X (in)
-            <input id="sel-x" type="number" min="4" max="104" step="1" class="number-input" />
-          </label>
-          <label class="field-label" for="sel-z">
-            Z (in)
-            <input id="sel-z" type="number" min="4" max="164" step="1" class="number-input" />
-          </label>
-        </div>
+      <div class="selection-quick-bar">
         <div class="nudge-controls" role="group" aria-label="Move selected item">
           <div class="nudge-header">
             <span class="nudge-label">Nudge</span>
@@ -196,87 +184,129 @@
             </button>
           </div>
         </div>
-      </div>
 
-      <div class="selection-bottom">
-        <div class="field-label selection-angle">
-          <div class="slider-header">
-            <label class="slider-label" for="sel-angle">Angle</label>
-            <span class="slider-value-edit">
-              <input
-                id="sel-angle-input"
-                type="number"
-                min="0"
-                max="359"
-                step="1"
-                value="0"
-                inputmode="numeric"
-                class="slider-number-input"
-                aria-label="Rotation angle in degrees"
-              />
-              <span class="slider-unit" aria-hidden="true">°</span>
-            </span>
-          </div>
-          <input id="sel-angle" type="range" min="0" max="359" value="0" class="range-input" />
+        <div class="selection-quick-right">
+          <label class="field-label selection-color-field" for="sel-color">
+            <span class="selection-color-label">Color</span>
+            <input id="sel-color" type="color" value="#f5b8c2" class="color-input" />
+          </label>
+          <button
+            type="button"
+            id="btn-toggle-selection-details"
+            class="btn btn-compact glass-light selection-details-toggle"
+            aria-expanded="true"
+            aria-controls="selection-details-body"
+          >
+            Compact ▴
+          </button>
         </div>
-        <label class="field-label" for="sel-color">
-          Color
-          <input id="sel-color" type="color" value="#f5b8c2" class="color-input" />
-        </label>
       </div>
 
-      <div class="color-presets-section">
-        <span class="slider-label">Room Color Presets</span>
-        <div
-          id="sel-color-presets"
-          class="color-presets-row"
-          role="group"
-          aria-label="Room color presets for selected item"
-        ></div>
-      </div>
+      <div id="selection-details-body" class="selection-details-body scroller">
+        <div class="field-grid">
+          <label class="field-label" for="sel-w">
+            W (in)
+            <input id="sel-w" type="number" min="4" max="140" step="1" class="number-input" />
+          </label>
+          <label class="field-label" for="sel-d">
+            D/L (in)
+            <input id="sel-d" type="number" min="4" max="160" step="1" class="number-input" />
+          </label>
+          <label class="field-label" for="sel-h">
+            H (in)
+            <input id="sel-h" type="number" min="0.5" max="96" step="0.5" class="number-input" />
+          </label>
+        </div>
 
-      <div id="sel-drawer-config" class="drawer-config-section" hidden>
-        <h3 class="drawer-config-heading">Drawer Configuration</h3>
-        <div class="drawer-config-grid">
-          <label class="field-label" for="sel-drawer-layout">
-            Layout
-            <select id="sel-drawer-layout" class="select-input">
-              <option value="stacked">Stacked</option>
-              <option value="double_wide">Double-Wide</option>
-              <option value="split_top">Split Top</option>
-              <option value="mixed_grid">Mixed Grid</option>
-            </select>
-          </label>
-          <label class="field-label" for="sel-drawer-size">
-            Drawer Sizes
-            <select id="sel-drawer-size" class="select-input">
-              <option value="uniform">Uniform</option>
-              <option value="graduated">Graduated</option>
-              <option value="deep_bottom">Deep Bottom</option>
-            </select>
-          </label>
-          <label class="field-label" for="sel-drawer-rows">
-            Rows
-            <input
-              id="sel-drawer-rows"
-              type="number"
-              min="1"
-              max="8"
-              step="1"
-              class="number-input"
-            />
-          </label>
-          <label class="field-label" for="sel-drawer-cols">
-            Columns
-            <input
-              id="sel-drawer-cols"
-              type="number"
-              min="1"
-              max="4"
-              step="1"
-              class="number-input"
-            />
-          </label>
+        <div class="position-row">
+          <div class="position-inputs">
+            <label class="field-label" for="sel-x">
+              X (in)
+              <input id="sel-x" type="number" min="4" max="104" step="1" class="number-input" />
+            </label>
+            <label class="field-label" for="sel-z">
+              Z (in)
+              <input id="sel-z" type="number" min="4" max="164" step="1" class="number-input" />
+            </label>
+          </div>
+        </div>
+
+        <div class="selection-bottom">
+          <div class="field-label selection-angle">
+            <div class="slider-header">
+              <label class="slider-label" for="sel-angle">Angle</label>
+              <span class="slider-value-edit">
+                <input
+                  id="sel-angle-input"
+                  type="number"
+                  min="0"
+                  max="359"
+                  step="1"
+                  value="0"
+                  inputmode="numeric"
+                  class="slider-number-input"
+                  aria-label="Rotation angle in degrees"
+                />
+                <span class="slider-unit" aria-hidden="true">°</span>
+              </span>
+            </div>
+            <input id="sel-angle" type="range" min="0" max="359" value="0" class="range-input" />
+          </div>
+        </div>
+
+        <div class="color-presets-section">
+          <span class="slider-label">Room Color Presets</span>
+          <div
+            id="sel-color-presets"
+            class="color-presets-row"
+            role="group"
+            aria-label="Room color presets for selected item"
+          ></div>
+        </div>
+
+        <div id="sel-drawer-config" class="drawer-config-section" hidden>
+          <h3 class="drawer-config-heading">Drawer Configuration</h3>
+          <div class="drawer-config-grid">
+            <label class="field-label" for="sel-drawer-layout">
+              Layout
+              <select id="sel-drawer-layout" class="select-input">
+                <option value="stacked">Stacked</option>
+                <option value="double_wide">Double-Wide</option>
+                <option value="split_top">Split Top</option>
+                <option value="mixed_grid">Mixed Grid</option>
+              </select>
+            </label>
+            <label class="field-label" for="sel-drawer-size">
+              Drawer Sizes
+              <select id="sel-drawer-size" class="select-input">
+                <option value="uniform">Uniform</option>
+                <option value="graduated">Graduated</option>
+                <option value="deep_bottom">Deep Bottom</option>
+              </select>
+            </label>
+            <label class="field-label" for="sel-drawer-rows">
+              Rows
+              <input
+                id="sel-drawer-rows"
+                type="number"
+                min="1"
+                max="8"
+                step="1"
+                class="number-input"
+              />
+            </label>
+            <label class="field-label" for="sel-drawer-cols">
+              Columns
+              <input
+                id="sel-drawer-cols"
+                type="number"
+                min="1"
+                max="4"
+                step="1"
+                class="number-input"
+              />
+            </label>
+          </div>
         </div>
       </div>
     </section>
@@ -284,18 +314,29 @@
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
 
     <aside id="sidebar" class="glass sidebar" aria-label="Room and furniture editor">
-      <div class="sidebar-drawer-header">
+      <div id="sidebar-drawer-header" class="sidebar-drawer-header">
         <span class="drawer-handle" aria-hidden="true"></span>
         <div class="sidebar-drawer-bar">
           <span class="sidebar-drawer-title">Room &amp; Furniture</span>
-          <button
-            type="button"
-            id="close-sidebar-btn"
-            class="btn btn-compact glass-light"
-            aria-label="Close editor"
-          >
-            ✕
-          </button>
+          <div class="sidebar-drawer-actions">
+            <button
+              type="button"
+              id="btn-cycle-sidebar-detent"
+              class="btn btn-compact glass-light"
+              aria-label="Height: Half (switch to Full)"
+              hidden
+            >
+              Height: Half
+            </button>
+            <button
+              type="button"
+              id="close-sidebar-btn"
+              class="btn btn-compact glass-light"
+              aria-label="Close editor"
+            >
+              ✕
+            </button>
+          </div>
         </div>
       </div>
 
@@ -402,17 +443,24 @@
           <div class="glass-light scan-import-cta">
             <div class="scan-import-cta-copy">
               <strong class="scan-import-cta-title">Android ARCore Room Scan</strong>
-              <span class="helper-copy">Import scanned walls via 6-char code or JSON file.</span>
+              <span class="helper-copy"
+                >Launch Pixel ARCore scanner or import via 6-char code or JSON file.</span
+              >
             </div>
-            <button
-              type="button"
-              id="btn-import-room-scan"
-              class="btn btn-accent"
-              aria-haspopup="dialog"
-              aria-controls="scan-import-modal"
-            >
-              Import Room Scan
-            </button>
+            <div class="scan-import-cta-actions">
+              <button type="button" id="btn-room-launch-android-scan" class="btn btn-primary">
+                Scan Room
+              </button>
+              <button
+                type="button"
+                id="btn-import-room-scan"
+                class="btn btn-accent"
+                aria-haspopup="dialog"
+                aria-controls="scan-import-modal"
+              >
+                Import Room Scan
+              </button>
+            </div>
           </div>
           <p class="helper-copy">Tweak any measurement in inches. The 3D model updates live.</p>
           <div id="room-sliders" class="slider-list"></div>
@@ -678,6 +726,21 @@
           <p id="scan-code-hint" class="helper-copy">
             Enter the 6-character code displayed on your Android scanner. Expires after 15 minutes.
           </p>
+          <div id="scan-handoff-callout" class="glass-light scan-handoff-callout">
+            <span class="helper-copy">
+              Scanning on Pixel 7 Pro or Pixel 10a? Open the scanner pre-loaded with this room’s
+              dimensions:
+            </span>
+            <div class="scan-handoff-callout-actions">
+              <a
+                id="link-scan-downloads-handoff"
+                href="/downloads?handoff=1"
+                class="btn btn-compact btn-accent toolbar-downloads-link"
+              >
+                Android Scanner &amp; APK Setup →
+              </a>
+            </div>
+          </div>
         </div>
 
         <div
