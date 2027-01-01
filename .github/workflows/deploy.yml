@@ -39,6 +39,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       upload_artifacts: true
+    secrets: inherit
 
   publish-android-release:
     name: Publish Android Latest Release

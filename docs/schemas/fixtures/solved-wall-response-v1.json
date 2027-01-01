@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "scanId": "scan_fixture_0001",
+  "createdAt": "2027-01-01T20:00:00Z",
+  "sourceMode": "arcore_depth_fused",
+  "deviceModel": "Google Pixel 10a",
+  "roomDimsIn": {
+    "width": 120.0,
+    "length": 144.0,
+    "ceilingH": 96.0,
+    "kneeWallH": 60.0
+  },
+  "wall": {
+    "wallId": "north",
+    "wallWidthIn": 144.0,
+    "wallHeightIn": 96.0,
+    "scalePxPerIn": 10.0,
+    "reprojectionErrorPx": 0.42,
+    "depthCoverageRatio": 0.85,
+    "detectorUsed": "edge_depth_v1",
+    "baseboard": {
+      "heightIn": 4.2,
+      "protrusionIn": 0.6,
+      "confidence": 0.92
+    },
+    "features": [
+      {
+        "id": "door-1",
+        "kind": "door",
+        "label": "Entry Door",
+        "offsetIn": 8.0,
+        "widthIn": 30.0,
+        "heightIn": 80.0,
+        "bottomIn": 0.0,
+        "depthDeltaIn": -2.1,
+        "trimWidthIn": 2.5,
+        "hingeSide": "right",
+        "confidence": 0.94
+      }
+    ],
+    "warnings": []
+  },
+  "handoffCode": "AB3K7M",
+  "handoffExpiresAt": "2027-01-01T20:15:00Z"
+}
