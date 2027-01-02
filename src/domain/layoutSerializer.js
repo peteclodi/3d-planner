@@ -1,3 +1,4 @@
+import { FurnitureType } from './enums.js';
 import {
   createFurnitureItem,
   getCatalogItemByType,
@@ -102,6 +103,22 @@ function finiteOrFallback(value, fallback) {
 }
 
 /**
+ * Resolves fallback metadata for an imported furniture type (including scanned boxes).
+ * @param {import('./enums.js').FurnitureTypeValue} type
+ * @returns {{ name: string, w: number, d: number, h: number, color: string } | null}
+ */
+function resolveImportFallback(type) {
+  const catalogDef = getCatalogItemByType(type);
+  if (catalogDef) {
+    return catalogDef;
+  }
+  if (type === FurnitureType.SCANNED_FURNITURE_BOX) {
+    return { name: 'Scanned Furniture', w: 30, d: 20, h: 30, color: '#cbd5e1' };
+  }
+  return null;
+}
+
+/**
  * Validates and sanitizes a single imported furniture entry.
  * Returns null if the entry is invalid.
  * @param {unknown} rawEntry
@@ -112,22 +129,28 @@ function sanitizeImportedFurnitureItem(rawEntry, roomConfig) {
   if (!isPlainObject(rawEntry) || !isValidFurnitureType(rawEntry.type)) {
     return null;
   }
-
-  const catalogDef = getCatalogItemByType(rawEntry.type);
-  if (!catalogDef) {
+  const fallback = resolveImportFallback(rawEntry.type);
+  if (!fallback) {
     return null;
   }
 
   const item = createFurnitureItem(
     {
       type: rawEntry.type,
-      name: typeof rawEntry.name === 'string' ? rawEntry.name : catalogDef.name,
-      w: finiteOrFallback(rawEntry.w, catalogDef.w),
-      d: finiteOrFallback(rawEntry.d, catalogDef.d),
-      h: finiteOrFallback(rawEntry.h, catalogDef.h),
-      color: typeof rawEntry.color === 'string' ? rawEntry.color : catalogDef.color,
+      name: typeof rawEntry.name === 'string' ? rawEntry.name : fallback.name,
+      w: finiteOrFallback(rawEntry.w, fallback.w),
+      d: finiteOrFallback(rawEntry.d, fallback.d),
+      h: finiteOrFallback(rawEntry.h, fallback.h),
+      color: typeof rawEntry.color === 'string' ? rawEntry.color : fallback.color,
       drawerConfig: /** @type {import('./furnitureCatalog.js').DrawerConfig | undefined} */ (
         rawEntry.drawerConfig
+      ),
+      parametricConfig:
+        /** @type {import('./parametricFurniture.js').ParametricConfig | undefined} */ (
+          rawEntry.parametricConfig
+        ),
+      materialSlots: /** @type {import('./parametricFurniture.js').MaterialSlots | undefined} */ (
+        rawEntry.materialSlots
       ),
     },
     {

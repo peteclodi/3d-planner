@@ -1,8 +1,10 @@
 import * as THREE from 'three';
+import { sanitizeRoomArchitecturalConfig } from '../domain/architecturalCatalog.js';
 import { ClosetVisitor, FeatureId, WallId } from '../domain/enums.js';
-import { computeRoomDoorOpenAngles, formatDecimalFeet } from '../domain/geometryMath.js';
+import { clamp, computeRoomDoorOpenAngles, formatDecimalFeet } from '../domain/geometryMath.js';
 import { computePolygonBounds, computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
 import { isNonRectangularPolygon } from '../state/houseStore.js';
+import { createMountedWallFeatureMesh } from './builtinBuilders.js';
 import { disposeObject3D } from './disposeUtils.js';
 import { normalizeExtrudedFloorUVs } from './materialProvider.js';
 import { addSwingArc, buildFloorGrid, createWallMaterial } from './roomHelpersBuilder.js';
@@ -13,6 +15,18 @@ import {
   buildSouthWall,
   buildWestWall,
 } from './wallBuilders.js';
+
+/**
+ * Extracts and sanitizes `RoomArchitecturalConfig` from a `RoomModelV2` (if present).
+ * @param {import('../domain/houseModel.js').RoomModelV2 | null} roomV2
+ * @returns {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig}
+ */
+function resolveArchConfig(roomV2) {
+  const fromCeiling = /** @type {Record<string, unknown> | undefined} */ (
+    /** @type {unknown} */ (roomV2?.ceilingProfile)
+  )?.architecturalConfig;
+  return sanitizeRoomArchitecturalConfig(roomV2?.architecturalConfig ?? fromCeiling);
+}
 
 /**
  * @typedef {Object} DimensionAnchor
@@ -73,7 +87,9 @@ export class RoomBuilder {
       return this.buildPolygonRoom(cfg, polygonRoom);
     }
     this.clearGroups();
-    const doorAngles = computeRoomDoorOpenAngles(cfg, furnitureItems, isNighttime);
+    const archConfig = resolveArchConfig(polygonRoom);
+    const effectiveNightMonster = isNighttime && archConfig.doors.closetEasterEggEnabled !== false;
+    const doorAngles = computeRoomDoorOpenAngles(cfg, furnitureItems, effectiveNightMonster);
 
     const width = cfg.width;
     const length = cfg.length;
@@ -150,6 +166,7 @@ export class RoomBuilder {
       wallMat: westWallMat,
       trimMat,
       textureProvider: this.textureProvider,
+      archConfig,
     });
     this.roomGroup.add(westResult.wall);
 
@@ -162,6 +179,7 @@ export class RoomBuilder {
       wallT,
       drywallMat: eastWallMat,
       whiteTrimMat,
+      archConfig,
     });
     this.roomGroup.add(eastWall);
 
@@ -174,6 +192,7 @@ export class RoomBuilder {
       wallMat: northWallMat,
       trimMat,
       openAngleRad: doorAngles.entryAngleRad,
+      archConfig,
     });
     this.roomGroup.add(northResult.group);
 
@@ -188,8 +207,10 @@ export class RoomBuilder {
       closetVisitor,
       isNighttime,
       openAngleRad: doorAngles.closetAngleRad,
+      archConfig,
     });
     this.roomGroup.add(southResult.group);
+    this.attachRectangularSegmentFeatures(polygonRoom, width, length, ceilingH, kneeWallH, trimMat);
 
     const swingObjects = [
       addSwingArc(
@@ -305,6 +326,7 @@ export class RoomBuilder {
    */
   buildPolygonRoom(cfg, roomV2) {
     this.clearGroups();
+    const archConfig = resolveArchConfig(roomV2);
     const vertices = roomV2.perimeter.vertices;
     const bounds = computePolygonBounds(vertices);
     const ceilingH = roomV2.ceilingProfile?.ceilingHIn ?? cfg.ceilingH;
@@ -370,7 +392,7 @@ export class RoomBuilder {
       wallMesh.receiveShadow = true;
       segGroup.add(wallMesh);
 
-      const bbH = 4.25;
+      const bbH = clamp(archConfig.trim.baseboardHeightIn ?? 4.5, 2, 10);
       const bbT = 0.65;
       const bbMesh = new THREE.Mesh(new THREE.BoxGeometry(geom.lengthIn, bbH, bbT), trimMat);
       bbMesh.position.set(
@@ -380,6 +402,26 @@ export class RoomBuilder {
       );
       bbMesh.rotation.y = rotY;
       segGroup.add(bbMesh);
+
+      if (archConfig.trim.crownMoldingEnabled) {
+        const crown = new THREE.Mesh(new THREE.BoxGeometry(geom.lengthIn, 2.8, 1.4), trimMat);
+        crown.position.set(
+          midX + geom.inwardNormal.x * 0.7,
+          ceilingH - 1.4,
+          midZ + geom.inwardNormal.z * 0.7
+        );
+        crown.rotation.y = rotY;
+        segGroup.add(crown);
+      }
+
+      if (Array.isArray(seg.features) && seg.features.length > 0) {
+        for (const feat of seg.features) {
+          const mounted = createMountedWallFeatureMesh(feat, geom.lengthIn, ceilingH, trimMat);
+          mounted.position.set(midX, 0, midZ);
+          mounted.rotation.y = rotY;
+          segGroup.add(mounted);
+        }
+      }
 
       const ox = geom.outwardNormal.x;
       const oz = geom.outwardNormal.z;
@@ -468,6 +510,50 @@ export class RoomBuilder {
   }
 
   /**
+   * Renders additional `WallFeatureSpec[]` entries stored on rectangular `roomV2.wallSegments`.
+   * @private
+   * @param {import('../domain/houseModel.js').RoomModelV2 | null} roomV2
+   * @param {number} width
+   * @param {number} length
+   * @param {number} ceilingH
+   * @param {number} kneeWallH
+   * @param {THREE.Material} trimMat
+   */
+  attachRectangularSegmentFeatures(roomV2, width, length, ceilingH, kneeWallH, trimMat) {
+    if (!roomV2?.wallSegments) {
+      return;
+    }
+    for (const seg of roomV2.wallSegments) {
+      if (!Array.isArray(seg.features) || seg.features.length === 0) {
+        continue;
+      }
+      const isNorth = seg.wallId === WallId.NORTH;
+      const isSouth = seg.wallId === WallId.SOUTH;
+      const isWest = seg.wallId === WallId.WEST;
+      const segLen = isNorth || isSouth ? length : width;
+      const segH = isSouth ? kneeWallH : ceilingH;
+
+      for (const feat of seg.features) {
+        const mounted = createMountedWallFeatureMesh(feat, segLen, segH, trimMat);
+        if (isNorth) {
+          mounted.position.set(width, 0, length * 0.5);
+          mounted.rotation.y = -Math.PI * 0.5;
+        } else if (isSouth) {
+          mounted.position.set(0, 0, length * 0.5);
+          mounted.rotation.y = Math.PI * 0.5;
+        } else if (isWest) {
+          mounted.position.set(width * 0.5, 0, 0);
+          mounted.rotation.y = 0;
+        } else {
+          mounted.position.set(width * 0.5, 0, length);
+          mounted.rotation.y = Math.PI;
+        }
+        this.roomGroup.add(mounted);
+      }
+    }
+  }
+
+  /**
    * @private
    * @param {number} width
    * @param {number} length
@@ -476,7 +562,15 @@ export class RoomBuilder {
    */
   resolveRectFloorMaterial(width, length, roomV2) {
     const finish = roomV2?.floorFinish;
-    const hasCustom = Boolean(finish?.materialId || finish?.materialRef || finish?.flooringKind);
+    const ext = /** @type {Record<string, unknown> | undefined} */ (
+      /** @type {unknown} */ (finish)
+    );
+    const hasCustom = Boolean(
+      finish?.materialId ||
+      finish?.materialRef ||
+      finish?.flooringKind ||
+      (typeof ext?.layAngleDeg === 'number' && ext.layAngleDeg !== 0)
+    );
     if (this.materialProvider && hasCustom) {
       return this.materialProvider.createFloorMaterial({
         floorFinish: finish,

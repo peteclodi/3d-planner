@@ -15,6 +15,23 @@ export const FurnitureType = Object.freeze({
   NIGHTSTAND: 'nightstand',
   RUG: 'rug',
   BEANBAG: 'beanbag',
+  QUEEN_BED: 'queen_bed',
+  KING_BED: 'king_bed',
+  BUNK_BED: 'bunk_bed',
+  SOFA: 'sofa',
+  L_SECTIONAL: 'l_sectional',
+  ARMCHAIR: 'armchair',
+  MEDIA_CONSOLE: 'media_console',
+  DOUBLE_DRESSER: 'double_dresser',
+  SIDEBOARD: 'sideboard',
+  DINING_TABLE: 'dining_table',
+  COFFEE_TABLE: 'coffee_table',
+  KITCHEN_ISLAND: 'kitchen_island',
+  L_DESK: 'l_desk',
+  BOOKCASE_UNIT: 'bookcase_unit',
+  CUBE_ORGANIZER: 'cube_organizer',
+  CABINET_HUTCH: 'cabinet_hutch',
+  SCANNED_FURNITURE_BOX: 'scanned_furniture_box',
 });
 
 export const CameraPreset = Object.freeze({
@@ -228,6 +245,120 @@ export const FlooringKind = Object.freeze({
   VINYL: 'vinyl',
 });
 
+export const FurnitureArchetype = Object.freeze({
+  CASEGOODS: 'casegoods',
+  SEATING: 'seating',
+  BED: 'bed',
+  TABLE_DESK: 'table_desk',
+  SHELVING: 'shelving',
+  AREA_RUG: 'area_rug',
+  LIGHTING: 'lighting',
+  SCANNED_BOX: 'scanned_box',
+});
+
+export const ChaiseSide = Object.freeze({
+  NONE: 'none',
+  LEFT: 'left',
+  RIGHT: 'right',
+});
+
+export const LegStyle = Object.freeze({
+  PLINTH: 'plinth',
+  TAPERED: 'tapered',
+  HAIRPIN: 'hairpin',
+  BLOCK: 'block',
+  PEDESTAL: 'pedestal',
+  TRESTLE: 'trestle',
+});
+
+export const HandleStyle = Object.freeze({
+  BAR: 'bar',
+  KNOB: 'knob',
+  CUP: 'cup',
+  RECESSED: 'recessed',
+});
+
+export const ArmStyle = Object.freeze({
+  TRACK: 'track',
+  ROLLED: 'rolled',
+  ARMLESS: 'armless',
+});
+
+export const HeadboardStyle = Object.freeze({
+  PANEL: 'panel',
+  SLAT: 'slat',
+  TUFTED: 'tufted',
+  HOUSE_FRAME: 'house_frame',
+});
+
+export const TableTopShape = Object.freeze({
+  RECTANGLE: 'rectangle',
+  ROUND: 'round',
+  OVAL: 'oval',
+  L_SHAPE: 'l_shape',
+});
+
+export const RugShape = Object.freeze({
+  RECTANGLE: 'rectangle',
+  ROUND: 'round',
+  OVAL: 'oval',
+  RUNNER: 'runner',
+});
+
+export const RugPattern = Object.freeze({
+  SOLID: 'solid',
+  BORDERED: 'bordered',
+  STRIPED: 'striped',
+  TRELLIS: 'trellis',
+  SWATCH: 'swatch',
+});
+
+export const DoorStyle = Object.freeze({
+  SINGLE: 'single',
+  DOUBLE: 'double',
+  BIFOLD: 'bifold',
+  POCKET: 'pocket',
+  BARN: 'barn',
+  ARCHWAY: 'archway',
+});
+
+export const DoorPanelStyle = Object.freeze({
+  FLUSH: 'flush',
+  TWO_PANEL: 'two_panel',
+  FOUR_PANEL: 'four_panel',
+  SIX_PANEL: 'six_panel',
+  FRENCH_GRID: 'french_grid',
+});
+
+export const WindowStyle = Object.freeze({
+  DOUBLE_HUNG: 'double_hung',
+  CASEMENT: 'casement',
+  SLIDER: 'slider',
+  PICTURE: 'picture',
+  BAY: 'bay',
+  GLASS_BLOCK: 'glass_block',
+});
+
+export const WindowTreatment = Object.freeze({
+  NONE: 'none',
+  BLINDS: 'blinds',
+  ROLLER_SHADE: 'roller_shade',
+  CURTAINS: 'curtains',
+});
+
+export const TrimProfile = Object.freeze({
+  FLAT: 'flat',
+  COLONIAL: 'colonial',
+  SHAKER: 'shaker',
+  CROWN: 'crown',
+});
+
+export const ValanceStyle = Object.freeze({
+  NONE: 'none',
+  FLAT: 'flat',
+  SCALLOPED: 'scalloped',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
@@ -257,3 +388,18 @@ export const FlooringKind = Object.freeze({
 /** @typedef {typeof CommentStatus[keyof typeof CommentStatus]} CommentStatusValue */
 /** @typedef {typeof MaterialCategory[keyof typeof MaterialCategory]} MaterialCategoryValue */
 /** @typedef {typeof FlooringKind[keyof typeof FlooringKind]} FlooringKindValue */
+/** @typedef {typeof FurnitureArchetype[keyof typeof FurnitureArchetype]} FurnitureArchetypeValue */
+/** @typedef {typeof ChaiseSide[keyof typeof ChaiseSide]} ChaiseSideValue */
+/** @typedef {typeof LegStyle[keyof typeof LegStyle]} LegStyleValue */
+/** @typedef {typeof HandleStyle[keyof typeof HandleStyle]} HandleStyleValue */
+/** @typedef {typeof ArmStyle[keyof typeof ArmStyle]} ArmStyleValue */
+/** @typedef {typeof HeadboardStyle[keyof typeof HeadboardStyle]} HeadboardStyleValue */
+/** @typedef {typeof TableTopShape[keyof typeof TableTopShape]} TableTopShapeValue */
+/** @typedef {typeof RugShape[keyof typeof RugShape]} RugShapeValue */
+/** @typedef {typeof RugPattern[keyof typeof RugPattern]} RugPatternValue */
+/** @typedef {typeof DoorStyle[keyof typeof DoorStyle]} DoorStyleValue */
+/** @typedef {typeof DoorPanelStyle[keyof typeof DoorPanelStyle]} DoorPanelStyleValue */
+/** @typedef {typeof WindowStyle[keyof typeof WindowStyle]} WindowStyleValue */
+/** @typedef {typeof WindowTreatment[keyof typeof WindowTreatment]} WindowTreatmentValue */
+/** @typedef {typeof TrimProfile[keyof typeof TrimProfile]} TrimProfileValue */
+/** @typedef {typeof ValanceStyle[keyof typeof ValanceStyle]} ValanceStyleValue */

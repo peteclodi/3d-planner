@@ -7,7 +7,7 @@ import {
   FurnitureType,
   GlassBlockLayout,
 } from '../src/domain/enums.js';
-import { createFurnitureItem } from '../src/domain/furnitureCatalog.js';
+import { createFurnitureItem, DIMENSION_LIMITS } from '../src/domain/furnitureCatalog.js';
 import {
   MAX_FURNITURE_ITEMS,
   MAX_IMPORT_BYTES,
@@ -138,9 +138,9 @@ describe('layoutSerializer', () => {
     const item = result.data.furniture[0];
     expect(item.name.length).toBeLessThanOrEqual(60);
     expect(item.color).toBe('#fff7ed');
-    expect(item.w).toBe(140);
-    expect(item.h).toBe(0.5);
-    expect(item.x).toBe(70);
+    expect(item.w).toBe(DIMENSION_LIMITS.w.max);
+    expect(item.h).toBe(DIMENSION_LIMITS.h.min);
+    expect(item.x).toBe(80);
     expect(item.z).toBeCloseTo(DEFAULT_ROOM_CONFIG.length - 0.8 - 7);
     expect(/** @type {Record<string, unknown>} */ ({}).evil).toBeUndefined();
   });

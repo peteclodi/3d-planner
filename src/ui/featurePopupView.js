@@ -2,11 +2,15 @@ import {
   ClosetVisitor,
   DoorHinge,
   DoorId,
+  DoorPanelStyle,
   DoorSwingDirection,
   FeatureId,
   GlassBlockLayout,
   StoreEvent,
+  TrimProfile,
+  ValanceStyle,
   WallId,
+  WindowTreatment,
 } from '../domain/enums.js';
 import {
   ALL_SLIDER_SPECS_BY_KEY,
@@ -114,10 +118,12 @@ export class FeaturePopupView {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {import('../state/houseStore.js').HouseStore | null} [options.houseStore]
    * @param {(featureId: string | null) => void} [options.onActiveFeatureChange]
    */
-  constructor({ store, onActiveFeatureChange }) {
+  constructor({ store, houseStore = null, onActiveFeatureChange }) {
     this.store = store;
+    this.houseStore = houseStore;
     this.onActiveFeatureChange = onActiveFeatureChange ?? null;
     /** @type {HTMLElement | null} */
     this.popupEl = null;
@@ -171,7 +177,8 @@ export class FeaturePopupView {
         if (this.store.isReadOnly()) {
           this.close();
         }
-      })
+      }),
+      ...(this.houseStore ? [this.houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncActive)] : [])
     );
   }
 
@@ -212,6 +219,7 @@ export class FeaturePopupView {
     if (schema.wallId) {
       this.mountWallFinish(this.bodyEl, schema.wallId);
     }
+    this.mountContextualArchControls(this.bodyEl, featureId);
 
     this.onActiveFeatureChange?.(featureId);
   }
@@ -415,6 +423,174 @@ export class FeaturePopupView {
         presetsRow,
       ])
     );
+  }
+
+  /**
+   * Mounts contextual parametric architectural controls for doors, windows, bookcase, or wall trim
+   * when `houseStore` is injected.
+   * @private
+   * @param {HTMLElement} container
+   * @param {string} featureId
+   */
+  mountContextualArchControls(container, featureId) {
+    if (!this.houseStore) {
+      return;
+    }
+    const houseStore = this.houseStore;
+    const section = createElement('div', { className: 'section-divider' }, [
+      createElement('h3', { className: 'section-heading', textContent: 'Architectural Style' }),
+    ]);
+    const grid = createElement('div', { className: 'door-config-grid' });
+    const toggles = createElement('div', { className: 'toggle-list arch-toggle-list' });
+
+    const bindArchSelect = (
+      /** @type {string} */ id,
+      /** @type {string} */ label,
+      /** @type {'doors' | 'windows' | 'bookcase' | 'trim'} */ groupKey,
+      /** @type {string} */ propKey,
+      /** @type {ReadonlyArray<{ value: string, label: string }>} */ options
+    ) => {
+      const select = /** @type {HTMLSelectElement} */ (
+        createElement(
+          'select',
+          { className: 'select-input', attrs: { id } },
+          options.map((opt) =>
+            createElement('option', { textContent: opt.label, attrs: { value: opt.value } })
+          )
+        )
+      );
+      const sync = () => {
+        const arch = /** @type {Record<string, Record<string, unknown>>} */ (
+          /** @type {unknown} */ (houseStore.getActiveRoomArchitecturalConfig())
+        );
+        select.value = String(arch[groupKey]?.[propKey] ?? '');
+      };
+      const onChange = () => {
+        houseStore.updateActiveRoomArchitecturalConfig({ [groupKey]: { [propKey]: select.value } });
+      };
+      select.addEventListener('change', onChange);
+      this.contentCleanups.push(() => select.removeEventListener('change', onChange));
+      this.syncCallbacks.push(sync);
+      sync();
+      grid.appendChild(
+        createElement('label', { className: 'field-label', attrs: { for: id } }, [label, select])
+      );
+    };
+
+    const bindArchCheckbox = (
+      /** @type {string} */ id,
+      /** @type {string} */ label,
+      /** @type {'doors' | 'windows' | 'bookcase' | 'trim'} */ groupKey,
+      /** @type {string} */ propKey
+    ) => {
+      const cb = /** @type {HTMLInputElement} */ (
+        createElement('input', { attrs: { type: 'checkbox', id } })
+      );
+      const sync = () => {
+        const arch = /** @type {Record<string, Record<string, unknown>>} */ (
+          /** @type {unknown} */ (houseStore.getActiveRoomArchitecturalConfig())
+        );
+        cb.checked = Boolean(arch[groupKey]?.[propKey]);
+      };
+      const onChange = () => {
+        houseStore.updateActiveRoomArchitecturalConfig({ [groupKey]: { [propKey]: cb.checked } });
+      };
+      cb.addEventListener('change', onChange);
+      this.contentCleanups.push(() => cb.removeEventListener('change', onChange));
+      this.syncCallbacks.push(sync);
+      sync();
+      toggles.appendChild(
+        createElement('label', { className: 'toggle-row', attrs: { for: id } }, [
+          createElement('span', { textContent: label }),
+          cb,
+        ])
+      );
+    };
+
+    const panelOptions = [
+      { value: DoorPanelStyle.SIX_PANEL, label: '6-Panel' },
+      { value: DoorPanelStyle.FOUR_PANEL, label: '4-Panel' },
+      { value: DoorPanelStyle.TWO_PANEL, label: '2-Panel' },
+      { value: DoorPanelStyle.FLUSH, label: 'Flush Slab' },
+      { value: DoorPanelStyle.FRENCH_GRID, label: 'French Grid' },
+    ];
+    const casingOptions = [
+      { value: TrimProfile.COLONIAL, label: 'Colonial' },
+      { value: TrimProfile.SHAKER, label: 'Shaker' },
+      { value: TrimProfile.FLAT, label: 'Flat Modern' },
+      { value: TrimProfile.CROWN, label: 'Crown Header' },
+    ];
+
+    if (featureId === FeatureId.ENTRY_DOOR) {
+      bindArchSelect(
+        'feat-popup-entry-panels',
+        'Panel Style',
+        'doors',
+        'entryPanelStyle',
+        panelOptions
+      );
+      bindArchSelect(
+        'feat-popup-door-casing',
+        'Door Casing',
+        'doors',
+        'casingProfile',
+        casingOptions
+      );
+    } else if (featureId === FeatureId.CLOSET_DOOR) {
+      bindArchSelect(
+        'feat-popup-closet-panels',
+        'Panel Style',
+        'doors',
+        'closetPanelStyle',
+        panelOptions
+      );
+      bindArchSelect(
+        'feat-popup-door-casing',
+        'Door Casing',
+        'doors',
+        'casingProfile',
+        casingOptions
+      );
+      bindArchCheckbox(
+        'feat-popup-closet-easter-egg',
+        'Closet Monster Easter Egg',
+        'doors',
+        'closetEasterEggEnabled'
+      );
+    } else if (featureId === FeatureId.WEST_WINDOW) {
+      bindArchSelect('feat-popup-win-treatment', 'Treatment', 'windows', 'treatment', [
+        { value: WindowTreatment.NONE, label: 'None' },
+        { value: WindowTreatment.BLINDS, label: 'Venetian Blinds' },
+        { value: WindowTreatment.ROLLER_SHADE, label: 'Roller Shade' },
+        { value: WindowTreatment.CURTAINS, label: 'Draped Curtains' },
+      ]);
+    } else if (featureId === FeatureId.BOOKCASE) {
+      bindArchSelect('feat-popup-bc-valance', 'Valance Trim', 'bookcase', 'valanceStyle', [
+        { value: ValanceStyle.SCALLOPED, label: 'Scalloped' },
+        { value: ValanceStyle.FLAT, label: 'Flat Board' },
+        { value: ValanceStyle.NONE, label: 'None' },
+      ]);
+      bindArchCheckbox('feat-popup-bc-doors', 'Base Cabinet Doors', 'bookcase', 'baseCabinetDoors');
+    } else if (featureId.startsWith('wall_')) {
+      bindArchCheckbox('feat-popup-trim-crown', 'Crown Molding', 'trim', 'crownMoldingEnabled');
+      bindArchCheckbox(
+        'feat-popup-trim-wainscoting',
+        'Wainscoting Chair Rail',
+        'trim',
+        'wainscotingEnabled'
+      );
+    }
+
+    if (grid.childNodes.length === 0 && toggles.childNodes.length === 0) {
+      return;
+    }
+    if (grid.childNodes.length > 0) {
+      section.appendChild(grid);
+    }
+    if (toggles.childNodes.length > 0) {
+      section.appendChild(toggles);
+    }
+    container.appendChild(section);
   }
 
   /**

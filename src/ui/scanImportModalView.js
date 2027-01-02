@@ -5,12 +5,14 @@ import {
 } from '../domain/androidHandoffModel.js';
 import {
   MaterialCategory,
+  ScanFeatureKind,
   ScanSourceMode,
   StatusTone,
   StoreEvent,
   WallId,
 } from '../domain/enums.js';
 import { clamp, formatDecimalFeet } from '../domain/geometryMath.js';
+import { extractScannedFurnitureItemsFromBundle } from '../domain/parametricFurniture.js';
 import { computePolygonBounds, computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
 import { buildRoomPatchFromScan } from '../domain/roomScan.js';
 import {
@@ -27,6 +29,41 @@ const HIGH_CONFIDENCE_THRESHOLD = 0.8;
 const HIGH_CLOSURE_DRIFT_MAX_IN = 2.0;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const INDEXED_WALL_PATTERN = /^wall-(\d+)$/;
+
+/**
+ * Counts how many `FURNITURE_BOX` features are present in a `RoomScanBundle`.
+ * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+ * @returns {number}
+ */
+function countDetectedFurnitureBoxes(bundle) {
+  let count = 0;
+  for (const wall of bundle.walls) {
+    for (const feat of wall.features) {
+      if (feat.kind === ScanFeatureKind.FURNITURE_BOX) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * Filters a bundle's `FURNITURE_BOX` features to only those currently checked in `selectedFeatureIds`.
+ * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+ * @param {ReadonlySet<string>} selectedFeatureIds
+ * @returns {import('../domain/roomScan.js').RoomScanBundle}
+ */
+function filterSelectedFurnitureBoxFeatures(bundle, selectedFeatureIds) {
+  return {
+    ...bundle,
+    walls: bundle.walls.map((wall) => ({
+      ...wall,
+      features: wall.features.filter(
+        (feat) => feat.kind !== ScanFeatureKind.FURNITURE_BOX || selectedFeatureIds.has(feat.id)
+      ),
+    })),
+  };
+}
 
 /**
  * Checks whether a `RoomScanBundle` contains any sampled wall/trim colors or surface swatches.
@@ -298,6 +335,8 @@ export class ScanImportModalView {
     this.includePerimeter = true;
     /** @type {boolean} */
     this.includeMaterials = true;
+    /** @type {boolean} */
+    this.importFurnitureBoxes = true;
     /** @type {string} */
     this.activeTab = 'code';
     /** @type {import('../domain/roomScan.js').RoomScanBundle | null} */
@@ -863,6 +902,7 @@ export class ScanImportModalView {
     this.draftBundle = cloneScanBundle(bundle);
     this.includePerimeter = true;
     this.includeMaterials = true;
+    this.importFurnitureBoxes = countDetectedFurnitureBoxes(this.draftBundle) > 0;
     const firstWall = this.draftBundle.walls[0];
     this.activeWallId = firstWall ? firstWall.segmentWallId || firstWall.wallId : null;
     this.selectedFeatureIds = new Set();
@@ -1246,7 +1286,8 @@ export class ScanImportModalView {
       perimeterCheckbox.removeEventListener('change', onPerimeterChange)
     );
 
-    return createElement('div', { className: 'glass-light scan-meta-card' }, [
+    /** @type {Node[]} */
+    const cardChildren = [
       createElement('div', { className: 'scan-meta-top' }, [
         createElement('span', {
           className: 'scan-meta-device',
@@ -1260,7 +1301,39 @@ export class ScanImportModalView {
         { className: 'toggle-row scan-perimeter-toggle', attrs: { for: 'scan-include-perimeter' } },
         [createElement('span', { textContent: 'Apply scanned room dimensions' }), perimeterCheckbox]
       ),
-    ]);
+    ];
+
+    const boxCount = countDetectedFurnitureBoxes(bundle);
+    if (boxCount > 0) {
+      const boxesCheckbox = /** @type {HTMLInputElement} */ (
+        createElement('input', {
+          attrs: { type: 'checkbox', id: 'scan-import-furniture-boxes' },
+        })
+      );
+      boxesCheckbox.checked = this.importFurnitureBoxes;
+      const onBoxesChange = () => {
+        this.importFurnitureBoxes = boxesCheckbox.checked;
+      };
+      boxesCheckbox.addEventListener('change', onBoxesChange);
+      this.reviewCleanups.push(() => boxesCheckbox.removeEventListener('change', onBoxesChange));
+      cardChildren.push(
+        createElement(
+          'label',
+          {
+            className: 'toggle-row scan-perimeter-toggle',
+            attrs: { for: 'scan-import-furniture-boxes' },
+          },
+          [
+            createElement('span', {
+              textContent: `Import detected furniture boxes (${boxCount})`,
+            }),
+            boxesCheckbox,
+          ]
+        )
+      );
+    }
+
+    return createElement('div', { className: 'glass-light scan-meta-card' }, cardChildren);
   }
 
   /**
@@ -1576,23 +1649,35 @@ export class ScanImportModalView {
     const swatchCount = this.includeMaterials ? (bundle.sampledMaterials?.length ?? 0) : 0;
     this.setPreviewActive(false);
     this.preloadSampledWebpSwatches(bundle);
+    const effectiveBundle = filterSelectedFurnitureBoxFeatures(bundle, this.selectedFeatureIds);
+    const shouldImportBoxes =
+      this.importFurnitureBoxes && countDetectedFurnitureBoxes(effectiveBundle) > 0;
 
     if (this.houseStore) {
       this.houseStore.applyScanBundle(
-        bundle,
+        effectiveBundle,
         this.selectedFeatureIds,
         this.includePerimeter,
-        this.includeMaterials
+        this.includeMaterials,
+        null,
+        shouldImportBoxes
       );
     } else {
       const patch = buildRoomPatchFromScan(
-        bundle,
+        effectiveBundle,
         this.store.getRoomConfig(),
         this.selectedFeatureIds,
         this.includePerimeter,
         this.includeMaterials
       );
       this.store.applyRoomConfigPatch(patch);
+      if (shouldImportBoxes) {
+        const boxes = extractScannedFurnitureItemsFromBundle(
+          effectiveBundle,
+          this.store.getRoomConfig()
+        );
+        this.store.appendImportedFurnitureItems(boxes);
+      }
     }
 
     this.store.setStatusMessage(

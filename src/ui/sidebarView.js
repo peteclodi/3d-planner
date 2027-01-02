@@ -1,3 +1,4 @@
+import { DEFAULT_FLOOR_FINISH_EXTRAS } from '../domain/architecturalCatalog.js';
 import {
   DoorId,
   FlooringKind,
@@ -8,6 +9,7 @@ import {
   WallId,
 } from '../domain/enums.js';
 import { FURNITURE_CATALOG } from '../domain/furnitureCatalog.js';
+import { FurnitureCategory } from '../domain/parametricFurniture.js';
 import {
   DEFAULT_ROOM_CONFIG,
   FEATURE_SLIDER_SPECS,
@@ -49,6 +51,48 @@ function formatWallTargetLabel(wallId) {
   const match = /^wall-(\d+)$/.exec(wallId);
   return match ? `Wall ${Number.parseInt(match[1], 10) + 1}` : wallId;
 }
+
+const CATALOG_CATEGORY_FILTERS = Object.freeze([
+  'All',
+  FurnitureCategory.BEDS,
+  FurnitureCategory.SEATING,
+  FurnitureCategory.STORAGE,
+  FurnitureCategory.TABLES_DESKS,
+  FurnitureCategory.RUGS_LIGHTING,
+]);
+
+/**
+ * Declarative bindings for the Features tab Architectural Customization controls.
+ * @type {ReadonlyArray<{
+ *   id: string,
+ *   section: 'doors' | 'windows' | 'bookcase' | 'trim',
+ *   key: string,
+ *   kind: 'select' | 'number' | 'checkbox',
+ * }>}
+ */
+const ARCH_CONTROL_BINDINGS = Object.freeze([
+  { id: 'arch-entry-door-style', section: 'doors', key: 'entryDoorStyle', kind: 'select' },
+  { id: 'arch-entry-panel-style', section: 'doors', key: 'entryPanelStyle', kind: 'select' },
+  { id: 'arch-closet-door-style', section: 'doors', key: 'closetDoorStyle', kind: 'select' },
+  { id: 'arch-closet-panel-style', section: 'doors', key: 'closetPanelStyle', kind: 'select' },
+  { id: 'arch-door-casing', section: 'doors', key: 'casingProfile', kind: 'select' },
+  {
+    id: 'arch-closet-easter-egg',
+    section: 'doors',
+    key: 'closetEasterEggEnabled',
+    kind: 'checkbox',
+  },
+  { id: 'arch-win-treatment', section: 'windows', key: 'treatment', kind: 'select' },
+  { id: 'arch-win-muntin-cols', section: 'windows', key: 'muntinCols', kind: 'number' },
+  { id: 'arch-win-muntin-rows', section: 'windows', key: 'muntinRows', kind: 'number' },
+  { id: 'arch-bc-shelves', section: 'bookcase', key: 'shelfCount', kind: 'number' },
+  { id: 'arch-bc-bays', section: 'bookcase', key: 'bayCols', kind: 'number' },
+  { id: 'arch-bc-valance', section: 'bookcase', key: 'valanceStyle', kind: 'select' },
+  { id: 'arch-bc-doors', section: 'bookcase', key: 'baseCabinetDoors', kind: 'checkbox' },
+  { id: 'arch-trim-baseboard-h', section: 'trim', key: 'baseboardHeightIn', kind: 'number' },
+  { id: 'arch-trim-crown', section: 'trim', key: 'crownMoldingEnabled', kind: 'checkbox' },
+  { id: 'arch-trim-wainscoting', section: 'trim', key: 'wainscotingEnabled', kind: 'checkbox' },
+]);
 
 const TAB_ORDER = Object.freeze([
   SidebarTab.FURNITURE,
@@ -132,6 +176,10 @@ export class SidebarView {
     this.readOnlySetters = [];
     /** @type {HTMLButtonElement[]} */
     this.catalogButtons = [];
+    /** @type {HTMLButtonElement[]} */
+    this.categoryPillButtons = [];
+    /** @type {string} */
+    this.activeCatalogCategory = 'All';
     /** @type {Map<string, { input: HTMLInputElement, resetBtn: HTMLButtonElement }>} */
     this.wallColorControls = new Map();
     /** @type {HTMLElement | null} */
@@ -140,8 +188,18 @@ export class SidebarView {
     this.flooringKindSelectEl = null;
     /** @type {HTMLSelectElement | null} */
     this.wallTargetSelectEl = null;
+    /** @type {HTMLSelectElement | null} */
+    this.floorLayAngleSelectEl = null;
+    /** @type {HTMLInputElement | null} */
+    this.floorUnitWidthInputEl = null;
+    /** @type {HTMLElement | null} */
+    this.floorUnitLabelEl = null;
+    /** @type {HTMLInputElement | null} */
+    this.floorGroutColorInputEl = null;
     /** @type {HTMLElement | null} */
     this.materialLibraryEl = null;
+    /** @type {Array<HTMLInputElement | HTMLSelectElement>} */
+    this.archControlEls = [];
     /** @type {((tabId: string, focusTab?: boolean) => void) | null} */
     this.activateTabFn = null;
   }
@@ -153,6 +211,7 @@ export class SidebarView {
     this.mountSnapControl();
     this.mountHelperToggles();
     this.mountDoorControls();
+    this.mountArchitecturalControls();
     this.mountWallColorControls();
     this.mountMaterialControls();
     this.mountSliderGroup('room-sliders', ROOM_SLIDER_SPECS);
@@ -261,15 +320,55 @@ export class SidebarView {
    * @private
    */
   mountCatalog() {
+    const pillsEl = document.getElementById('catalog-category-pills');
     const grid = mustGetElement('catalog-grid');
     clearElement(grid);
+    this.catalogButtons = [];
+    this.categoryPillButtons = [];
+    this.activeCatalogCategory = 'All';
+
+    const applyCategoryFilter = (/** @type {string} */ category) => {
+      this.activeCatalogCategory = category;
+      for (const pill of this.categoryPillButtons) {
+        const isMatch = pill.getAttribute('data-category-filter') === category;
+        pill.setAttribute('aria-pressed', String(isMatch));
+      }
+      for (const card of this.catalogButtons) {
+        const itemCategory = card.getAttribute('data-category');
+        card.hidden = category !== 'All' && itemCategory !== category;
+      }
+    };
+
+    if (pillsEl) {
+      clearElement(pillsEl);
+      for (const category of CATALOG_CATEGORY_FILTERS) {
+        const pill = createElement('button', {
+          className: 'btn btn-compact glass-light catalog-category-pill',
+          textContent: category,
+          attrs: {
+            type: 'button',
+            'aria-pressed': String(category === 'All'),
+            'data-category-filter': category,
+          },
+        });
+        const onPillClick = () => applyCategoryFilter(category);
+        pill.addEventListener('click', onPillClick);
+        this.cleanups.push(() => pill.removeEventListener('click', onPillClick));
+        this.categoryPillButtons.push(pill);
+        pillsEl.appendChild(pill);
+      }
+    }
 
     for (const item of FURNITURE_CATALOG) {
       const button = createElement(
         'button',
         {
           className: 'glass-light catalog-card',
-          attrs: { type: 'button' },
+          attrs: {
+            type: 'button',
+            'data-furniture-type': item.type,
+            'data-category': item.category,
+          },
         },
         [
           createElement('span', {
@@ -702,6 +801,88 @@ export class SidebarView {
     this.syncWallColorControls();
     this.syncRoomColorPresets();
     this.syncMaterialControls();
+    this.syncArchitecturalControls();
+  }
+
+  /**
+   * Mounts Features tab Architectural Customization controls (Doors, Windows, Bookcase, Trim).
+   * Gracefully skips when `houseStore` or optional DOM hooks are omitted in minimal unit stubs.
+   * @private
+   */
+  mountArchitecturalControls() {
+    if (!this.houseStore) {
+      return;
+    }
+    const houseStore = this.houseStore;
+    this.archControlEls = [];
+
+    for (const binding of ARCH_CONTROL_BINDINGS) {
+      const el = /** @type {HTMLInputElement | HTMLSelectElement | null} */ (
+        document.getElementById(binding.id)
+      );
+      if (!el) {
+        continue;
+      }
+      this.archControlEls.push(el);
+      const onChange = () => {
+        if (this.store.isReadOnly()) {
+          return;
+        }
+        let nextVal;
+        if (binding.kind === 'checkbox' && el instanceof HTMLInputElement) {
+          nextVal = el.checked;
+        } else if (binding.kind === 'number') {
+          const parsed = Number(el.value);
+          if (!Number.isFinite(parsed)) {
+            return;
+          }
+          nextVal = parsed;
+        } else {
+          nextVal = el.value;
+        }
+        houseStore.updateActiveRoomArchitecturalConfig({
+          [binding.section]: { [binding.key]: nextVal },
+        });
+      };
+      el.addEventListener('change', onChange);
+      this.cleanups.push(() => el.removeEventListener('change', onChange));
+    }
+
+    if (this.archControlEls.length > 0) {
+      const syncArch = () => this.syncArchitecturalControls();
+      this.cleanups.push(houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncArch));
+      syncArch();
+    }
+  }
+
+  /**
+   * @private
+   */
+  syncArchitecturalControls() {
+    if (!this.houseStore || this.archControlEls.length === 0) {
+      return;
+    }
+    const arch = this.houseStore.getActiveRoomArchitecturalConfig();
+    const readOnly = this.store.isReadOnly();
+    const sections = /** @type {Record<string, Record<string, unknown>>} */ (
+      /** @type {unknown} */ (arch)
+    );
+
+    for (const binding of ARCH_CONTROL_BINDINGS) {
+      const el = /** @type {HTMLInputElement | HTMLSelectElement | null} */ (
+        document.getElementById(binding.id)
+      );
+      if (!el) {
+        continue;
+      }
+      el.disabled = readOnly;
+      const val = sections[binding.section]?.[binding.key];
+      if (binding.kind === 'checkbox' && el instanceof HTMLInputElement) {
+        el.checked = Boolean(val);
+      } else if (val !== undefined && document.activeElement !== el) {
+        el.value = String(val);
+      }
+    }
   }
 
   /**
@@ -724,8 +905,46 @@ export class SidebarView {
     this.flooringKindSelectEl = flooringSelect;
     this.wallTargetSelectEl = wallTargetSelect;
     this.materialLibraryEl = libraryEl;
+    this.floorLayAngleSelectEl = /** @type {HTMLSelectElement | null} */ (
+      document.getElementById('room-floor-lay-angle')
+    );
+    this.floorUnitWidthInputEl = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('room-floor-unit-width')
+    );
+    this.floorUnitLabelEl = document.getElementById('room-floor-unit-label');
+    this.floorGroutColorInputEl = /** @type {HTMLInputElement | null} */ (
+      document.getElementById('room-floor-grout-color')
+    );
 
     const houseStore = this.houseStore;
+    const onFloorExtrasChange = () => {
+      if (this.store.isReadOnly()) {
+        return;
+      }
+      const curFinish = houseStore.getActiveRoom().floorFinish;
+      const curKind = curFinish?.flooringKind ?? FlooringKind.HARDWOOD_PLANK;
+      /** @type {Record<string, unknown>} */
+      const patch = { flooringKind: curKind };
+      if (this.floorLayAngleSelectEl) {
+        const angle = Number(this.floorLayAngleSelectEl.value);
+        patch.layAngleDeg = angle === 45 || angle === 90 ? angle : 0;
+      }
+      if (this.floorUnitWidthInputEl) {
+        const unitW = Number(this.floorUnitWidthInputEl.value);
+        if (Number.isFinite(unitW) && unitW > 0) {
+          if (curKind === FlooringKind.TILE) {
+            patch.tileWidthIn = unitW;
+            patch.tileLengthIn = Math.min(48, Math.max(4, unitW * 2));
+          } else {
+            patch.plankWidthIn = unitW;
+          }
+        }
+      }
+      if (this.floorGroutColorInputEl) {
+        patch.groutColorHex = this.floorGroutColorInputEl.value;
+      }
+      houseStore.updateActiveRoomFloorFinish(patch);
+    };
     const onFlooringChange = () => {
       if (this.store.isReadOnly()) {
         return;
@@ -775,9 +994,15 @@ export class SidebarView {
 
     flooringSelect.addEventListener('change', onFlooringChange);
     libraryEl.addEventListener('click', onLibraryClick);
+    this.floorLayAngleSelectEl?.addEventListener('change', onFloorExtrasChange);
+    this.floorUnitWidthInputEl?.addEventListener('change', onFloorExtrasChange);
+    this.floorGroutColorInputEl?.addEventListener('input', onFloorExtrasChange);
     this.cleanups.push(
       () => flooringSelect.removeEventListener('change', onFlooringChange),
       () => libraryEl.removeEventListener('click', onLibraryClick),
+      () => this.floorLayAngleSelectEl?.removeEventListener('change', onFloorExtrasChange),
+      () => this.floorUnitWidthInputEl?.removeEventListener('change', onFloorExtrasChange),
+      () => this.floorGroutColorInputEl?.removeEventListener('input', onFloorExtrasChange),
       houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncMaterials),
       houseStore.subscribe(StoreEvent.MATERIALS_CHANGED, syncMaterials)
     );
@@ -798,20 +1023,91 @@ export class SidebarView {
     }
     const readOnly = this.store.isReadOnly();
     const activeRoom = this.houseStore.getActiveRoom();
-    const activeFloorKind = activeRoom.floorFinish?.flooringKind ?? FlooringKind.CARPET;
-    const activeFloorMatId =
-      activeRoom.floorFinish?.materialId ?? activeRoom.floorFinish?.materialRef ?? null;
+    const floorFinish = activeRoom.floorFinish;
+    const activeFloorKind = floorFinish?.flooringKind ?? FlooringKind.CARPET;
+    const activeFloorMatId = floorFinish?.materialId ?? floorFinish?.materialRef ?? null;
 
     this.flooringKindSelectEl.value = activeFloorKind;
     this.flooringKindSelectEl.disabled = readOnly;
     this.wallTargetSelectEl.disabled = readOnly;
 
+    this.syncExtendedFloorInputs(floorFinish, activeFloorKind, readOnly);
+    this.syncWallTargetSelectOptions(activeRoom.wallSegments);
+
+    clearElement(this.materialLibraryEl);
+    for (const mat of this.houseStore.getMaterials()) {
+      this.materialLibraryEl.appendChild(
+        this.buildMaterialSwatchCard(mat, activeFloorMatId, activeFloorKind, readOnly)
+      );
+    }
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/houseModel.js').FloorFinishModel | null | undefined} floorFinish
+   * @param {import('../domain/enums.js').FlooringKindValue} activeFloorKind
+   * @param {boolean} readOnly
+   */
+  syncExtendedFloorInputs(floorFinish, activeFloorKind, readOnly) {
+    const ext = /** @type {Record<string, unknown> | null | undefined} */ (
+      /** @type {unknown} */ (floorFinish)
+    );
+    if (this.floorLayAngleSelectEl) {
+      this.floorLayAngleSelectEl.disabled = readOnly;
+      this.floorLayAngleSelectEl.value = String(
+        ext?.layAngleDeg ?? DEFAULT_FLOOR_FINISH_EXTRAS.layAngleDeg
+      );
+    }
+    this.syncFloorUnitWidthInput(ext, activeFloorKind === FlooringKind.TILE, readOnly);
+    if (this.floorGroutColorInputEl) {
+      this.floorGroutColorInputEl.disabled = readOnly;
+      this.floorGroutColorInputEl.value =
+        typeof ext?.groutColorHex === 'string'
+          ? ext.groutColorHex
+          : DEFAULT_FLOOR_FINISH_EXTRAS.groutColorHex;
+    }
+  }
+
+  /**
+   * @private
+   * @param {Record<string, unknown> | null | undefined} ext
+   * @param {boolean} isTile
+   * @param {boolean} readOnly
+   */
+  syncFloorUnitWidthInput(ext, isTile, readOnly) {
+    const input = this.floorUnitWidthInputEl;
+    if (!input) {
+      return;
+    }
+    input.disabled = readOnly;
+    input.min = isTile ? '4' : '2.25';
+    input.max = isTile ? '36' : '9';
+    if (this.floorUnitLabelEl) {
+      this.floorUnitLabelEl.textContent = isTile ? 'Tile Width (in)' : 'Plank Width (in)';
+    }
+    if (document.activeElement === input) {
+      return;
+    }
+    const val = isTile
+      ? (ext?.tileWidthIn ?? DEFAULT_FLOOR_FINISH_EXTRAS.tileWidthIn)
+      : (ext?.plankWidthIn ?? DEFAULT_FLOOR_FINISH_EXTRAS.plankWidthIn);
+    input.value = String(val);
+  }
+
+  /**
+   * @private
+   * @param {ReadonlyArray<import('../domain/houseModel.js').WallSegmentModel>} wallSegments
+   */
+  syncWallTargetSelectOptions(wallSegments) {
+    if (!this.wallTargetSelectEl) {
+      return;
+    }
     const previousTarget = this.wallTargetSelectEl.value || 'all';
     clearElement(this.wallTargetSelectEl);
     this.wallTargetSelectEl.appendChild(
       createElement('option', { textContent: 'All Walls', attrs: { value: 'all' } })
     );
-    for (const seg of activeRoom.wallSegments) {
+    for (const seg of wallSegments) {
       this.wallTargetSelectEl.appendChild(
         createElement('option', {
           textContent: formatWallTargetLabel(seg.wallId),
@@ -823,13 +1119,6 @@ export class SidebarView {
       (opt) => opt.value === previousTarget
     );
     this.wallTargetSelectEl.value = hasPrevOption ? previousTarget : 'all';
-
-    clearElement(this.materialLibraryEl);
-    for (const mat of this.houseStore.getMaterials()) {
-      this.materialLibraryEl.appendChild(
-        this.buildMaterialSwatchCard(mat, activeFloorMatId, activeFloorKind, readOnly)
-      );
-    }
   }
 
   /**
@@ -1004,10 +1293,16 @@ export class SidebarView {
     this.sliderSyncs = [];
     this.readOnlySetters = [];
     this.catalogButtons = [];
+    this.categoryPillButtons = [];
+    this.archControlEls = [];
     this.wallColorControls.clear();
     this.roomColorPresetsEl = null;
     this.flooringKindSelectEl = null;
     this.wallTargetSelectEl = null;
+    this.floorLayAngleSelectEl = null;
+    this.floorUnitWidthInputEl = null;
+    this.floorUnitLabelEl = null;
+    this.floorGroutColorInputEl = null;
     this.materialLibraryEl = null;
     this.activateTabFn = null;
   }
