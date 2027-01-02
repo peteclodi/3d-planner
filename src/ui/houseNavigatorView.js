@@ -269,11 +269,18 @@ export class HouseNavigatorView {
       removeFloorBtn.disabled = this.store.isReadOnly() || floors.length <= 1;
     };
 
-    const onToggle = (/** @type {Event} */ event) => {
-      const te = /** @type {Event & { newState?: string }} */ (event);
-      if (te.newState === 'open') {
+    syncDefaults();
+
+    const onBeforeToggle = (/** @type {Event} */ event) => {
+      const be = /** @type {Event & { newState?: string }} */ (event);
+      if (be.newState === 'open') {
         anchorPopoverBelow(popoverEl, triggerBtn);
         syncDefaults();
+      }
+    };
+    const onToggle = (/** @type {Event} */ event) => {
+      const te = /** @type {Event & { newState?: string }} */ (event);
+      if (te.newState === 'open' && !popoverEl.contains(document.activeElement)) {
         nameInput.focus();
       }
     };
@@ -321,12 +328,14 @@ export class HouseNavigatorView {
       }
     };
 
+    popoverEl.addEventListener('beforetoggle', onBeforeToggle);
     popoverEl.addEventListener('toggle', onToggle);
     triggerBtn.addEventListener('click', onTriggerFallback);
     formEl.addEventListener('submit', onSubmit);
     removeFloorBtn.addEventListener('click', onRemoveFloor);
 
     this.cleanups.push(
+      () => popoverEl.removeEventListener('beforetoggle', onBeforeToggle),
       () => popoverEl.removeEventListener('toggle', onToggle),
       () => triggerBtn.removeEventListener('click', onTriggerFallback),
       () => formEl.removeEventListener('submit', onSubmit),
@@ -369,12 +378,19 @@ export class HouseNavigatorView {
       removeRoomBtn.disabled = this.store.isReadOnly() || this.houseStore.getRooms().length <= 1;
     };
 
+    syncSuggestedName();
+
     const onTypeChange = () => syncSuggestedName();
-    const onToggle = (/** @type {Event} */ event) => {
-      const te = /** @type {Event & { newState?: string }} */ (event);
-      if (te.newState === 'open') {
+    const onBeforeToggle = (/** @type {Event} */ event) => {
+      const be = /** @type {Event & { newState?: string }} */ (event);
+      if (be.newState === 'open') {
         anchorPopoverBelow(popoverEl, triggerBtn);
         syncSuggestedName();
+      }
+    };
+    const onToggle = (/** @type {Event} */ event) => {
+      const te = /** @type {Event & { newState?: string }} */ (event);
+      if (te.newState === 'open' && !popoverEl.contains(document.activeElement)) {
         nameInput.focus();
       }
     };
@@ -416,6 +432,7 @@ export class HouseNavigatorView {
     };
 
     typeSelect.addEventListener('change', onTypeChange);
+    popoverEl.addEventListener('beforetoggle', onBeforeToggle);
     popoverEl.addEventListener('toggle', onToggle);
     triggerBtn.addEventListener('click', onTriggerFallback);
     formEl.addEventListener('submit', onSubmit);
@@ -423,6 +440,7 @@ export class HouseNavigatorView {
 
     this.cleanups.push(
       () => typeSelect.removeEventListener('change', onTypeChange),
+      () => popoverEl.removeEventListener('beforetoggle', onBeforeToggle),
       () => popoverEl.removeEventListener('toggle', onToggle),
       () => triggerBtn.removeEventListener('click', onTriggerFallback),
       () => formEl.removeEventListener('submit', onSubmit),
@@ -484,11 +502,18 @@ export class HouseNavigatorView {
       }
     };
 
-    const onToggle = (/** @type {Event} */ event) => {
-      const te = /** @type {Event & { newState?: string }} */ (event);
-      if (te.newState === 'open') {
+    syncRooms();
+
+    const onBeforeToggle = (/** @type {Event} */ event) => {
+      const be = /** @type {Event & { newState?: string }} */ (event);
+      if (be.newState === 'open') {
         anchorPopoverBelow(popoverEl, triggerBtn);
         syncRooms();
+      }
+    };
+    const onToggle = (/** @type {Event} */ event) => {
+      const te = /** @type {Event & { newState?: string }} */ (event);
+      if (te.newState === 'open' && !popoverEl.contains(document.activeElement)) {
         wallASelect.focus();
       }
     };
@@ -532,11 +557,13 @@ export class HouseNavigatorView {
       }
     };
 
+    popoverEl.addEventListener('beforetoggle', onBeforeToggle);
     popoverEl.addEventListener('toggle', onToggle);
     triggerBtn.addEventListener('click', onTriggerFallback);
     formEl.addEventListener('submit', onSubmit);
 
     this.cleanups.push(
+      () => popoverEl.removeEventListener('beforetoggle', onBeforeToggle),
       () => popoverEl.removeEventListener('toggle', onToggle),
       () => triggerBtn.removeEventListener('click', onTriggerFallback),
       () => formEl.removeEventListener('submit', onSubmit)
