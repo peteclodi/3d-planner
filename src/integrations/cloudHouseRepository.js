@@ -1,10 +1,21 @@
 /**
  * Cloud House Sync Repository (Firestore + deterministic in-memory test double)
  * and `CloudSyncController` wiring Google SSO, Guest-to-Cloud promotion, family invites,
- * `Owner`/`Editor`/`Viewer` RBAC, and debounced live room synchronization to `PlannerStore`.
+ * `Owner`/`Editor`/`Viewer` RBAC, whole-house multi-floor/multi-room v2 sync, and
+ * all-roles 3D spatial/threaded comment sync to `PlannerStore` and `HouseStore`.
  */
 
-import { AuthStatus, HouseRole, StoreEvent, SyncStatus } from '../domain/enums.js';
+import {
+  buildCommentAuthorUpdatePayload,
+  buildCommentCreatePayload,
+  buildCommentStatusTogglePayload,
+  canCreateComment,
+  canDeleteComment,
+  canEditCommentText,
+  canToggleCommentStatus,
+  parseFirestoreCommentDoc,
+} from '../domain/commentModel.js';
+import { AuthStatus, HouseRole, RoomType, StoreEvent, SyncStatus } from '../domain/enums.js';
 import {
   buildInitialHouseBatchPayloads,
   buildInvitePayload,
@@ -26,6 +37,15 @@ import {
   sanitizeSharedHouseId,
   serializeRoomForCloud,
 } from '../domain/householdModel.js';
+import {
+  buildFirestoreFloorPayload,
+  buildFirestoreRoomV2Payload,
+  createFloorLevel,
+  createRoomFromPreset,
+  MAX_FLOORS_PER_HOUSE,
+  parseFirestoreFloorDoc,
+  parseFirestoreRoomV2Doc,
+} from '../domain/houseModel.js';
 import { validateAndClampRoomScan } from '../domain/roomScan.js';
 import { getFirebaseServices, purgeFirebaseSession } from './firebaseClient.js';
 
@@ -56,6 +76,9 @@ export const LIVE_SYNC_DEBOUNCE_MS = 450;
  * @property {(snapshot: { cfg: import('../domain/roomConfig.js').RoomConfig, furniture: import('../domain/furnitureCatalog.js').FurnitureItem[], updatedByUid: string | null, hasPendingWrites: boolean } | null) => void} onRoomSnapshot
  * @property {(scans: CloudSavedScanEntry[]) => void} onScansSnapshot
  * @property {(invites: import('../domain/householdModel.js').HouseInviteSummary[]) => void} onInvitesSnapshot
+ * @property {(floors: import('../domain/houseModel.js').FloorLevel[], hasPendingWrites: boolean) => void} [onFloorsSnapshot]
+ * @property {(rooms: import('../domain/houseModel.js').RoomModelV2[], hasPendingWrites: boolean) => void} [onRoomsV2Snapshot]
+ * @property {(comments: import('../domain/commentModel.js').CommentRecord[]) => void} [onCommentsSnapshot]
  * @property {(errorMessage: string) => void} [onError]
  */
 
@@ -69,9 +92,17 @@ export const LIVE_SYNC_DEBOUNCE_MS = 450;
  * @property {(uid: string, patch: { displayName: string, theme?: string, snapInches?: number, defaultHouseId?: string | null }) => Promise<void>} upsertUserProfile
  * @property {(params: { uid: string, normalizedEmail: string | null, emailVerified: boolean, displayName: string, directHouseId: string | null }) => Promise<string[]>} claimPendingInvites
  * @property {(uid: string, onHouses: (houses: import('../domain/householdModel.js').CloudHouseSummary[]) => void, onError?: (msg: string) => void) => (() => void)} subscribeUserHouses
- * @property {(params: { uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem> }) => Promise<string>} createHouseWithInitialLayout
+ * @property {(params: { uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, houseModel?: import('../domain/houseModel.js').HouseModelV2 }) => Promise<string>} createHouseWithInitialLayout
  * @property {(houseId: string, callbacks: ActiveHouseSubscriptionCallbacks) => (() => void)} subscribeActiveHouseBundle
  * @property {(params: { houseId: string, roomId?: string, uid: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem> }) => Promise<void>} saveRoomLayout
+ * @property {(params: { houseId: string, uid: string, floor: import('../domain/houseModel.js').FloorLevel, floorOrder?: string[], activeDefaultFloorId?: string }) => Promise<void>} [upsertFloor]
+ * @property {(params: { houseId: string, uid: string, floorId: string, removedRoomIds: string[], floorOrder: string[], activeDefaultFloorId: string }) => Promise<void>} [deleteFloor]
+ * @property {(params: { houseId: string, uid: string, room: import('../domain/houseModel.js').RoomModelV2 }) => Promise<void>} [upsertRoomV2]
+ * @property {(params: { houseId: string, uid: string, roomId: string }) => Promise<void>} [deleteRoom]
+ * @property {(params: { houseId: string, uid: string, authorName: string, input: import('../state/houseStore.js').CreateCommentInput }) => Promise<import('../domain/commentModel.js').CommentRecord>} [createComment]
+ * @property {(params: { houseId: string, uid: string, authorName: string, commentId: string, text: string }) => Promise<void>} [editCommentText]
+ * @property {(params: { houseId: string, uid: string, commentId: string, status: import('../domain/enums.js').CommentStatusValue }) => Promise<void>} [toggleCommentStatus]
+ * @property {(params: { houseId: string, uid: string, commentId: string }) => Promise<void>} [deleteComment]
  * @property {(params: { houseId: string, houseName: string, ownerUid: string, email: string, role: 'editor' | 'viewer' }) => Promise<import('../domain/householdModel.js').HouseInviteSummary>} createOrUpdateInvite
  * @property {(params: { houseId: string, email: string }) => Promise<void>} revokeInvite
  * @property {(params: { houseId: string, targetUid: string, ownerUid: string, newRole: 'editor' | 'viewer' }) => Promise<void>} updateMemberRole
@@ -161,6 +192,22 @@ function parseCloudScanDoc(scanId, raw) {
     deviceModel: typeof record.deviceModel === 'string' ? record.deviceModel : 'Android ARCore',
     sourceMode: typeof record.sourceMode === 'string' ? record.sourceMode : 'arcore_depth_fused',
     bundle: /** @type {Record<string, unknown>} */ (record.bundle),
+  };
+}
+
+/**
+ * Extracts optional inbound `floorId` and `roomId` deep-link parameters from `window.location.search`.
+ * @param {string} search
+ * @returns {{ floorId: string | null, roomId: string | null }}
+ */
+function extractDeepLinkFloorAndRoom(search) {
+  if (typeof search !== 'string' || search.length === 0) {
+    return { floorId: null, roomId: null };
+  }
+  const params = new URLSearchParams(search);
+  return {
+    floorId: sanitizeSharedHouseId(params.get('floorId')),
+    roomId: sanitizeSharedHouseId(params.get('roomId')),
   };
 }
 
@@ -384,7 +431,6 @@ export class FirestoreCloudHouseRepository {
         await batch.commit();
         claimedHouseIds.push(houseId);
       } catch {
-        // If user is already a member, remove redundant invite best-effort.
         await firestoreMod.deleteDoc(inviteRef).catch(() => {});
       }
     }
@@ -454,42 +500,175 @@ export class FirestoreCloudHouseRepository {
   }
 
   /**
-   * @param {{ uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem> }} params
+   * @param {{ uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, houseModel?: import('../domain/houseModel.js').HouseModelV2 }} params
    * @returns {Promise<string>}
    */
-  async createHouseWithInitialLayout({ uid, displayName, houseName, roomConfig, furnitureItems }) {
+  async createHouseWithInitialLayout({
+    uid,
+    displayName,
+    houseName,
+    roomConfig,
+    furnitureItems,
+    houseModel,
+  }) {
     const { db, firestoreMod } = await getFirebaseServices();
     const houseRef = firestoreMod.doc(firestoreMod.collection(db, 'houses'));
     const houseId = houseRef.id;
-    const floorRef = firestoreMod.doc(db, 'houses', houseId, 'floors', DEFAULT_FLOOR_ID);
-    const roomRef = firestoreMod.doc(db, 'houses', houseId, 'rooms', DEFAULT_ROOM_ID);
-
-    const { houseDoc, floorDoc, roomDoc } = buildInitialHouseBatchPayloads({
-      uid,
-      displayName,
-      houseName,
-      roomConfig,
-      furnitureItems,
-      joinedAtTimestamp: firestoreMod.Timestamp.now(),
-      serverTimestampValue: firestoreMod.serverTimestamp(),
-    });
+    const serverTs = firestoreMod.serverTimestamp();
+    const joinedAt = firestoreMod.Timestamp.now();
 
     const batch = firestoreMod.writeBatch(db);
-    batch.set(houseRef, houseDoc);
-    batch.set(floorRef, floorDoc);
-    batch.set(roomRef, roomDoc);
+    if (houseModel) {
+      const { houseDoc } = buildInitialHouseBatchPayloads({
+        uid,
+        displayName,
+        houseName,
+        roomConfig,
+        furnitureItems,
+        joinedAtTimestamp: joinedAt,
+        serverTimestampValue: serverTs,
+      });
+      const floorOrder = houseModel.floorOrder.slice(0, MAX_FLOORS_PER_HOUSE);
+      batch.set(houseRef, {
+        ...houseDoc,
+        floorOrder: floorOrder.length > 0 ? floorOrder : [DEFAULT_FLOOR_ID],
+        activeDefaultFloorId: houseModel.activeDefaultFloorId || DEFAULT_FLOOR_ID,
+      });
+      for (const floor of Object.values(houseModel.floors)) {
+        const fRef = firestoreMod.doc(db, 'houses', houseId, 'floors', floor.id);
+        batch.set(fRef, buildFirestoreFloorPayload(floor, serverTs, true));
+      }
+      for (const room of Object.values(houseModel.rooms)) {
+        const rRef = firestoreMod.doc(db, 'houses', houseId, 'rooms', room.id);
+        batch.set(rRef, buildFirestoreRoomV2Payload(room, uid, serverTs, true));
+      }
+    } else {
+      const floorRef = firestoreMod.doc(db, 'houses', houseId, 'floors', DEFAULT_FLOOR_ID);
+      const roomRef = firestoreMod.doc(db, 'houses', houseId, 'rooms', DEFAULT_ROOM_ID);
+      const { houseDoc, floorDoc, roomDoc } = buildInitialHouseBatchPayloads({
+        uid,
+        displayName,
+        houseName,
+        roomConfig,
+        furnitureItems,
+        joinedAtTimestamp: joinedAt,
+        serverTimestampValue: serverTs,
+      });
+      batch.set(houseRef, houseDoc);
+      batch.set(floorRef, floorDoc);
+      batch.set(roomRef, roomDoc);
+    }
     await batch.commit();
 
     try {
-      await this.upsertUserProfile(uid, {
-        displayName,
-        defaultHouseId: houseId,
-      });
+      await this.upsertUserProfile(uid, { displayName, defaultHouseId: houseId });
     } catch {
-      // Non-fatal if profile preference update is offline-queued or delayed.
+      // Non-fatal if profile preference update is offline-queued.
     }
 
     return houseId;
+  }
+
+  /**
+   * @param {import('firebase/firestore').Firestore} db
+   * @param {typeof import('firebase/firestore')} firestoreMod
+   * @param {string} houseId
+   * @param {ActiveHouseSubscriptionCallbacks} callbacks
+   * @param {() => boolean} isCancelled
+   * @returns {Array<() => void>}
+   */
+  #attachHouseSubcollectionListeners(db, firestoreMod, houseId, callbacks, isCancelled) {
+    /** @type {Array<() => void>} */
+    const unsubs = [];
+
+    const floorsCol = firestoreMod.collection(db, 'houses', houseId, 'floors');
+    unsubs.push(
+      firestoreMod.onSnapshot(
+        floorsCol,
+        { includeMetadataChanges: true },
+        (querySnap) => {
+          if (isCancelled() || !callbacks.onFloorsSnapshot) {
+            return;
+          }
+          /** @type {import('../domain/houseModel.js').FloorLevel[]} */
+          const floors = [];
+          for (const docSnap of querySnap.docs) {
+            const parsed = parseFirestoreFloorDoc(docSnap.id, docSnap.data());
+            if (parsed) {
+              floors.push(parsed);
+            }
+          }
+          callbacks.onFloorsSnapshot(floors, querySnap.metadata.hasPendingWrites);
+        },
+        () => {}
+      )
+    );
+
+    const roomsCol = firestoreMod.collection(db, 'houses', houseId, 'rooms');
+    unsubs.push(
+      firestoreMod.onSnapshot(
+        roomsCol,
+        { includeMetadataChanges: true },
+        (querySnap) => {
+          if (isCancelled()) {
+            return;
+          }
+          /** @type {import('../domain/houseModel.js').RoomModelV2[]} */
+          const roomsV2 = [];
+          /** @type {import('firebase/firestore').QueryDocumentSnapshot | null} */
+          let legacyPrimaryDoc = null;
+          for (const docSnap of querySnap.docs) {
+            if (docSnap.id === DEFAULT_ROOM_ID || !legacyPrimaryDoc) {
+              legacyPrimaryDoc = docSnap;
+            }
+            const parsedV2 = parseFirestoreRoomV2Doc(docSnap.id, docSnap.data());
+            if (parsedV2) {
+              roomsV2.push(parsedV2);
+            }
+          }
+          callbacks.onRoomsV2Snapshot?.(roomsV2, querySnap.metadata.hasPendingWrites);
+          if (!legacyPrimaryDoc) {
+            callbacks.onRoomSnapshot(null);
+            return;
+          }
+          const parsedLegacy = deserializeCloudRoomLayout(legacyPrimaryDoc.data());
+          callbacks.onRoomSnapshot(
+            parsedLegacy
+              ? { ...parsedLegacy, hasPendingWrites: legacyPrimaryDoc.metadata.hasPendingWrites }
+              : null
+          );
+        },
+        () => {
+          if (!isCancelled()) {
+            callbacks.onError?.('Live room sync interrupted.');
+          }
+        }
+      )
+    );
+
+    const commentsCol = firestoreMod.collection(db, 'houses', houseId, 'comments');
+    unsubs.push(
+      firestoreMod.onSnapshot(
+        commentsCol,
+        (querySnap) => {
+          if (isCancelled() || !callbacks.onCommentsSnapshot) {
+            return;
+          }
+          /** @type {import('../domain/commentModel.js').CommentRecord[]} */
+          const comments = [];
+          for (const docSnap of querySnap.docs) {
+            const parsed = parseFirestoreCommentDoc(docSnap.id, docSnap.data());
+            if (parsed) {
+              comments.push(parsed);
+            }
+          }
+          callbacks.onCommentsSnapshot(comments);
+        },
+        () => {}
+      )
+    );
+
+    return unsubs;
   }
 
   /**
@@ -507,34 +686,13 @@ export class FirestoreCloudHouseRepository {
         if (cancelled) {
           return;
         }
-        const roomRef = firestoreMod.doc(db, 'houses', houseId, 'rooms', DEFAULT_ROOM_ID);
         unsubs.push(
-          firestoreMod.onSnapshot(
-            roomRef,
-            { includeMetadataChanges: true },
-            (snap) => {
-              if (cancelled) {
-                return;
-              }
-              if (!snap.exists()) {
-                callbacks.onRoomSnapshot(null);
-                return;
-              }
-              const parsed = deserializeCloudRoomLayout(snap.data());
-              if (!parsed) {
-                callbacks.onRoomSnapshot(null);
-                return;
-              }
-              callbacks.onRoomSnapshot({
-                ...parsed,
-                hasPendingWrites: snap.metadata.hasPendingWrites,
-              });
-            },
-            () => {
-              if (!cancelled) {
-                callbacks.onError?.('Live room sync interrupted.');
-              }
-            }
+          ...this.#attachHouseSubcollectionListeners(
+            db,
+            firestoreMod,
+            houseId,
+            callbacks,
+            () => cancelled
           )
         );
 
@@ -556,9 +714,7 @@ export class FirestoreCloudHouseRepository {
               }
               callbacks.onScansSnapshot(scans);
             },
-            () => {
-              // Non-fatal if scans subcollection is empty or offline.
-            }
+            () => {}
           )
         );
 
@@ -581,9 +737,7 @@ export class FirestoreCloudHouseRepository {
                 }
                 callbacks.onInvitesSnapshot(invites);
               },
-              () => {
-                // Non-fatal.
-              }
+              () => {}
             )
           );
         } else {
@@ -634,6 +788,142 @@ export class FirestoreCloudHouseRepository {
         updatedAt: serverTs,
       });
     }
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, floor: import('../domain/houseModel.js').FloorLevel, floorOrder?: string[], activeDefaultFloorId?: string }} params
+   * @returns {Promise<void>}
+   */
+  async upsertFloor({ houseId, floor, floorOrder, activeDefaultFloorId }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const serverTs = firestoreMod.serverTimestamp();
+    const floorRef = firestoreMod.doc(db, 'houses', houseId, 'floors', floor.id);
+    try {
+      await firestoreMod.updateDoc(floorRef, buildFirestoreFloorPayload(floor, serverTs, false));
+    } catch {
+      await firestoreMod.setDoc(floorRef, buildFirestoreFloorPayload(floor, serverTs, true));
+    }
+    if (Array.isArray(floorOrder) && floorOrder.length > 0) {
+      const houseRef = firestoreMod.doc(db, 'houses', houseId);
+      await firestoreMod.updateDoc(houseRef, {
+        floorOrder: floorOrder.slice(0, MAX_FLOORS_PER_HOUSE),
+        activeDefaultFloorId: activeDefaultFloorId || floorOrder[0],
+        updatedAt: serverTs,
+      });
+    }
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, floorId: string, removedRoomIds: string[], floorOrder: string[], activeDefaultFloorId: string }} params
+   * @returns {Promise<void>}
+   */
+  async deleteFloor({ houseId, floorId, removedRoomIds, floorOrder, activeDefaultFloorId }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const batch = firestoreMod.writeBatch(db);
+    for (const roomId of removedRoomIds) {
+      batch.delete(firestoreMod.doc(db, 'houses', houseId, 'rooms', roomId));
+    }
+    batch.delete(firestoreMod.doc(db, 'houses', houseId, 'floors', floorId));
+    batch.update(firestoreMod.doc(db, 'houses', houseId), {
+      floorOrder: floorOrder.slice(0, MAX_FLOORS_PER_HOUSE),
+      activeDefaultFloorId,
+      updatedAt: firestoreMod.serverTimestamp(),
+    });
+    await batch.commit();
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, room: import('../domain/houseModel.js').RoomModelV2 }} params
+   * @returns {Promise<void>}
+   */
+  async upsertRoomV2({ houseId, uid, room }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const serverTs = firestoreMod.serverTimestamp();
+    const roomRef = firestoreMod.doc(db, 'houses', houseId, 'rooms', room.id);
+    try {
+      await firestoreMod.updateDoc(
+        roomRef,
+        buildFirestoreRoomV2Payload(room, uid, serverTs, false)
+      );
+    } catch {
+      await firestoreMod.setDoc(roomRef, buildFirestoreRoomV2Payload(room, uid, serverTs, true));
+    }
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, roomId: string }} params
+   * @returns {Promise<void>}
+   */
+  async deleteRoom({ houseId, roomId }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    await firestoreMod.deleteDoc(firestoreMod.doc(db, 'houses', houseId, 'rooms', roomId));
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, authorName: string, input: import('../state/houseStore.js').CreateCommentInput }} params
+   * @returns {Promise<import('../domain/commentModel.js').CommentRecord>}
+   */
+  async createComment({ houseId, uid, authorName, input }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const commentRef = firestoreMod.doc(firestoreMod.collection(db, 'houses', houseId, 'comments'));
+    const serverTs = firestoreMod.serverTimestamp();
+    const payload = buildCommentCreatePayload({
+      floorId: input.floorId ?? DEFAULT_FLOOR_ID,
+      roomId: input.roomId ?? DEFAULT_ROOM_ID,
+      targetKind: input.targetKind ?? 'room',
+      targetId: input.targetId ?? null,
+      anchorPosIn: input.anchorPosIn ?? null,
+      cameraBookmark: input.cameraBookmark ?? null,
+      parentCommentId: input.parentCommentId ?? null,
+      authorUid: uid,
+      authorName,
+      text: input.text,
+      serverTimestampValue: serverTs,
+    });
+    await firestoreMod.setDoc(commentRef, payload);
+    const nowMs = Date.now();
+    return /** @type {import('../domain/commentModel.js').CommentRecord} */ (
+      parseFirestoreCommentDoc(commentRef.id, {
+        ...payload,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      })
+    );
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, authorName: string, commentId: string, text: string }} params
+   * @returns {Promise<void>}
+   */
+  async editCommentText({ houseId, authorName, commentId, text }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const commentRef = firestoreMod.doc(db, 'houses', houseId, 'comments', commentId);
+    const payload = buildCommentAuthorUpdatePayload({
+      text,
+      authorName,
+      serverTimestampValue: firestoreMod.serverTimestamp(),
+    });
+    await firestoreMod.updateDoc(commentRef, payload);
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, commentId: string, status: import('../domain/enums.js').CommentStatusValue }} params
+   * @returns {Promise<void>}
+   */
+  async toggleCommentStatus({ houseId, commentId, status }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const commentRef = firestoreMod.doc(db, 'houses', houseId, 'comments', commentId);
+    const payload = buildCommentStatusTogglePayload(status, firestoreMod.serverTimestamp());
+    await firestoreMod.updateDoc(commentRef, payload);
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, commentId: string }} params
+   * @returns {Promise<void>}
+   */
+  async deleteComment({ houseId, commentId }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    await firestoreMod.deleteDoc(firestoreMod.doc(db, 'houses', houseId, 'comments', commentId));
   }
 
   /**
@@ -733,6 +1023,9 @@ export class FirestoreCloudHouseRepository {
  *   members: Record<string, { role: import('../domain/enums.js').HouseRoleValue, displayName: string }>,
  *   roomConfig?: Record<string, unknown>,
  *   furniture?: Array<Record<string, unknown>>,
+ *   floors?: Array<Partial<import('../domain/houseModel.js').FloorLevel>>,
+ *   rooms?: Array<Record<string, unknown>>,
+ *   comments?: Array<Record<string, unknown>>,
  *   invites?: Array<{ email: string, role: 'editor' | 'viewer', invitedByUid?: string }>,
  *   scans?: CloudSavedScanEntry[],
  * }>} [houses]
@@ -742,9 +1035,67 @@ export class FirestoreCloudHouseRepository {
  * @typedef {Object} MemoryHouseRecord
  * @property {Record<string, unknown>} houseDoc
  * @property {Record<string, unknown> | null} roomDoc
+ * @property {Map<string, Record<string, unknown>>} floors
+ * @property {Map<string, Record<string, unknown>>} rooms
+ * @property {Map<string, Record<string, unknown>>} comments
  * @property {Map<string, import('../domain/householdModel.js').HouseInviteSummary>} invites
  * @property {CloudSavedScanEntry[]} scans
  */
+
+/**
+ * @param {NonNullable<InMemoryCloudRepoSeed['houses']>[number]} item
+ * @returns {{ floors: Map<string, Record<string, unknown>>, rooms: Map<string, Record<string, unknown>>, floorOrder: string[], initialRoomDoc: Record<string, unknown> | null }}
+ */
+function buildSeededFloorsAndRooms(item) {
+  /** @type {Map<string, Record<string, unknown>>} */
+  const floors = new Map();
+  if (Array.isArray(item.floors) && item.floors.length > 0) {
+    for (const rawF of item.floors) {
+      const f = createFloorLevel(rawF);
+      floors.set(f.id, buildFirestoreFloorPayload(f, Date.now(), true));
+    }
+  } else {
+    const mainF = createFloorLevel({ id: DEFAULT_FLOOR_ID, name: 'Main Floor', levelIndex: 1 });
+    floors.set(mainF.id, buildFirestoreFloorPayload(mainF, Date.now(), true));
+  }
+
+  /** @type {Map<string, Record<string, unknown>>} */
+  const rooms = new Map();
+  if (Array.isArray(item.rooms) && item.rooms.length > 0) {
+    for (const rawR of item.rooms) {
+      const rId = typeof rawR.id === 'string' ? rawR.id : `room-${rooms.size + 1}`;
+      const parsed = parseFirestoreRoomV2Doc(rId, rawR);
+      if (parsed) {
+        rooms.set(rId, buildFirestoreRoomV2Payload(parsed, item.ownerUid, Date.now(), true));
+      }
+    }
+  }
+
+  const hasInitialRoom = Boolean(item.roomConfig || item.furniture);
+  const initialRoomDoc = hasInitialRoom
+    ? {
+        floorId: DEFAULT_FLOOR_ID,
+        name: 'Main Room',
+        roomType: 'bedroom',
+        legacyRoomConfig: item.roomConfig ?? null,
+        furniture: item.furniture ?? [],
+        updatedByUid: item.ownerUid,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+    : null;
+
+  if (initialRoomDoc && !rooms.has(DEFAULT_ROOM_ID)) {
+    rooms.set(DEFAULT_ROOM_ID, initialRoomDoc);
+  }
+
+  return {
+    floors,
+    rooms,
+    floorOrder: Array.from(floors.keys()),
+    initialRoomDoc,
+  };
+}
 
 /**
  * @param {InMemoryCloudRepoSeed['houses']} seedHouses
@@ -779,7 +1130,14 @@ function buildSeededMemoryHouses(seedHouses) {
         });
       }
     }
-    const hasInitialRoom = Boolean(item.roomConfig || item.furniture);
+    /** @type {Map<string, Record<string, unknown>>} */
+    const comments = new Map();
+    for (const rawC of item.comments ?? []) {
+      const cId = typeof rawC.id === 'string' ? rawC.id : `comment-seed-${comments.size + 1}`;
+      comments.set(cId, { ...rawC });
+    }
+
+    const { floors, rooms, floorOrder, initialRoomDoc } = buildSeededFloorsAndRooms(item);
     housesMap.set(item.houseId, {
       houseDoc: {
         ownerUid: item.ownerUid,
@@ -787,19 +1145,13 @@ function buildSeededMemoryHouses(seedHouses) {
         schemaVersion: 2,
         memberUids,
         members,
-        floorOrder: [DEFAULT_FLOOR_ID],
-        activeDefaultFloorId: DEFAULT_FLOOR_ID,
+        floorOrder,
+        activeDefaultFloorId: floorOrder[0] ?? DEFAULT_FLOOR_ID,
       },
-      roomDoc: hasInitialRoom
-        ? {
-            floorId: DEFAULT_FLOOR_ID,
-            name: 'Main Room',
-            roomType: 'bedroom',
-            legacyRoomConfig: item.roomConfig ?? null,
-            furniture: item.furniture ?? [],
-            updatedByUid: item.ownerUid,
-          }
-        : null,
+      roomDoc: initialRoomDoc,
+      floors,
+      rooms,
+      comments,
       invites,
       scans: [...(item.scans ?? [])],
     });
@@ -808,12 +1160,48 @@ function buildSeededMemoryHouses(seedHouses) {
 }
 
 /**
+ * Emits a memory-house bundle snapshot to `ActiveHouseSubscriptionCallbacks`.
+ * @param {MemoryHouseRecord | undefined} record
+ * @param {ActiveHouseSubscriptionCallbacks} callbacks
+ */
+function emitInMemoryHouseBundle(record, callbacks) {
+  if (!record) {
+    callbacks.onRoomSnapshot(null);
+    callbacks.onFloorsSnapshot?.([], false);
+    callbacks.onRoomsV2Snapshot?.([], false);
+    callbacks.onCommentsSnapshot?.([]);
+    callbacks.onScansSnapshot([]);
+    callbacks.onInvitesSnapshot([]);
+    return;
+  }
+  const parsedFloors = Array.from(record.floors.entries())
+    .map(([id, data]) => parseFirestoreFloorDoc(id, data))
+    .filter((f) => f !== null);
+  const parsedRooms = Array.from(record.rooms.entries())
+    .map(([id, data]) => parseFirestoreRoomV2Doc(id, data))
+    .filter((r) => r !== null);
+  const parsedComments = Array.from(record.comments.entries())
+    .map(([id, data]) => parseFirestoreCommentDoc(id, data))
+    .filter((c) => c !== null);
+
+  callbacks.onFloorsSnapshot?.(parsedFloors, false);
+  callbacks.onRoomsV2Snapshot?.(parsedRooms, false);
+  callbacks.onCommentsSnapshot?.(parsedComments);
+
+  const primaryRoomDoc = record.rooms.get(DEFAULT_ROOM_ID) ?? record.roomDoc;
+  const parsedRoom = primaryRoomDoc ? deserializeCloudRoomLayout(primaryRoomDoc) : null;
+  callbacks.onRoomSnapshot(parsedRoom ? { ...parsedRoom, hasPendingWrites: false } : null);
+  callbacks.onScansSnapshot([...record.scans]);
+  callbacks.onInvitesSnapshot(callbacks.isOwner ? Array.from(record.invites.values()) : []);
+}
+
+/**
  * Deterministic, RBAC-enforcing in-memory `CloudHouseRepository` for Vitest and Playwright E2E.
  * Never writes anything to `localStorage` or `sessionStorage`.
  * @param {InMemoryCloudRepoSeed} [seed={}]
  * @returns {CloudHouseRepository & {
  *   pushRemoteRoomUpdate: (houseId: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, authorUid?: string) => void,
- *   inspectHouses: () => Map<string, unknown>,
+ *   inspectHouses: () => Map<string, MemoryHouseRecord>,
  * }}
  */
 export function createInMemoryCloudHouseRepository(seed = {}) {
@@ -831,6 +1219,7 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
   /** @type {CloudUserSession | null} */
   let currentUser = seed.startSignedIn ? configuredUser : null;
   let houseCounter = 1;
+  let commentCounter = 1;
 
   const housesMap = buildSeededMemoryHouses(seed.houses);
   /** @type {Map<string, { defaultHouseId: string | null }>} */
@@ -855,6 +1244,23 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
         fn();
       }
     }
+  };
+
+  /**
+   * @param {string} houseId
+   * @param {string} uid
+   * @returns {{ record: MemoryHouseRecord, role: import('../domain/enums.js').HouseRoleValue }}
+   */
+  const requireMemberRole = (houseId, uid) => {
+    const record = housesMap.get(houseId);
+    if (!record) {
+      throw new Error('House not found.');
+    }
+    const summary = parseHouseSummary(houseId, record.houseDoc, uid);
+    if (!summary) {
+      throw new Error('Permission denied: not a member of this house.');
+    }
+    return { record, role: summary.role };
   };
 
   return {
@@ -967,21 +1373,46 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
       houseName,
       roomConfig,
       furnitureItems,
+      houseModel,
     }) {
       const houseId = `house-mem-${houseCounter}`;
       houseCounter += 1;
-      const { houseDoc, roomDoc } = buildInitialHouseBatchPayloads({
+      const now = Date.now();
+      const { houseDoc, floorDoc, roomDoc } = buildInitialHouseBatchPayloads({
         uid,
         displayName,
         houseName,
         roomConfig,
         furnitureItems,
-        joinedAtTimestamp: Date.now(),
-        serverTimestampValue: Date.now(),
+        joinedAtTimestamp: now,
+        serverTimestampValue: now,
       });
+
+      /** @type {Map<string, Record<string, unknown>>} */
+      const floors = new Map();
+      /** @type {Map<string, Record<string, unknown>>} */
+      const rooms = new Map();
+
+      if (houseModel) {
+        houseDoc.floorOrder = houseModel.floorOrder.slice(0, MAX_FLOORS_PER_HOUSE);
+        houseDoc.activeDefaultFloorId = houseModel.activeDefaultFloorId || DEFAULT_FLOOR_ID;
+        for (const floor of Object.values(houseModel.floors)) {
+          floors.set(floor.id, buildFirestoreFloorPayload(floor, now, true));
+        }
+        for (const room of Object.values(houseModel.rooms)) {
+          rooms.set(room.id, buildFirestoreRoomV2Payload(room, uid, now, true));
+        }
+      } else {
+        floors.set(DEFAULT_FLOOR_ID, floorDoc);
+        rooms.set(DEFAULT_ROOM_ID, roomDoc);
+      }
+
       housesMap.set(houseId, {
         houseDoc,
-        roomDoc,
+        roomDoc: rooms.get(DEFAULT_ROOM_ID) ?? roomDoc,
+        floors,
+        rooms,
+        comments: new Map(),
         invites: new Map(),
         scans: [],
       });
@@ -991,19 +1422,7 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
     },
 
     subscribeActiveHouseBundle(houseId, callbacks) {
-      const emit = () => {
-        const record = housesMap.get(houseId);
-        if (!record) {
-          callbacks.onRoomSnapshot(null);
-          callbacks.onScansSnapshot([]);
-          callbacks.onInvitesSnapshot([]);
-          return;
-        }
-        const parsedRoom = record.roomDoc ? deserializeCloudRoomLayout(record.roomDoc) : null;
-        callbacks.onRoomSnapshot(parsedRoom ? { ...parsedRoom, hasPendingWrites: false } : null);
-        callbacks.onScansSnapshot([...record.scans]);
-        callbacks.onInvitesSnapshot(callbacks.isOwner ? Array.from(record.invites.values()) : []);
-      };
+      const emit = () => emitInMemoryHouseBundle(housesMap.get(houseId), callbacks);
       let set = activeBundleNotifiers.get(houseId);
       if (!set) {
         set = new Set();
@@ -1020,24 +1439,151 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
       };
     },
 
-    async saveRoomLayout({ houseId, uid, roomConfig, furnitureItems }) {
-      const record = housesMap.get(houseId);
-      if (!record) {
-        throw new Error('House not found.');
-      }
-      const summary = parseHouseSummary(houseId, record.houseDoc, uid);
-      if (!summary || !canEditHouseDesign(summary.role)) {
+    async saveRoomLayout({ houseId, roomId = DEFAULT_ROOM_ID, uid, roomConfig, furnitureItems }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
         throw new Error('Permission denied: Viewer role is read-only.');
       }
       const { legacyRoomConfig, furniture } = serializeRoomForCloud(roomConfig, furnitureItems);
-      record.roomDoc = {
+      const existing = record.rooms.get(roomId);
+      const updatedDoc = {
         floorId: DEFAULT_FLOOR_ID,
         name: 'Main Room',
         roomType: 'bedroom',
+        ...(existing ?? {}),
         furniture,
         legacyRoomConfig,
         updatedByUid: uid,
+        createdAt: existing?.createdAt ?? Date.now(),
+        updatedAt: Date.now(),
       };
+      record.rooms.set(roomId, updatedDoc);
+      if (roomId === DEFAULT_ROOM_ID) {
+        record.roomDoc = updatedDoc;
+      }
+      notifyHouseBundle(houseId);
+    },
+
+    async upsertFloor({ houseId, uid, floor, floorOrder, activeDefaultFloorId }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot modify floors.');
+      }
+      const existing = record.floors.get(floor.id);
+      const now = Date.now();
+      const payload = buildFirestoreFloorPayload(floor, now, !existing);
+      record.floors.set(floor.id, existing ? { ...existing, ...payload } : payload);
+      if (Array.isArray(floorOrder) && floorOrder.length > 0) {
+        record.houseDoc.floorOrder = floorOrder.slice(0, MAX_FLOORS_PER_HOUSE);
+        record.houseDoc.activeDefaultFloorId = activeDefaultFloorId || floorOrder[0];
+        notifyAllHouses();
+      }
+      notifyHouseBundle(houseId);
+    },
+
+    async deleteFloor({ houseId, uid, floorId, removedRoomIds, floorOrder, activeDefaultFloorId }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot delete floors.');
+      }
+      for (const rId of removedRoomIds) {
+        record.rooms.delete(rId);
+      }
+      record.floors.delete(floorId);
+      record.houseDoc.floorOrder = floorOrder.slice(0, MAX_FLOORS_PER_HOUSE);
+      record.houseDoc.activeDefaultFloorId = activeDefaultFloorId;
+      notifyAllHouses();
+      notifyHouseBundle(houseId);
+    },
+
+    async upsertRoomV2({ houseId, uid, room }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot modify rooms.');
+      }
+      const existing = record.rooms.get(room.id);
+      const now = Date.now();
+      const payload = buildFirestoreRoomV2Payload(room, uid, now, !existing);
+      const merged = existing ? { ...existing, ...payload } : payload;
+      record.rooms.set(room.id, merged);
+      if (room.id === DEFAULT_ROOM_ID) {
+        record.roomDoc = merged;
+      }
+      notifyHouseBundle(houseId);
+    },
+
+    async deleteRoom({ houseId, uid, roomId }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot delete rooms.');
+      }
+      record.rooms.delete(roomId);
+      notifyHouseBundle(houseId);
+    },
+
+    async createComment({ houseId, uid, authorName, input }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canCreateComment(role)) {
+        throw new Error('Permission denied: cannot post comment.');
+      }
+      const now = Date.now();
+      const commentId = `comment-mem-${commentCounter++}`;
+      const payload = buildCommentCreatePayload({
+        floorId: input.floorId ?? DEFAULT_FLOOR_ID,
+        roomId: input.roomId ?? DEFAULT_ROOM_ID,
+        targetKind: input.targetKind ?? 'room',
+        targetId: input.targetId ?? null,
+        anchorPosIn: input.anchorPosIn ?? null,
+        cameraBookmark: input.cameraBookmark ?? null,
+        parentCommentId: input.parentCommentId ?? null,
+        authorUid: uid,
+        authorName,
+        text: input.text,
+        serverTimestampValue: now,
+      });
+      record.comments.set(commentId, payload);
+      notifyHouseBundle(houseId);
+      return /** @type {import('../domain/commentModel.js').CommentRecord} */ (
+        parseFirestoreCommentDoc(commentId, payload)
+      );
+    },
+
+    async editCommentText({ houseId, uid, authorName, commentId, text }) {
+      const { record } = requireMemberRole(houseId, uid);
+      const rawExisting = record.comments.get(commentId);
+      const parsed = rawExisting ? parseFirestoreCommentDoc(commentId, rawExisting) : null;
+      if (!parsed || !canEditCommentText(parsed, uid)) {
+        throw new Error('Permission denied: only the author can edit comment text.');
+      }
+      const patch = buildCommentAuthorUpdatePayload({
+        text,
+        authorName,
+        serverTimestampValue: Date.now(),
+      });
+      record.comments.set(commentId, { ...rawExisting, ...patch });
+      notifyHouseBundle(houseId);
+    },
+
+    async toggleCommentStatus({ houseId, uid, commentId, status }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      const rawExisting = record.comments.get(commentId);
+      const parsed = rawExisting ? parseFirestoreCommentDoc(commentId, rawExisting) : null;
+      if (!parsed || !canToggleCommentStatus(parsed, uid, role)) {
+        throw new Error('Permission denied: cannot toggle comment status.');
+      }
+      const patch = buildCommentStatusTogglePayload(status, Date.now());
+      record.comments.set(commentId, { ...rawExisting, ...patch });
+      notifyHouseBundle(houseId);
+    },
+
+    async deleteComment({ houseId, uid, commentId }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      const rawExisting = record.comments.get(commentId);
+      const parsed = rawExisting ? parseFirestoreCommentDoc(commentId, rawExisting) : null;
+      if (!parsed || !canDeleteComment(parsed, uid, role)) {
+        throw new Error('Permission denied: cannot delete comment.');
+      }
+      record.comments.delete(commentId);
       notifyHouseBundle(houseId);
     },
 
@@ -1115,14 +1661,18 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
         return;
       }
       const { legacyRoomConfig, furniture } = serializeRoomForCloud(roomConfig, furnitureItems);
-      record.roomDoc = {
+      const updatedDoc = {
         floorId: DEFAULT_FLOOR_ID,
         name: 'Main Room',
         roomType: 'bedroom',
         furniture,
         legacyRoomConfig,
         updatedByUid: authorUid,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
       };
+      record.roomDoc = updatedDoc;
+      record.rooms.set(DEFAULT_ROOM_ID, updatedDoc);
       notifyHouseBundle(houseId);
     },
 
@@ -1134,8 +1684,7 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
 
 /**
  * Resolves the active `CloudHouseRepository`, honoring an explicit `options.cloudRepository`
- * or `globalThis.__3D_PLANNER_TEST_CLOUD_REPO__` (either a repository instance or an
- * `InMemoryCloudRepoSeed` object `{ mode: 'in_memory', ... }`).
+ * or `globalThis.__3D_PLANNER_TEST_CLOUD_REPO__`.
  * @param {CloudHouseRepository} [injectedRepo]
  * @returns {CloudHouseRepository}
  */
@@ -1162,12 +1711,13 @@ export function resolveCloudHouseRepository(injectedRepo) {
 
 /**
  * Coordinates Google SSO, Guest-to-Cloud promotion, household RBAC (`Owner` / `Editor` / `Viewer`),
- * family invite administration, and debounced live room sync with `PlannerStore`.
+ * family invite administration, whole-house v2 sync, and all-roles 3D comment sync.
  */
 export class CloudSyncController {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {import('../state/houseStore.js').HouseStore} [options.houseStore]
    * @param {CloudHouseRepository} [options.cloudRepository]
    * @param {number} [options.debounceMs=LIVE_SYNC_DEBOUNCE_MS]
    * @param {() => string} [options.getLocationSearch]
@@ -1175,12 +1725,14 @@ export class CloudSyncController {
    */
   constructor({
     store,
+    houseStore,
     cloudRepository,
     debounceMs = LIVE_SYNC_DEBOUNCE_MS,
     getLocationSearch,
     onAfterSignOut = null,
   }) {
     this.store = store;
+    this.houseStore = houseStore ?? null;
     this.repo = resolveCloudHouseRepository(cloudRepository);
     this.debounceMs = debounceMs;
     this.getLocationSearch =
@@ -1222,8 +1774,193 @@ export class CloudSyncController {
     this.isApplyingRemoteSnapshot = false;
     /** @type {ReturnType<typeof setTimeout> | null} */
     this.saveDebounceTimer = null;
+    /** @type {import('../domain/houseModel.js').FloorLevel[]} */
+    this.latestCloudFloors = [];
+    /** @type {import('../domain/houseModel.js').RoomModelV2[]} */
+    this.latestCloudRooms = [];
     /** @type {boolean} */
     this.destroyed = false;
+
+    if (this.houseStore) {
+      this.#wireHouseStoreAdapters(this.houseStore);
+    }
+  }
+
+  /**
+   * @param {import('../state/houseStore.js').HouseStore} houseStore
+   */
+  #wireHouseStoreAdapters(houseStore) {
+    houseStore.setCloudCommentAdapter({
+      getActorContext: () => ({
+        isCloudActive: Boolean(this.state.user && this.state.activeHouse),
+        uid: this.state.user?.uid ?? null,
+        displayName: this.state.user?.displayName ?? DEFAULT_DISPLAY_NAME,
+        role: this.state.activeHouse?.role ?? null,
+      }),
+      createComment: async (input) => {
+        const user = this.state.user;
+        const house = this.state.activeHouse;
+        if (!user || !house || !this.repo.createComment) {
+          throw new Error('Not connected to a cloud house.');
+        }
+        return this.repo.createComment({
+          houseId: house.houseId,
+          uid: user.uid,
+          authorName: user.displayName,
+          input,
+        });
+      },
+      editCommentText: async (commentId, text) => {
+        const user = this.state.user;
+        const house = this.state.activeHouse;
+        if (!user || !house || !this.repo.editCommentText) {
+          throw new Error('Not connected to a cloud house.');
+        }
+        await this.repo.editCommentText({
+          houseId: house.houseId,
+          uid: user.uid,
+          authorName: user.displayName,
+          commentId,
+          text,
+        });
+      },
+      toggleCommentStatus: async (commentId, nextStatus) => {
+        const user = this.state.user;
+        const house = this.state.activeHouse;
+        if (!user || !house || !this.repo.toggleCommentStatus) {
+          throw new Error('Not connected to a cloud house.');
+        }
+        await this.repo.toggleCommentStatus({
+          houseId: house.houseId,
+          uid: user.uid,
+          commentId,
+          status: nextStatus,
+        });
+      },
+      deleteComment: async (commentId) => {
+        const user = this.state.user;
+        const house = this.state.activeHouse;
+        if (!user || !house || !this.repo.deleteComment) {
+          throw new Error('Not connected to a cloud house.');
+        }
+        await this.repo.deleteComment({
+          houseId: house.houseId,
+          uid: user.uid,
+          commentId,
+        });
+      },
+    });
+
+    houseStore.setStructureSyncListener((mutation) => {
+      this.#handleHouseStructureMutation(houseStore, mutation);
+    });
+  }
+
+  /**
+   * @param {import('../state/houseStore.js').HouseStore} houseStore
+   * @param {import('../state/houseStore.js').HouseStructureMutation} mutation
+   */
+  #handleHouseStructureMutation(houseStore, mutation) {
+    if (this.isApplyingRemoteSnapshot || this.destroyed) {
+      return;
+    }
+    const user = this.state.user;
+    const house = this.state.activeHouse;
+    if (!user || !house || !canEditHouseDesign(house.role)) {
+      return;
+    }
+
+    if (mutation.kind === 'room_upsert') {
+      this.scheduleOutboundRoomSync(mutation.roomId);
+      return;
+    }
+
+    void this.#flushStructuralMutation(house.houseId, user.uid, houseStore, mutation);
+  }
+
+  /**
+   * @param {string} houseId
+   * @param {string} uid
+   * @param {import('../domain/houseModel.js').HouseModelV2} model
+   */
+  async #replaceAllFloorsAndRooms(houseId, uid, model) {
+    for (const floor of Object.values(model.floors)) {
+      await this.repo.upsertFloor?.({
+        houseId,
+        uid,
+        floor,
+        floorOrder: model.floorOrder,
+        activeDefaultFloorId: model.activeDefaultFloorId,
+      });
+    }
+    for (const room of Object.values(model.rooms)) {
+      await this.repo.upsertRoomV2?.({ houseId, uid, room });
+    }
+  }
+
+  /**
+   * @param {string} houseId
+   * @param {string} uid
+   * @param {import('../state/houseStore.js').HouseStore} houseStore
+   * @param {import('../state/houseStore.js').HouseStructureMutation} mutation
+   */
+  async #applyStructureMutationToRepo(houseId, uid, houseStore, mutation) {
+    const model = houseStore.toHouseModelV2();
+    if (mutation.kind === 'floor_upsert') {
+      const floor = houseStore.getFloorById(mutation.floorId);
+      if (floor) {
+        await this.repo.upsertFloor?.({
+          houseId,
+          uid,
+          floor,
+          floorOrder: model.floorOrder,
+          activeDefaultFloorId: model.activeDefaultFloorId,
+        });
+      }
+      const room = mutation.roomId ? houseStore.getRoomById(mutation.roomId) : null;
+      if (room) {
+        await this.repo.upsertRoomV2?.({ houseId, uid, room });
+      }
+      return;
+    }
+    if (mutation.kind === 'floor_delete') {
+      await this.repo.deleteFloor?.({
+        houseId,
+        uid,
+        floorId: mutation.floorId,
+        removedRoomIds: mutation.removedRoomIds,
+        floorOrder: model.floorOrder,
+        activeDefaultFloorId: model.activeDefaultFloorId,
+      });
+      return;
+    }
+    if (mutation.kind === 'room_delete') {
+      await this.repo.deleteRoom?.({ houseId, uid, roomId: mutation.roomId });
+      return;
+    }
+    if (mutation.kind === 'house_replace') {
+      await this.#replaceAllFloorsAndRooms(houseId, uid, model);
+    }
+  }
+
+  /**
+   * @param {string} houseId
+   * @param {string} uid
+   * @param {import('../state/houseStore.js').HouseStore} houseStore
+   * @param {import('../state/houseStore.js').HouseStructureMutation} mutation
+   */
+  async #flushStructuralMutation(houseId, uid, houseStore, mutation) {
+    try {
+      await this.#applyStructureMutationToRepo(houseId, uid, houseStore, mutation);
+      this.refreshOnlineSyncStatus();
+    } catch {
+      if (!this.destroyed) {
+        this.updateState({
+          syncStatus: SyncStatus.ERROR,
+          errorMessage: 'Failed to sync house structure to cloud.',
+        });
+      }
+    }
   }
 
   /**
@@ -1268,18 +2005,25 @@ export class CloudSyncController {
       return;
     }
 
-    const onLocalDesignMutated = () => {
-      this.scheduleOutboundRoomSync();
-    };
+    const search = this.getLocationSearch();
+    const deepTarget = extractDeepLinkFloorAndRoom(search);
+    if (this.houseStore && (deepTarget.floorId || deepTarget.roomId)) {
+      this.houseStore.setPreferredNavigationTarget(deepTarget);
+    }
+
+    if (!this.houseStore) {
+      const onLocalDesignMutated = () => {
+        this.scheduleOutboundRoomSync();
+      };
+      this.storeUnsubs.push(
+        this.store.subscribe(StoreEvent.ROOM_CHANGED, onLocalDesignMutated),
+        this.store.subscribe(StoreEvent.FURNITURE_CHANGED, onLocalDesignMutated)
+      );
+    }
+
     const onOnlineStatusChanged = () => {
       this.refreshOnlineSyncStatus();
     };
-
-    this.storeUnsubs.push(
-      this.store.subscribe(StoreEvent.ROOM_CHANGED, onLocalDesignMutated),
-      this.store.subscribe(StoreEvent.FURNITURE_CHANGED, onLocalDesignMutated)
-    );
-
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('online', onOnlineStatusChanged);
       window.addEventListener('offline', onOnlineStatusChanged);
@@ -1325,6 +2069,7 @@ export class CloudSyncController {
     this.preferredHouseId = null;
     this.store.setReadOnlyMode(false, null);
     this.store.resetToPhotoLayout();
+    this.houseStore?.resetToLocalGuestHouse();
     this.updateState({
       authStatus: AuthStatus.SIGNED_OUT,
       syncStatus: SyncStatus.LOCAL_ONLY,
@@ -1377,6 +2122,7 @@ export class CloudSyncController {
         houseName: sanitizeHouseName(houseName),
         roomConfig: this.store.getRoomConfig(),
         furnitureItems: this.store.getFurnitureItems(),
+        ...(this.houseStore ? { houseModel: this.houseStore.toHouseModelV2() } : {}),
       });
       this.preferredHouseId = newHouseId;
       return newHouseId;
@@ -1475,6 +2221,13 @@ export class CloudSyncController {
    */
   getActiveHandoffIds() {
     const house = this.state.activeHouse;
+    if (this.houseStore) {
+      return {
+        houseId: house ? house.houseId : null,
+        floorId: this.houseStore.getActiveFloorId() || (house ? DEFAULT_FLOOR_ID : null),
+        roomId: this.houseStore.getActiveRoomId() || (house ? DEFAULT_ROOM_ID : 'default-room'),
+      };
+    }
     if (!house) {
       return { houseId: null, floorId: null, roomId: 'default-room' };
     }
@@ -1524,9 +2277,14 @@ export class CloudSyncController {
       return;
     }
 
-    const urlHouseId = extractSharedHouseIdFromSearch(this.getLocationSearch());
+    const search = this.getLocationSearch();
+    const urlHouseId = extractSharedHouseIdFromSearch(search);
     if (urlHouseId) {
       this.preferredHouseId = urlHouseId;
+    }
+    const deepTarget = extractDeepLinkFloorAndRoom(search);
+    if (this.houseStore && (deepTarget.floorId || deepTarget.roomId)) {
+      this.houseStore.setPreferredNavigationTarget(deepTarget);
     }
 
     this.updateState({
@@ -1587,6 +2345,7 @@ export class CloudSyncController {
           houseName: DEFAULT_HOUSE_NAME,
           roomConfig: this.store.getRoomConfig(),
           furnitureItems: this.store.getFurnitureItems(),
+          ...(this.houseStore ? { houseModel: this.houseStore.toHouseModelV2() } : {}),
         });
         this.preferredHouseId = createdId;
       } catch {
@@ -1609,6 +2368,68 @@ export class CloudSyncController {
 
     this.updateState({ houses });
     this.activateHouse(chosen);
+  }
+
+  /**
+   * Rebuilds and applies the composite `HouseModelV2` into `HouseStore` whenever cloud
+   * floors or rooms arrive.
+   * @param {import('../domain/householdModel.js').CloudHouseSummary} house
+   */
+  #syncRemoteHouseModelToHouseStore(house) {
+    if (!this.houseStore || this.latestCloudRooms.length === 0) {
+      return;
+    }
+    /** @type {Record<string, import('../domain/houseModel.js').FloorLevel>} */
+    const floorsRec = {};
+    for (const f of this.latestCloudFloors) {
+      floorsRec[f.id] = f;
+    }
+    if (Object.keys(floorsRec).length === 0) {
+      floorsRec[DEFAULT_FLOOR_ID] = createFloorLevel({ id: DEFAULT_FLOOR_ID, name: 'Main Floor' });
+    }
+    /** @type {Record<string, import('../domain/houseModel.js').RoomModelV2>} */
+    const roomsRec = {};
+    for (const r of this.latestCloudRooms) {
+      const targetFloor = floorsRec[r.floorId] ? r.floorId : Object.keys(floorsRec)[0];
+      roomsRec[r.id] = { ...r, floorId: targetFloor };
+    }
+    if (Object.keys(roomsRec).length === 0) {
+      const fallbackFloorId = Object.keys(floorsRec)[0];
+      const fallbackRoom = createRoomFromPreset(RoomType.BEDROOM, {
+        id: DEFAULT_ROOM_ID,
+        floorId: fallbackFloorId,
+        name: 'Main Room',
+      });
+      roomsRec[fallbackRoom.id] = fallbackRoom;
+    }
+
+    const floorOrder = [
+      ...house.floorOrder.filter((id) => Boolean(floorsRec[id])),
+      ...Object.keys(floorsRec).filter((id) => !house.floorOrder.includes(id)),
+    ];
+    const activeDefaultFloorId =
+      house.activeDefaultFloorId && floorsRec[house.activeDefaultFloorId]
+        ? house.activeDefaultFloorId
+        : (floorOrder[0] ?? DEFAULT_FLOOR_ID);
+
+    this.isApplyingRemoteSnapshot = true;
+    try {
+      this.houseStore.replaceWithHouseModel(
+        {
+          id: house.houseId,
+          name: house.name,
+          schemaVersion: 2,
+          floorOrder,
+          activeDefaultFloorId,
+          floors: floorsRec,
+          rooms: roomsRec,
+          savedColors: this.store.getRoomColorPresets(),
+        },
+        { isRemote: true }
+      );
+    } finally {
+      this.isApplyingRemoteSnapshot = false;
+    }
   }
 
   /**
@@ -1637,12 +2458,15 @@ export class CloudSyncController {
 
     if (!needsResubscribe) {
       this.updateState({ activeHouse: house, syncStatus: nextSyncStatus });
+      this.#syncRemoteHouseModelToHouseStore(house);
       return;
     }
 
     this.bundleUnsub?.();
     this.subscribedHouseId = house.houseId;
     this.subscribedAsOwner = isOwner;
+    this.latestCloudFloors = [];
+    this.latestCloudRooms = [];
 
     this.updateState({
       activeHouse: house,
@@ -1653,10 +2477,32 @@ export class CloudSyncController {
 
     this.bundleUnsub = this.repo.subscribeActiveHouseBundle(house.houseId, {
       isOwner,
+      onFloorsSnapshot: (floors) => {
+        this.latestCloudFloors = floors;
+        const latestHouse = this.state.houses.find((h) => h.houseId === house.houseId) ?? house;
+        this.#syncRemoteHouseModelToHouseStore(latestHouse);
+      },
+      onRoomsV2Snapshot: (rooms, hasPendingWrites) => {
+        this.latestCloudRooms = rooms;
+        const latestHouse = this.state.houses.find((h) => h.houseId === house.houseId) ?? house;
+        const readOnlyNow = !canEditHouseDesign(latestHouse.role);
+        this.#syncRemoteHouseModelToHouseStore(latestHouse);
+        const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+        this.updateState({
+          syncStatus: readOnlyNow
+            ? SyncStatus.READ_ONLY
+            : offlineNow || hasPendingWrites
+              ? SyncStatus.OFFLINE_QUEUED
+              : SyncStatus.SYNCED,
+        });
+      },
+      onCommentsSnapshot: (comments) => {
+        this.houseStore?.setCloudCommentsSnapshot(comments);
+      },
       onRoomSnapshot: (roomSnap) => {
         const latestHouse = this.state.houses.find((h) => h.houseId === house.houseId) ?? house;
         const readOnlyNow = !canEditHouseDesign(latestHouse.role);
-        if (roomSnap) {
+        if (!this.houseStore && roomSnap) {
           this.isApplyingRemoteSnapshot = true;
           try {
             this.store.applyRemoteCloudSnapshot({
@@ -1690,8 +2536,9 @@ export class CloudSyncController {
 
   /**
    * @private
+   * @param {string} [explicitRoomId]
    */
-  scheduleOutboundRoomSync() {
+  scheduleOutboundRoomSync(explicitRoomId) {
     if (this.isApplyingRemoteSnapshot || this.destroyed) {
       return;
     }
@@ -1712,6 +2559,8 @@ export class CloudSyncController {
 
     const targetHouseId = house.houseId;
     const targetUid = user.uid;
+    const targetRoomId = explicitRoomId ?? this.houseStore?.getActiveRoomId() ?? DEFAULT_ROOM_ID;
+
     this.saveDebounceTimer = setTimeout(() => {
       this.saveDebounceTimer = null;
       if (
@@ -1722,13 +2571,23 @@ export class CloudSyncController {
       ) {
         return;
       }
-      void this.repo
-        .saveRoomLayout({
-          houseId: targetHouseId,
-          uid: targetUid,
-          roomConfig: this.store.getRoomConfig(),
-          furnitureItems: this.store.getFurnitureItems(),
-        })
+      const roomV2 = this.houseStore?.getRoomById(targetRoomId);
+      const savePromise =
+        roomV2 && this.repo.upsertRoomV2
+          ? this.repo.upsertRoomV2({
+              houseId: targetHouseId,
+              uid: targetUid,
+              room: roomV2,
+            })
+          : this.repo.saveRoomLayout({
+              houseId: targetHouseId,
+              roomId: targetRoomId,
+              uid: targetUid,
+              roomConfig: this.store.getRoomConfig(),
+              furnitureItems: this.store.getFurnitureItems(),
+            });
+
+      void savePromise
         .then(() => {
           if (this.destroyed || this.state.activeHouse?.houseId !== targetHouseId) {
             return;
@@ -1781,6 +2640,8 @@ export class CloudSyncController {
     this.housesUnsub = null;
     this.subscribedHouseId = null;
     this.subscribedAsOwner = false;
+    this.latestCloudFloors = [];
+    this.latestCloudRooms = [];
   }
 
   destroy() {

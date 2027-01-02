@@ -2,8 +2,13 @@ package com.threedplanner.roomscanner
 
 import com.threedplanner.roomscanner.ar.DepthWarmupStatus
 import com.threedplanner.roomscanner.ar.SynchronizedArCapture
+import com.threedplanner.roomscanner.auth.HouseRole
 import com.threedplanner.roomscanner.data.CapturedWallFrame
+import com.threedplanner.roomscanner.data.FloorSummary
+import com.threedplanner.roomscanner.data.HouseSummary
+import com.threedplanner.roomscanner.data.RoomSummary
 import com.threedplanner.roomscanner.data.RoomVisionApi
+import com.threedplanner.roomscanner.data.UploadedScanRecord
 import com.threedplanner.roomscanner.model.CameraIntrinsicsDto
 import com.threedplanner.roomscanner.model.CameraPoseDto
 import com.threedplanner.roomscanner.model.HandoffResponse
@@ -19,7 +24,10 @@ import com.threedplanner.roomscanner.model.WallSolveMetadata
 import com.threedplanner.roomscanner.security.DeepLinkContract
 import com.threedplanner.roomscanner.ui.PerimeterField
 import com.threedplanner.roomscanner.ui.ScanStep
+import com.threedplanner.roomscanner.ui.WallScanUiState
 import com.threedplanner.roomscanner.ui.WallScanViewModel
+import com.threedplanner.roomscanner.ui.resolveHierarchySelection
+import com.threedplanner.roomscanner.ui.withRoomDimensions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -192,6 +200,117 @@ class WallScanViewModelTest {
     advanceUntilIdle()
     assertEquals("A7K-9M2", viewModel.uiState.value.formattedHandoffCode)
     assertNotNull(viewModel.uiState.value.exportJsonPreview)
+  }
+
+  private val pickerHouse = HouseSummary("house_a", "Family House", HouseRole.OWNER, defaultFloorId = "f1")
+  private val pickerFloors = listOf(
+    FloorSummary("f1", "Main Floor", 1, 96.0),
+    FloorSummary("f2", "Upper Floor", 2, 96.0),
+  )
+  private val pickerRooms = listOf(
+    RoomSummary("r1", "f1", "Kitchen", "kitchen", 100.0, 150.0, 96.0, null),
+    RoomSummary("r2", "f2", "Attic", "bedroom", 110.0, 160.0, 100.0, 50.0),
+  )
+
+  private fun pickerState(): WallScanUiState =
+    WallScanUiState(houses = listOf(pickerHouse), selectedHouseId = pickerHouse.houseId)
+
+  @Test
+  fun withRoomDimensions_prefillsPerimeterInputsAndIgnoresRoomsWithoutDimensions() {
+    val filled = pickerState().withRoomDimensions(pickerRooms[1])
+    assertEquals("110", filled.widthInput)
+    assertEquals("160", filled.lengthInput)
+    assertEquals("100", filled.ceilingHInput)
+    assertEquals("50", filled.kneeWallHInput)
+    assertNotNull(filled.parsedRoomDims)
+
+    val flat = pickerState().withRoomDimensions(pickerRooms[0])
+    assertEquals("", flat.kneeWallHInput)
+
+    val untouched = pickerState().withRoomDimensions(
+      RoomSummary("rx", "f1", "Empty", "custom"),
+    )
+    assertEquals("120", untouched.widthInput)
+    assertEquals("60", untouched.kneeWallHInput)
+  }
+
+  @Test
+  fun resolveHierarchySelection_prioritizesLinkedRoomThenDefaultFloorAndNeverGuessesAmongRooms() {
+    // No deep link: house default floor f1 with a single room -> sole room auto-selected, dims untouched
+    val plain = resolveHierarchySelection(pickerState(), pickerFloors, pickerRooms)
+    assertEquals("f1", plain.selectedFloorId)
+    assertEquals("r1", plain.selectedRoomId)
+    assertEquals("120", plain.widthInput)
+
+    // Two rooms on the default floor -> must NOT guess
+    val twoRooms = pickerRooms + RoomSummary("r1b", "f1", "Den", "living_room", 130.0, 200.0, 96.0, null)
+    val ambiguous = resolveHierarchySelection(pickerState(), pickerFloors, twoRooms)
+    assertEquals("f1", ambiguous.selectedFloorId)
+    assertNull(ambiguous.selectedRoomId)
+    assertTrue(ambiguous.needsRoomSelection)
+
+    // Linked room without dimensions: select house/floor/room and pre-fill from the room
+    val linkedNoDims = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=house_a&floorId=f2&roomId=r2",
+    )!!
+    val linked = resolveHierarchySelection(
+      pickerState().copy(linkedWebContext = linkedNoDims),
+      pickerFloors,
+      pickerRooms,
+    )
+    assertEquals("f2", linked.selectedFloorId)
+    assertEquals("r2", linked.selectedRoomId)
+    assertEquals("110", linked.widthInput)
+    assertEquals("50", linked.kneeWallHInput)
+
+    // Linked room WITH dimensions: preserve the deep-link dimensions already applied to inputs
+    val linkedDims = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=house_a&floorId=f2&roomId=r2&widthIn=125&lengthIn=170&ceilingHIn=99",
+    )!!
+    val preserved = resolveHierarchySelection(
+      pickerState().copy(linkedWebContext = linkedDims, widthInput = "125", lengthInput = "170", ceilingHInput = "99"),
+      pickerFloors,
+      pickerRooms,
+    )
+    assertEquals("r2", preserved.selectedRoomId)
+    assertEquals("125", preserved.widthInput)
+    assertEquals("170", preserved.lengthInput)
+    assertEquals("99", preserved.ceilingHInput)
+
+    // Linked floor exists but the room id is unknown: keep floor, never fall back to another room
+    val linkedUnknownRoom = DeepLinkContract.parseIncomingDeepLink(
+      "threedplanner://scan?houseId=house_a&floorId=f2&roomId=default-room",
+    )!!
+    val unknown = resolveHierarchySelection(
+      pickerState().copy(linkedWebContext = linkedUnknownRoom, selectedRoomId = "r1"),
+      pickerFloors,
+      pickerRooms,
+    )
+    assertEquals("f2", unknown.selectedFloorId)
+    assertNull(unknown.selectedRoomId)
+    assertEquals("default-room", unknown.effectiveRoomId)
+  }
+
+  @Test
+  fun buildReturnWebPlannerUrl_carriesHouseFloorRoomAndScanIdFromPickerAndUpload() {
+    val base = pickerState().copy(
+      floors = pickerFloors,
+      rooms = pickerRooms,
+      selectedFloorId = "f2",
+      selectedRoomId = "r2",
+      handoffResponse = HandoffResponse(code = "A7K9M2", ttlSeconds = 900),
+    )
+    val beforeUpload = base.buildReturnWebPlannerUrl()!!
+    assertTrue(beforeUpload.contains("/?handoffCode=A7K9M2&roomId=r2&houseId=house_a&floorId=f2"))
+    assertFalse(beforeUpload.contains("scanId="))
+    assertEquals("Family House › Upper Floor › Attic", base.targetSummary)
+
+    val afterUpload = base.copy(
+      lastUploadedScan = UploadedScanRecord("house_a", "f2", "r2", "scan_abc123"),
+    ).buildReturnWebPlannerUrl()!!
+    assertTrue(
+      afterUpload.contains("/?handoffCode=A7K9M2&roomId=r2&houseId=house_a&floorId=f2&scanId=scan_abc123"),
+    )
   }
 
   private fun sampleCapture(): SynchronizedArCapture = SynchronizedArCapture(

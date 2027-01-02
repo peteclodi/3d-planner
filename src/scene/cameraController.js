@@ -87,6 +87,55 @@ export class CameraController {
       ty + (py - ty) * scale,
       tz + (pz - tz) * scale
     );
+    if (this.camera.far < 2500) {
+      this.camera.far = 2500;
+      this.camera.updateProjectionMatrix?.();
+    }
+    this.controls.target.set(tx, ty, tz);
+    this.controls.update();
+  }
+
+  /**
+   * Frames an arbitrary 3D world-space axis-aligned bounding box (used by
+   * `FLOOR_DOLLHOUSE` and `HOUSE_STACK` multi-room / multi-floor views).
+   * @param {{ minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number }} bounds
+   */
+  frameWorldBounds(bounds) {
+    const cx = (bounds.minX + bounds.maxX) * 0.5;
+    const cy = (bounds.minY + bounds.maxY) * 0.5;
+    const cz = (bounds.minZ + bounds.maxZ) * 0.5;
+    const spanX = Math.max(96, bounds.maxX - bounds.minX);
+    const spanY = Math.max(72, bounds.maxY - bounds.minY);
+    const spanZ = Math.max(96, bounds.maxZ - bounds.minZ);
+    const radius = Math.hypot(spanX, spanY, spanZ) * 0.58;
+    const scale = computeResponsiveCameraScale(this.camera.aspect);
+    const dist = radius * scale;
+
+    const neededFar = Math.max(2500, dist * 4.5);
+    if (this.camera.far !== neededFar) {
+      this.camera.far = neededFar;
+      this.camera.updateProjectionMatrix?.();
+    }
+
+    this.camera.position.set(cx + dist * 0.78, cy + dist * 0.88, cz + dist * 0.82);
+    this.controls.target.set(cx, Math.max(18, cy * 0.65), cz);
+    this.controls.update();
+  }
+
+  /**
+   * Moves the camera directly to an explicit `{ pos, target }` bookmark (used by 3D comments).
+   * @param {{ pos: [number, number, number], target: [number, number, number] }} bookmark
+   */
+  flyToBookmark(bookmark) {
+    const [px, py, pz] = bookmark.pos;
+    const [tx, ty, tz] = bookmark.target;
+    const dist = Math.hypot(px - tx, py - ty, pz - tz);
+    const neededFar = Math.max(2500, dist * 4);
+    if (this.camera.far < neededFar) {
+      this.camera.far = neededFar;
+      this.camera.updateProjectionMatrix?.();
+    }
+    this.camera.position.set(px, py, pz);
     this.controls.target.set(tx, ty, tz);
     this.controls.update();
   }

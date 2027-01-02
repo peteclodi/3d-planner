@@ -105,11 +105,14 @@ import com.threedplanner.roomscanner.ar.ArTelemetryState
 import com.threedplanner.roomscanner.ar.DepthFrameEncoder
 import com.threedplanner.roomscanner.data.AppUpdateState
 import com.threedplanner.roomscanner.data.AppUpdateStatus
+import com.threedplanner.roomscanner.data.FloorPreset
+import com.threedplanner.roomscanner.data.RoomTypePreset
 import com.threedplanner.roomscanner.model.RoomPerimeterLimits
 import com.threedplanner.roomscanner.model.RoughFeatureHintDto
 import com.threedplanner.roomscanner.model.ScanFeatureKind
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
+import com.threedplanner.roomscanner.security.DeepLinkContract
 import com.threedplanner.roomscanner.ui.PerimeterField
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanUiState
@@ -158,6 +161,11 @@ fun WallScanScreen(
   onSignOut: () -> Unit,
   onSelectHouse: (String) -> Unit,
   onCreateMyHouse: () -> Unit,
+  onSelectFloor: (String) -> Unit,
+  onSelectRoom: (String) -> Unit,
+  onLoadRoomDims: () -> Unit,
+  onCreateFloor: (String, Int) -> Unit,
+  onCreateRoom: (String, String) -> Unit,
   onUploadScanToCloudHouse: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
@@ -170,6 +178,13 @@ fun WallScanScreen(
   onDismissError: () -> Unit,
 ) {
   val haptic = LocalHapticFeedback.current
+  val targetCallbacks = HouseTargetCallbacks(
+    onSelectFloor = onSelectFloor,
+    onSelectRoom = onSelectRoom,
+    onLoadRoomDims = onLoadRoomDims,
+    onCreateFloor = onCreateFloor,
+    onCreateRoom = onCreateRoom,
+  )
 
   // Subtle haptic confirmation when DfM Raw Depth warmup unlocks (false -> true) during live AR.
   var prevDfmReady by remember { mutableStateOf(state.arTelemetry.dfmWarmup.isReady) }
@@ -262,6 +277,7 @@ fun WallScanScreen(
             onSignOut = onSignOut,
             onSelectHouse = onSelectHouse,
             onCreateMyHouse = onCreateMyHouse,
+            targetCallbacks = targetCallbacks,
             onSelectWall = onSelectWall,
             onSetAllowGemini = onSetAllowGemini,
             onSetForcePhotoOnly = onSetForcePhotoOnly,
@@ -286,6 +302,7 @@ fun WallScanScreen(
             onSignOut = onSignOut,
             onSelectHouse = onSelectHouse,
             onCreateMyHouse = onCreateMyHouse,
+            targetCallbacks = targetCallbacks,
             onUploadScanToCloudHouse = onUploadScanToCloudHouse,
             onCopyHandoffCode = onCopyHandoffCode,
             onShareJson = onShareJson,
@@ -460,6 +477,7 @@ private fun PerimeterSetupStep(
   onSignOut: () -> Unit,
   onSelectHouse: (String) -> Unit,
   onCreateMyHouse: () -> Unit,
+  targetCallbacks: HouseTargetCallbacks,
   onSelectWall: (WallId) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
@@ -481,6 +499,7 @@ private fun PerimeterSetupStep(
       onSignOut = onSignOut,
       onSelectHouse = onSelectHouse,
       onCreateMyHouse = onCreateMyHouse,
+      targetCallbacks = targetCallbacks,
     )
 
     state.linkedWebContext?.let { linked ->
@@ -1678,6 +1697,7 @@ private fun HandoffShareStep(
   onSignOut: () -> Unit,
   onSelectHouse: (String) -> Unit,
   onCreateMyHouse: () -> Unit,
+  targetCallbacks: HouseTargetCallbacks,
   onUploadScanToCloudHouse: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
@@ -1705,6 +1725,7 @@ private fun HandoffShareStep(
       onSignOut = onSignOut,
       onSelectHouse = onSelectHouse,
       onCreateMyHouse = onCreateMyHouse,
+      targetCallbacks = targetCallbacks,
     )
 
     state.linkedWebContext?.let { linked ->
@@ -1713,6 +1734,21 @@ private fun HandoffShareStep(
         style = MaterialTheme.typography.labelMedium,
         color = ScannerPalette.Cyan,
       )
+    }
+
+    state.targetSummary?.let { summary ->
+      Text(
+        text = "Save target: $summary",
+        style = MaterialTheme.typography.titleMedium,
+        color = if (state.needsRoomSelection) ScannerPalette.Amber else ScannerPalette.Emerald,
+      )
+      if (state.needsRoomSelection) {
+        Text(
+          text = "Select a target room in the picker above before saving to Cloud House.",
+          style = MaterialTheme.typography.labelMedium,
+          color = ScannerPalette.Amber,
+        )
+      }
     }
 
     if (state.authUser != null) {
@@ -1926,6 +1962,7 @@ private fun GoogleAccountAndHouseCard(
   onSignOut: () -> Unit,
   onSelectHouse: (String) -> Unit,
   onCreateMyHouse: () -> Unit,
+  targetCallbacks: HouseTargetCallbacks,
 ) {
   Card(
     colors = CardDefaults.cardColors(containerColor = ScannerPalette.Surface),
@@ -2081,6 +2118,18 @@ private fun GoogleAccountAndHouseCard(
           )
         }
 
+        state.selectedHouse?.let { house ->
+          if (house.canEditAndScan) {
+            HouseFloorRoomPicker(state = state, callbacks = targetCallbacks)
+          } else {
+            Text(
+              text = "${house.name} is read-only (Viewer). Floors and rooms cannot be added or scanned into.",
+              style = MaterialTheme.typography.labelMedium,
+              color = ScannerPalette.Amber,
+            )
+          }
+        }
+
         if (!state.isLoadingHouses && !state.hasAnyEditableHouse) {
           OutlinedButton(
             onClick = onCreateMyHouse,
@@ -2100,6 +2149,243 @@ private fun GoogleAccountAndHouseCard(
       }
     }
   }
+}
+
+/** Floor/Room picker callbacks bundled to keep Step 1 / Step 4 card signatures compact. */
+private data class HouseTargetCallbacks(
+  val onSelectFloor: (String) -> Unit,
+  val onSelectRoom: (String) -> Unit,
+  val onLoadRoomDims: () -> Unit,
+  val onCreateFloor: (String, Int) -> Unit,
+  val onCreateRoom: (String, String) -> Unit,
+)
+
+@Composable
+private fun HouseFloorRoomPicker(
+  state: WallScanUiState,
+  callbacks: HouseTargetCallbacks,
+) {
+  var showAddFloor by remember { mutableStateOf(false) }
+  var showAddRoom by remember { mutableStateOf(false) }
+
+  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (state.isLoadingHierarchy) {
+      LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth().height(4.dp),
+        color = ScannerPalette.Cyan,
+        trackColor = ScannerPalette.SurfaceElevated,
+      )
+    }
+
+    Text(
+      text = "Floor",
+      style = MaterialTheme.typography.labelMedium,
+      color = ScannerPalette.Cyan,
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      state.floors.forEach { floor ->
+        FilterChip(
+          selected = floor.floorId == state.selectedFloorId,
+          onClick = { callbacks.onSelectFloor(floor.floorId) },
+          label = { Text(floor.name) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+      }
+      AssistChip(
+        onClick = { showAddFloor = true },
+        enabled = !state.isCreatingFloor,
+        label = { Text("+ Floor") },
+        modifier = Modifier.heightIn(min = 48.dp),
+      )
+    }
+
+    Text(
+      text = "Room",
+      style = MaterialTheme.typography.labelMedium,
+      color = ScannerPalette.Cyan,
+    )
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      state.roomsOnSelectedFloor.forEach { room ->
+        FilterChip(
+          selected = room.roomId == state.selectedRoomId,
+          onClick = { callbacks.onSelectRoom(room.roomId) },
+          label = { Text(room.name) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+      }
+      AssistChip(
+        onClick = { showAddRoom = true },
+        enabled = !state.isCreatingRoom && state.selectedFloorId != null,
+        label = { Text("+ New Room") },
+        modifier = Modifier.heightIn(min = 48.dp),
+      )
+    }
+
+    val selectedRoom = state.selectedRoom
+    if (selectedRoom != null && selectedRoom.hasStoredDimensions) {
+      TextButton(
+        onClick = callbacks.onLoadRoomDims,
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text(
+          text = "Load Room Dims (${DeepLinkContract.formatDimensionInput(selectedRoom.widthIn!!)}\" × " +
+            "${DeepLinkContract.formatDimensionInput(selectedRoom.lengthIn!!)}\")",
+        )
+      }
+    }
+
+    if (state.needsRoomSelection) {
+      Text(
+        text = "Select a target room (or add one) before saving scans.",
+        style = MaterialTheme.typography.labelMedium,
+        color = ScannerPalette.Amber,
+      )
+    }
+  }
+
+  if (showAddFloor) {
+    AddFloorDialog(
+      onDismiss = { showAddFloor = false },
+      onConfirm = { name, levelIndex ->
+        showAddFloor = false
+        callbacks.onCreateFloor(name, levelIndex)
+      },
+    )
+  }
+  if (showAddRoom) {
+    AddRoomDialog(
+      dimsSummary = state.liveFeetInchesSummary,
+      onDismiss = { showAddRoom = false },
+      onConfirm = { name, roomType ->
+        showAddRoom = false
+        callbacks.onCreateRoom(name, roomType)
+      },
+    )
+  }
+}
+
+@Composable
+private fun AddFloorDialog(
+  onDismiss: () -> Unit,
+  onConfirm: (String, Int) -> Unit,
+) {
+  var preset by remember { mutableStateOf(FloorPreset.MAIN_FLOOR) }
+  var name by remember { mutableStateOf(FloorPreset.MAIN_FLOOR.displayName) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Add Floor") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FloorPreset.entries.forEach { option ->
+            FilterChip(
+              selected = option == preset,
+              onClick = {
+                preset = option
+                name = option.displayName
+              },
+              label = { Text(option.displayName) },
+              modifier = Modifier.heightIn(min = 48.dp),
+            )
+          }
+        }
+        OutlinedTextField(
+          value = name,
+          onValueChange = { name = it.take(80) },
+          label = { Text("Floor name") },
+          singleLine = true,
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { onConfirm(name, preset.levelIndex) },
+        enabled = name.isNotBlank(),
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text("Add Floor")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text("Cancel")
+      }
+    },
+  )
+}
+
+@Composable
+private fun AddRoomDialog(
+  dimsSummary: String,
+  onDismiss: () -> Unit,
+  onConfirm: (String, String) -> Unit,
+) {
+  var type by remember { mutableStateOf(RoomTypePreset.BEDROOM) }
+  var name by remember { mutableStateOf(RoomTypePreset.BEDROOM.displayName) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("New Room on Floor") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          RoomTypePreset.entries.forEach { option ->
+            FilterChip(
+              selected = option == type,
+              onClick = {
+                if (name.isBlank() || name == type.displayName) {
+                  name = option.displayName
+                }
+                type = option
+              },
+              label = { Text(option.displayName) },
+              modifier = Modifier.heightIn(min = 48.dp),
+            )
+          }
+        }
+        OutlinedTextField(
+          value = name,
+          onValueChange = { name = it.take(120) },
+          label = { Text("Room name") },
+          singleLine = true,
+        )
+        Text(
+          text = "Uses current perimeter: $dimsSummary",
+          style = MaterialTheme.typography.labelMedium,
+          color = ScannerPalette.TextSecondary,
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { onConfirm(name, type.wireValue) },
+        enabled = name.isNotBlank(),
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text("Add Room")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text("Cancel")
+      }
+    },
+  )
 }
 
 @Composable

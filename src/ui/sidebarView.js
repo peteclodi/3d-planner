@@ -9,7 +9,12 @@ import { renderColorPresets } from './colorPresetsControl.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
 import { createInlineSliderControl } from './sliderControl.js';
 
-const TAB_ORDER = Object.freeze([SidebarTab.FURNITURE, SidebarTab.ROOM, SidebarTab.FEATURES]);
+const TAB_ORDER = Object.freeze([
+  SidebarTab.FURNITURE,
+  SidebarTab.ROOM,
+  SidebarTab.FEATURES,
+  SidebarTab.COMMENTS,
+]);
 
 const DOOR_OPEN_BINDINGS = Object.freeze([
   {
@@ -88,6 +93,8 @@ export class SidebarView {
     this.wallColorControls = new Map();
     /** @type {HTMLElement | null} */
     this.roomColorPresetsEl = null;
+    /** @type {((tabId: string, focusTab?: boolean) => void) | null} */
+    this.activateTabFn = null;
   }
 
   mount() {
@@ -120,16 +127,30 @@ export class SidebarView {
   }
 
   /**
+   * Programmatically activates one of the sidebar ARIA tabs (for example, `SidebarTab.COMMENTS`).
+   * @param {import('../domain/enums.js').SidebarTabValue} tabId
+   * @param {boolean} [focusTab=false]
+   */
+  activateTab(tabId, focusTab = false) {
+    this.activateTabFn?.(tabId, focusTab);
+  }
+
+  /**
    * @private
    */
   mountTabs() {
     /** @type {Map<string, { tab: HTMLButtonElement, panel: HTMLElement }>} */
     const entries = new Map();
+    /** @type {string[]} */
+    const availableTabs = [];
 
     for (const tabId of TAB_ORDER) {
-      const tab = /** @type {HTMLButtonElement} */ (mustGetElement(`tab-${tabId}`));
-      const panel = mustGetElement(`panel-${tabId}`);
-      entries.set(tabId, { tab, panel });
+      const tab = /** @type {HTMLButtonElement | null} */ (document.getElementById(`tab-${tabId}`));
+      const panel = document.getElementById(`panel-${tabId}`);
+      if (tab && panel) {
+        entries.set(tabId, { tab, panel });
+        availableTabs.push(tabId);
+      }
     }
 
     /**
@@ -137,6 +158,9 @@ export class SidebarView {
      * @param {boolean} [focusTab=false]
      */
     const activateTab = (activeId, focusTab = false) => {
+      if (!entries.has(activeId)) {
+        return;
+      }
       for (const [id, { tab, panel }] of entries.entries()) {
         const isActive = id === activeId;
         tab.setAttribute('aria-selected', String(isActive));
@@ -147,8 +171,9 @@ export class SidebarView {
         }
       }
     };
+    this.activateTabFn = activateTab;
 
-    TAB_ORDER.forEach((tabId, index) => {
+    availableTabs.forEach((tabId, index) => {
       const entry = entries.get(tabId);
       if (!entry) {
         return;
@@ -157,16 +182,19 @@ export class SidebarView {
       const onKeyDown = (/** @type {KeyboardEvent} */ event) => {
         if (event.key === 'ArrowRight') {
           event.preventDefault();
-          activateTab(TAB_ORDER[(index + 1) % TAB_ORDER.length], true);
+          activateTab(availableTabs[(index + 1) % availableTabs.length], true);
         } else if (event.key === 'ArrowLeft') {
           event.preventDefault();
-          activateTab(TAB_ORDER[(index - 1 + TAB_ORDER.length) % TAB_ORDER.length], true);
+          activateTab(
+            availableTabs[(index - 1 + availableTabs.length) % availableTabs.length],
+            true
+          );
         } else if (event.key === 'Home') {
           event.preventDefault();
-          activateTab(TAB_ORDER[0], true);
+          activateTab(availableTabs[0], true);
         } else if (event.key === 'End') {
           event.preventDefault();
-          activateTab(TAB_ORDER[TAB_ORDER.length - 1], true);
+          activateTab(availableTabs[availableTabs.length - 1], true);
         }
       };
 
@@ -671,5 +699,6 @@ export class SidebarView {
     this.catalogButtons = [];
     this.wallColorControls.clear();
     this.roomColorPresetsEl = null;
+    this.activateTabFn = null;
   }
 }

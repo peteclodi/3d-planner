@@ -16,6 +16,7 @@
     <main class="viewport-main" aria-label="3D Room Viewport">
       <div id="canvas-container" class="canvas-container"></div>
       <div id="labels-container" class="labels-container" aria-hidden="true"></div>
+      <div id="comments-overlay-container" class="comments-overlay-container"></div>
     </main>
 
     <header class="top-bar">
@@ -93,16 +94,132 @@
       </nav>
     </header>
 
-    <div
-      id="viewer-readonly-banner"
-      class="viewer-readonly-banner"
-      role="status"
-      aria-live="polite"
-      hidden
-    >
-      <div class="glass status-pill status-pill-info">
-        <span aria-hidden="true">👁</span>
-        <span>Viewing Shared House (Read-Only)</span>
+    <div id="canvas-top-hud" class="canvas-top-hud">
+      <nav
+        id="house-navigator-bar"
+        class="glass house-nav-bar"
+        aria-label="House floors, rooms, and 3D view mode"
+      >
+        <div class="house-nav-scroll">
+          <div class="house-nav-group">
+            <select
+              id="house-floor-select"
+              class="select-input house-nav-select"
+              aria-label="Active floor"
+            ></select>
+            <button
+              type="button"
+              id="btn-open-add-floor"
+              class="btn btn-compact glass-light house-nav-btn"
+              popovertarget="add-floor-popover"
+              aria-haspopup="dialog"
+            >
+              + Floor
+            </button>
+          </div>
+
+          <span class="toolbar-divider" aria-hidden="true"></span>
+
+          <div class="house-nav-group">
+            <select
+              id="house-room-select"
+              class="select-input house-nav-select"
+              aria-label="Active room"
+            ></select>
+            <button
+              type="button"
+              id="btn-open-add-room"
+              class="btn btn-compact glass-light house-nav-btn"
+              popovertarget="add-room-popover"
+              aria-haspopup="dialog"
+            >
+              + Room
+            </button>
+            <button
+              type="button"
+              id="btn-open-snap-doorway"
+              class="btn btn-compact btn-accent house-nav-btn"
+              popovertarget="snap-doorway-popover"
+              aria-haspopup="dialog"
+            >
+              Snap Doorway
+            </button>
+          </div>
+
+          <span class="toolbar-divider" aria-hidden="true"></span>
+
+          <div class="house-view-segmented" role="group" aria-label="3D house view mode">
+            <button
+              type="button"
+              id="btn-view-focused-room"
+              class="btn btn-compact house-view-btn"
+              aria-pressed="true"
+            >
+              Room
+            </button>
+            <button
+              type="button"
+              id="btn-view-floor-dollhouse"
+              class="btn btn-compact house-view-btn"
+              aria-pressed="false"
+            >
+              Floor 3D
+            </button>
+            <button
+              type="button"
+              id="btn-view-house-stack"
+              class="btn btn-compact house-view-btn"
+              aria-pressed="false"
+            >
+              House 3D
+            </button>
+          </div>
+
+          <span class="toolbar-divider" aria-hidden="true"></span>
+
+          <div class="house-nav-group">
+            <button
+              type="button"
+              id="btn-add-comment-pin"
+              class="btn btn-compact glass-light house-nav-btn"
+              aria-pressed="false"
+            >
+              Pin Comment
+            </button>
+            <button
+              type="button"
+              id="btn-open-comments-tab"
+              class="btn btn-compact glass-light house-nav-btn"
+            >
+              Comments (0)
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <div
+        id="comment-pin-banner"
+        class="comment-pin-banner"
+        role="status"
+        aria-live="polite"
+        hidden
+      >
+        <div class="glass status-pill status-pill-info">
+          <span>Tap any 3D furniture, wall, or floor spot to pin a comment · Esc to cancel</span>
+        </div>
+      </div>
+
+      <div
+        id="viewer-readonly-banner"
+        class="viewer-readonly-banner"
+        role="status"
+        aria-live="polite"
+        hidden
+      >
+        <div class="glass status-pill status-pill-info">
+          <span aria-hidden="true">👁</span>
+          <span>Viewing Shared House (Read-Only)</span>
+        </div>
       </div>
     </div>
 
@@ -400,6 +517,18 @@
         >
           Features
         </button>
+        <button
+          type="button"
+          id="tab-comments"
+          class="tab-btn"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-comments"
+          tabindex="-1"
+          data-tab="comments"
+        >
+          Comments
+        </button>
       </div>
 
       <div class="sidebar-body scroller">
@@ -577,6 +706,94 @@
             </label>
           </div>
           <div id="feature-sliders" class="slider-list"></div>
+        </div>
+
+        <div
+          id="panel-comments"
+          class="panel-stack"
+          role="tabpanel"
+          aria-labelledby="tab-comments"
+          hidden
+        >
+          <div class="comments-top-controls">
+            <label class="toggle-row" for="opt-comment-pins">
+              <span>Show 3D Comment Pins</span>
+              <input type="checkbox" id="opt-comment-pins" checked />
+            </label>
+            <button type="button" id="btn-panel-drop-pin" class="btn btn-accent account-full-btn">
+              Drop 3D Pin on Scene
+            </button>
+          </div>
+
+          <form id="panel-room-comment-form" class="glass-light comment-inline-form" novalidate>
+            <label class="field-label" for="panel-comment-input">
+              Add Room Comment
+              <textarea
+                id="panel-comment-input"
+                rows="2"
+                maxlength="1000"
+                placeholder="Share feedback or ideas for this room…"
+                class="text-input comment-textarea"
+              ></textarea>
+            </label>
+            <button type="submit" id="btn-panel-post-comment" class="btn btn-compact btn-primary">
+              Post Comment
+            </button>
+          </form>
+
+          <div class="comments-filter-group">
+            <div class="house-view-segmented" role="group" aria-label="Comment room scope">
+              <button
+                type="button"
+                id="btn-comments-scope-room"
+                class="btn btn-compact house-view-btn"
+                aria-pressed="true"
+              >
+                Current Room
+              </button>
+              <button
+                type="button"
+                id="btn-comments-scope-house"
+                class="btn btn-compact house-view-btn"
+                aria-pressed="false"
+              >
+                All Rooms
+              </button>
+            </div>
+            <div class="house-view-segmented" role="group" aria-label="Comment status filter">
+              <button
+                type="button"
+                id="btn-comments-filter-all"
+                class="btn btn-compact house-view-btn"
+                aria-pressed="true"
+              >
+                All
+              </button>
+              <button
+                type="button"
+                id="btn-comments-filter-open"
+                class="btn btn-compact house-view-btn"
+                aria-pressed="false"
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                id="btn-comments-filter-resolved"
+                class="btn btn-compact house-view-btn"
+                aria-pressed="false"
+              >
+                Resolved
+              </button>
+            </div>
+          </div>
+
+          <div
+            id="comments-thread-list"
+            class="share-member-list"
+            role="list"
+            aria-label="Comment threads"
+          ></div>
         </div>
       </div>
 
@@ -1017,6 +1234,216 @@
           </button>
         </div>
       </div>
+    </section>
+
+    <div
+      id="add-floor-popover"
+      class="glass nav-popover"
+      popover="auto"
+      role="dialog"
+      aria-labelledby="add-floor-title"
+    >
+      <div class="help-popover-header">
+        <h2 id="add-floor-title" class="help-popover-title">Add or Manage Floor</h2>
+        <button
+          type="button"
+          id="btn-close-add-floor"
+          class="btn btn-compact glass-light"
+          popovertarget="add-floor-popover"
+          popovertargetaction="hide"
+          aria-label="Close floor dialog"
+        >
+          ✕
+        </button>
+      </div>
+      <form id="add-floor-form" class="account-panel" novalidate>
+        <div class="comment-card-actions">
+          <button type="button" class="btn btn-compact glass-light" data-floor-preset="0">
+            Basement
+          </button>
+          <button type="button" class="btn btn-compact glass-light" data-floor-preset="2">
+            Upper Floor
+          </button>
+        </div>
+        <label class="field-label" for="add-floor-name">
+          Floor Name
+          <input
+            id="add-floor-name"
+            type="text"
+            maxlength="80"
+            value="Upper Floor"
+            class="text-input"
+          />
+        </label>
+        <label class="field-label" for="add-floor-level">
+          Level Index (0 = Basement, 1 = Main, 2 = Upper)
+          <input
+            id="add-floor-level"
+            type="number"
+            min="-5"
+            max="20"
+            step="1"
+            value="2"
+            class="number-input"
+          />
+        </label>
+        <button type="submit" id="btn-submit-add-floor" class="btn btn-primary account-full-btn">
+          Create Floor
+        </button>
+        <button
+          type="button"
+          id="btn-remove-current-floor"
+          class="btn btn-danger-ghost account-full-btn"
+        >
+          Delete Current Floor
+        </button>
+      </form>
+    </div>
+
+    <div
+      id="add-room-popover"
+      class="glass nav-popover"
+      popover="auto"
+      role="dialog"
+      aria-labelledby="add-room-title"
+    >
+      <div class="help-popover-header">
+        <h2 id="add-room-title" class="help-popover-title">Add Room on Floor</h2>
+        <button
+          type="button"
+          id="btn-close-add-room"
+          class="btn btn-compact glass-light"
+          popovertarget="add-room-popover"
+          popovertargetaction="hide"
+          aria-label="Close add room dialog"
+        >
+          ✕
+        </button>
+      </div>
+      <form id="add-room-form" class="account-panel" novalidate>
+        <label class="field-label" for="add-room-type">
+          Room Preset
+          <select id="add-room-type" class="select-input account-house-select"></select>
+        </label>
+        <label class="field-label" for="add-room-name">
+          Room Name
+          <input
+            id="add-room-name"
+            type="text"
+            maxlength="120"
+            value="Kitchen"
+            class="text-input"
+          />
+        </label>
+        <label class="toggle-row" for="add-room-starter-furniture">
+          <span>Include starter furniture</span>
+          <input type="checkbox" id="add-room-starter-furniture" checked />
+        </label>
+        <button type="submit" id="btn-submit-add-room" class="btn btn-primary account-full-btn">
+          Create Room
+        </button>
+        <button
+          type="button"
+          id="btn-remove-current-room"
+          class="btn btn-danger-ghost account-full-btn"
+        >
+          Delete Active Room
+        </button>
+      </form>
+    </div>
+
+    <div
+      id="snap-doorway-popover"
+      class="glass nav-popover"
+      popover="auto"
+      role="dialog"
+      aria-labelledby="snap-doorway-title"
+    >
+      <div class="help-popover-header">
+        <h2 id="snap-doorway-title" class="help-popover-title">Snap Rooms by Doorway</h2>
+        <button
+          type="button"
+          id="btn-close-snap-doorway"
+          class="btn btn-compact glass-light"
+          popovertarget="snap-doorway-popover"
+          popovertargetaction="hide"
+          aria-label="Close snap doorway dialog"
+        >
+          ✕
+        </button>
+      </div>
+      <form id="snap-doorway-form" class="account-panel" novalidate>
+        <label class="field-label" for="snap-room-a">
+          Fixed Anchor Room
+          <select id="snap-room-a" class="select-input account-house-select"></select>
+        </label>
+        <label class="field-label" for="snap-wall-a">
+          Anchor Room Doorway Wall
+          <select id="snap-wall-a" class="select-input account-house-select"></select>
+        </label>
+        <label class="field-label" for="snap-room-b">
+          Room to Snap Adjacent
+          <select id="snap-room-b" class="select-input account-house-select"></select>
+        </label>
+        <label class="field-label" for="snap-wall-b">
+          Connecting Wall on Target Room
+          <select id="snap-wall-b" class="select-input account-house-select"></select>
+        </label>
+        <button type="submit" id="btn-submit-snap-doorway" class="btn btn-primary account-full-btn">
+          Snap Doorways in 3D
+        </button>
+      </form>
+    </div>
+
+    <div id="comment-composer-backdrop" class="modal-backdrop" hidden></div>
+    <section
+      id="comment-composer-modal"
+      class="glass scan-import-modal comment-composer-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="comment-composer-title"
+      tabindex="-1"
+      hidden
+    >
+      <div class="scan-modal-header">
+        <div>
+          <h2 id="comment-composer-title" class="scan-modal-title">Pin 3D Comment</h2>
+          <p id="comment-composer-target" class="scan-modal-subtitle">Room · 3D Spot</p>
+        </div>
+        <button
+          type="button"
+          id="btn-close-pin-composer"
+          class="btn btn-compact glass-light"
+          aria-label="Close pin comment dialog"
+        >
+          ✕
+        </button>
+      </div>
+      <form id="comment-composer-form" class="scan-modal-body" novalidate>
+        <label class="field-label" for="comment-composer-input">
+          Comment
+          <textarea
+            id="comment-composer-input"
+            rows="3"
+            maxlength="1000"
+            placeholder="Write a note pinned to this exact 3D spot…"
+            class="text-input comment-textarea"
+          ></textarea>
+        </label>
+        <div
+          id="comment-composer-error"
+          class="scan-status scan-status-error"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
+        <div class="comment-card-actions">
+          <button type="submit" id="btn-submit-pin-comment" class="btn btn-primary">
+            Post 3D Comment
+          </button>
+          <button type="button" id="btn-cancel-pin-comment" class="btn glass-light">Cancel</button>
+        </div>
+      </form>
     </section>
 
     <script type="module" src="/src/main.js"></script>

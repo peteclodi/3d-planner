@@ -80,10 +80,14 @@ export class ContextMenuView {
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
    * @param {(featureId: string) => void} [options.onConfigureFeature]
+   * @param {(target: import('../scene/dragInteractionController.js').ContextTarget, clientX: number, clientY: number) => void} [options.onAddComment]
    */
-  constructor({ store, onConfigureFeature }) {
+  constructor({ store, onConfigureFeature, onAddComment }) {
     this.store = store;
     this.onConfigureFeature = onConfigureFeature ?? null;
+    this.onAddComment = onAddComment ?? null;
+    /** @type {{ x: number, y: number }} */
+    this.lastOpenCoords = { x: 0, y: 0 };
     /** @type {HTMLElement | null} */
     this.popoverEl = null;
     /** @type {HTMLElement | null} */
@@ -169,6 +173,7 @@ export class ContextMenuView {
     if (!this.popoverEl || !this.anchorEl) {
       return;
     }
+    this.lastOpenCoords = { x: clientX, y: clientY };
 
     clearElement(this.popoverEl);
     this.populateMenuForTarget(this.popoverEl, target);
@@ -353,6 +358,27 @@ export class ContextMenuView {
   }
 
   /**
+   * Appends the all-roles `Add Comment…` item when `onAddComment` is wired.
+   * @private
+   * @param {HTMLElement} container
+   * @param {import('../scene/dragInteractionController.js').ContextTarget} target
+   */
+  appendCommentMenuItem(container, target) {
+    if (!this.onAddComment) {
+      return;
+    }
+    this.appendDivider(container);
+    this.appendItem(container, {
+      label: 'Add Comment…',
+      onSelect: () => {
+        const { x, y } = this.lastOpenCoords;
+        this.close();
+        this.onAddComment?.(target, x, y);
+      },
+    });
+  }
+
+  /**
    * @private
    * @param {HTMLElement} container
    * @param {import('../scene/dragInteractionController.js').ContextTarget} target
@@ -360,21 +386,26 @@ export class ContextMenuView {
   populateMenuForTarget(container, target) {
     if (target.kind === ContextTargetKind.FURNITURE && target.itemId) {
       this.buildFurnitureMenu(container, target.itemId);
+      this.appendCommentMenuItem(container, target);
       return;
     }
     if (target.kind === ContextTargetKind.DOOR && target.doorId) {
       this.buildDoorMenu(container, target.doorId);
+      this.appendCommentMenuItem(container, target);
       return;
     }
     if (target.kind === ContextTargetKind.WALL && target.wallId) {
       this.buildWallMenu(container, target.wallId);
+      this.appendCommentMenuItem(container, target);
       return;
     }
     if (target.kind === ContextTargetKind.FEATURE && target.featureId) {
       this.buildFeatureMenu(container, target.featureId, target.label ?? 'Feature');
+      this.appendCommentMenuItem(container, target);
       return;
     }
     this.buildRoomMenu(container);
+    this.appendCommentMenuItem(container, target);
   }
 
   /**
