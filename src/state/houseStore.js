@@ -17,7 +17,9 @@ import {
 import {
   CommentStatus,
   CommentTargetKind,
+  FlooringKind,
   HouseViewMode,
+  MaterialCategory,
   RoomType,
   StatusTone,
   StoreEvent,
@@ -46,6 +48,16 @@ import {
   serializeHouseEnvelopeV2,
 } from '../domain/houseModel.js';
 import {
+  createMaterialSpec,
+  DEFAULT_STARTER_MATERIALS,
+  isValidFlooringKind,
+  isValidWebpMagicBytes,
+  MAX_HOUSE_MATERIALS,
+  resolveFlooringKindForMaterial,
+  validateInlineWebpBase64,
+} from '../domain/materialModel.js';
+import { wallColorKeyFor } from '../domain/roomConfig.js';
+import {
   clampItemToPolygonRoom,
   computeDoorwaySnapTransform,
   computePolygonBounds,
@@ -54,10 +66,115 @@ import {
 import { applyScanBundleToRoomV2 } from '../domain/roomScan.js';
 
 const VALID_VIEW_MODES = new Set(Object.values(HouseViewMode));
+const VALID_CARDINAL_WALLS = new Set(Object.values(WallId));
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const GUEST_AUTHOR_UID = 'guest-local';
 const GUEST_AUTHOR_NAME = 'Guest';
 
 let localCommentSeq = 1;
+
+/**
+ * Decodes one 4-character RFC 4648 base64 quantum into 1..3 bytes.
+ * @param {string} clean
+ * @param {number} offset
+ * @returns {number[] | null}
+ */
+function decodeBase64QuadBytes(clean, offset) {
+  const c0 = BASE64_CHARS.indexOf(clean[offset]);
+  const c1 = BASE64_CHARS.indexOf(clean[offset + 1]);
+  const p2 = clean[offset + 2] === '=';
+  const p3 = clean[offset + 3] === '=';
+  const c2 = p2 ? 0 : BASE64_CHARS.indexOf(clean[offset + 2]);
+  const c3 = p3 ? 0 : BASE64_CHARS.indexOf(clean[offset + 3]);
+  if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
+    return null;
+  }
+  const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+  const out = [(triple >> 16) & 0xff];
+  if (!p2) {
+    out.push((triple >> 8) & 0xff);
+  }
+  if (!p3) {
+    out.push(triple & 0xff);
+  }
+  return out;
+}
+
+/**
+ * Decodes a validated base64 WebP string into a `< 64 KB` `Uint8Array` verified against RIFF/WEBP magic bytes.
+ * @param {unknown} rawBase64
+ * @returns {Uint8Array | null}
+ */
+export function decodeValidatedWebpBase64(rawBase64) {
+  const clean = validateInlineWebpBase64(rawBase64);
+  if (!clean || clean.length % 4 !== 0) {
+    return null;
+  }
+  const padCount = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const outLen = (clean.length / 4) * 3 - padCount;
+  const bytes = new Uint8Array(outLen);
+  let outIdx = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const quad = decodeBase64QuadBytes(clean, i);
+    if (!quad) {
+      return null;
+    }
+    for (const byte of quad) {
+      if (outIdx < outLen) {
+        bytes[outIdx++] = byte;
+      }
+    }
+  }
+  return isValidWebpMagicBytes(bytes) ? bytes : null;
+}
+
+/**
+ * Preserves existing `materialId` / `materialRef` on wall segments whose `finishColor` did not change.
+ * @param {import('../domain/houseModel.js').WallSegmentModel[]} nextSegments
+ * @param {ReadonlyArray<import('../domain/houseModel.js').WallSegmentModel>} prevSegments
+ */
+function preserveWallSegmentMaterials(nextSegments, prevSegments) {
+  for (const seg of nextSegments) {
+    const prevSeg = prevSegments.find((s) => s.wallId === seg.wallId);
+    if (
+      prevSeg &&
+      (prevSeg.materialId || prevSeg.materialRef) &&
+      seg.finishColor === prevSeg.finishColor
+    ) {
+      seg.materialId = prevSeg.materialId ?? prevSeg.materialRef ?? null;
+      seg.materialRef = prevSeg.materialRef ?? prevSeg.materialId ?? null;
+    }
+  }
+}
+
+/**
+ * Resolves optional WebP swatch bytes from `upsertMaterial` options.
+ * @param {{ inlineWebpBase64?: string | null, webpBytes?: Uint8Array | null }} options
+ * @returns {Uint8Array | null}
+ */
+function resolveMaterialOptionWebpBytes(options) {
+  if (options.webpBytes && isValidWebpMagicBytes(options.webpBytes)) {
+    return new Uint8Array(options.webpBytes);
+  }
+  return options.inlineWebpBase64 ? decodeValidatedWebpBase64(options.inlineWebpBase64) : null;
+}
+
+/**
+ * Builds an updated `FloorFinishModel` preserving `materialId` / `materialRef` when changing `flooringKind`.
+ * @param {import('../domain/houseModel.js').FloorFinishModel | null | undefined} prevFinish
+ * @param {import('../domain/enums.js').FlooringKindValue} flooringKind
+ * @returns {import('../domain/houseModel.js').FloorFinishModel}
+ */
+function buildFloorFinishWithKind(prevFinish, flooringKind) {
+  const matId = prevFinish?.materialId ?? prevFinish?.materialRef ?? null;
+  return {
+    materialId: matId,
+    ...(matId ? { materialRef: matId } : {}),
+    baseColorHex: prevFinish?.baseColorHex ?? '#c49a6c',
+    roughness: prevFinish?.roughness ?? 0.68,
+    flooringKind,
+  };
+}
 
 /**
  * @typedef {import('../domain/houseModel.js').FloorLevel} FloorLevel
@@ -106,6 +223,8 @@ let localCommentSeq = 1;
  *   | { kind: 'room_delete', roomId: string, floorId: string }
  *   | { kind: 'floor_upsert', floorId: string, roomId?: string }
  *   | { kind: 'floor_delete', floorId: string, removedRoomIds: string[] }
+ *   | { kind: 'material_upsert', materialId: string }
+ *   | { kind: 'material_delete', materialId: string }
  *   | { kind: 'house_replace' }} HouseStructureMutation
  */
 
@@ -240,6 +359,10 @@ export class HouseStore {
     this.floors = new Map([[initialFloor.id, initialFloor]]);
     /** @type {Map<string, RoomModelV2>} */
     this.rooms = new Map([[initialRoom.id, initialRoom]]);
+    /** @type {Map<string, import('../domain/materialModel.js').MaterialSpec>} */
+    this.customMaterials = new Map();
+    /** @type {Map<string, Uint8Array>} */
+    this.localSwatchBytes = new Map();
 
     /** @type {string} */
     this.activeFloorId = initialFloor.id;
@@ -319,6 +442,7 @@ export class HouseStore {
         });
       } else {
         this.plannerStore.setActivePolygonVertices(null);
+        preserveWallSegmentMaterials(updated.wallSegments, current.wallSegments);
       }
 
       this.rooms.set(current.id, updated);
@@ -903,29 +1027,330 @@ export class HouseStore {
   }
 
   /**
-   * Applies a validated v1 or v2 `RoomScanBundle` (including N-gon `perimeterVerticesIn`)
-   * atomically onto the active `RoomModelV2` and `PlannerStore` (`Owner`/`Editor`/Guest only).
+   * Applies a validated v1 or v2 `RoomScanBundle` (including N-gon `perimeterVerticesIn`
+   * and sampled wall colors / `<= 64 KB` WebP material swatches) atomically onto the active
+   * `RoomModelV2`, `HouseStore` materials library, and `PlannerStore` (`Owner`/`Editor`/Guest only).
    * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
    * @param {Set<string> | null} [selectedFeatureIds=null]
    * @param {boolean} [includePerimeter=true]
+   * @param {boolean} [includeColorsAndMaterials=true]
+   * @param {ReadonlySet<string> | null} [selectedMaterialIds=null]
    * @returns {RoomModelV2 | null}
    */
-  applyScanBundle(bundle, selectedFeatureIds = null, includePerimeter = true) {
+  applyScanBundle(
+    bundle,
+    selectedFeatureIds = null,
+    includePerimeter = true,
+    includeColorsAndMaterials = true,
+    selectedMaterialIds = null
+  ) {
     if (this.plannerStore.isReadOnly()) {
       return null;
+    }
+    if (includeColorsAndMaterials && Array.isArray(bundle.sampledMaterials)) {
+      for (const sampledMat of bundle.sampledMaterials) {
+        if (selectedMaterialIds && !selectedMaterialIds.has(sampledMat.id)) {
+          continue;
+        }
+        this.upsertMaterial(sampledMat, {
+          inlineWebpBase64: sampledMat.inlineWebpBase64 ?? null,
+        });
+      }
     }
     const activeRoom = this.getActiveRoom();
     const { nextRoomV2 } = applyScanBundleToRoomV2(
       bundle,
       activeRoom,
       selectedFeatureIds,
-      includePerimeter
+      includePerimeter,
+      includeColorsAndMaterials,
+      selectedMaterialIds
     );
     this.rooms.set(nextRoomV2.id, nextRoomV2);
     this.loadRoomIntoPlanner(nextRoomV2);
     this.emit(StoreEvent.HOUSE_CHANGED);
     this.notifyStructureMutation({ kind: 'room_upsert', roomId: nextRoomV2.id });
     return nextRoomV2;
+  }
+
+  // =========================================================================
+  // Architectural Materials, Swatch Bytes & Room Flooring / Wall Application
+  // =========================================================================
+
+  /**
+   * Returns all available materials for the house: custom/sampled materials first,
+   * merged with `DEFAULT_STARTER_MATERIALS`.
+   * @returns {import('../domain/materialModel.js').MaterialSpec[]}
+   */
+  getMaterials() {
+    const customList = Array.from(this.customMaterials.values());
+    const starterList = DEFAULT_STARTER_MATERIALS.filter(
+      (starter) => !this.customMaterials.has(starter.id)
+    ).map((starter) => ({
+      ...starter,
+      provenance: starter.provenance ? { ...starter.provenance } : null,
+    }));
+    return [...customList, ...starterList];
+  }
+
+  /**
+   * Returns only custom/sampled materials created or imported on this house.
+   * @returns {import('../domain/materialModel.js').MaterialSpec[]}
+   */
+  getCustomMaterials() {
+    return Array.from(this.customMaterials.values());
+  }
+
+  /**
+   * Resolves a `MaterialSpec` by ID across custom and starter material palettes.
+   * @param {string | null | undefined} materialId
+   * @returns {import('../domain/materialModel.js').MaterialSpec | null}
+   */
+  getMaterialById(materialId) {
+    if (typeof materialId !== 'string' || materialId.length === 0) {
+      return null;
+    }
+    const custom = this.customMaterials.get(materialId);
+    if (custom) {
+      return custom;
+    }
+    const starter = DEFAULT_STARTER_MATERIALS.find((m) => m.id === materialId);
+    return starter
+      ? {
+          ...starter,
+          provenance: starter.provenance ? { ...starter.provenance } : null,
+        }
+      : null;
+  }
+
+  /**
+   * Returns cached validated `< 64 KB` WebP swatch bytes by material ID or storage path.
+   * @param {string | null | undefined} idOrStoragePath
+   * @returns {Uint8Array | null}
+   */
+  getLocalSwatchBytes(idOrStoragePath) {
+    if (typeof idOrStoragePath !== 'string' || idOrStoragePath.length === 0) {
+      return null;
+    }
+    return this.localSwatchBytes.get(idOrStoragePath) ?? null;
+  }
+
+  /**
+   * Caches validated `< 64 KB` WebP swatch bytes in memory for immediate 3D rendering.
+   * @param {string} key
+   * @param {Uint8Array} webpBytes
+   * @returns {boolean}
+   */
+  cacheSwatchBytes(key, webpBytes) {
+    if (typeof key !== 'string' || !key || !isValidWebpMagicBytes(webpBytes)) {
+      return false;
+    }
+    this.localSwatchBytes.set(key, new Uint8Array(webpBytes));
+    return true;
+  }
+
+  /**
+   * Adds or updates a house `MaterialSpec` (`Owner`/`Editor`/Guest only) and optionally caches
+   * its validated `< 64 KB` WebP swatch bytes.
+   * @param {Record<string, unknown> | import('../domain/materialModel.js').MaterialSpec} input
+   * @param {{ inlineWebpBase64?: string | null, webpBytes?: Uint8Array | null, silentSync?: boolean }} [options]
+   * @returns {import('../domain/materialModel.js').MaterialSpec | null}
+   */
+  upsertMaterial(input, options = {}) {
+    if (!options.silentSync && this.plannerStore.isReadOnly()) {
+      return null;
+    }
+    const existingHasId = typeof input?.id === 'string' && this.customMaterials.has(input.id);
+    if (this.customMaterials.size >= MAX_HOUSE_MATERIALS && !existingHasId) {
+      return null;
+    }
+    const scopedHouseId = this.houseId && this.houseId !== 'local-house' ? this.houseId : null;
+    const clean = createMaterialSpec(
+      /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (input)),
+      scopedHouseId
+    );
+
+    const decodedBytes = resolveMaterialOptionWebpBytes(options);
+    if (decodedBytes) {
+      this.localSwatchBytes.set(clean.id, decodedBytes);
+      if (clean.swatchStoragePath) {
+        this.localSwatchBytes.set(clean.swatchStoragePath, decodedBytes);
+      }
+    }
+
+    this.customMaterials.set(clean.id, clean);
+    this.emit(StoreEvent.MATERIALS_CHANGED);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    if (!options.silentSync) {
+      this.notifyStructureMutation({ kind: 'material_upsert', materialId: clean.id });
+    }
+    return clean;
+  }
+
+  /**
+   * Updates `swatchStoragePath` on an existing custom material after Cloud Storage upload completes
+   * without triggering a recursive outbound sync loop.
+   * @param {string} materialId
+   * @param {string} swatchStoragePath
+   */
+  attachUploadedSwatchStoragePath(materialId, swatchStoragePath) {
+    const existing = this.customMaterials.get(materialId);
+    if (!existing) {
+      return;
+    }
+    const scopedHouseId = this.houseId && this.houseId !== 'local-house' ? this.houseId : null;
+    const updated = createMaterialSpec({ ...existing, swatchStoragePath }, scopedHouseId);
+    this.customMaterials.set(materialId, updated);
+    const localBytes = this.localSwatchBytes.get(materialId);
+    if (localBytes && updated.swatchStoragePath) {
+      this.localSwatchBytes.set(updated.swatchStoragePath, localBytes);
+    }
+    this.emit(StoreEvent.MATERIALS_CHANGED);
+  }
+
+  /**
+   * Replaces custom house materials from a live Firestore `/houses/{houseId}/materials` snapshot.
+   * @param {ReadonlyArray<import('../domain/materialModel.js').MaterialSpec>} remoteMaterials
+   */
+  setCloudMaterialsSnapshot(remoteMaterials) {
+    this.customMaterials.clear();
+    for (const mat of remoteMaterials.slice(0, MAX_HOUSE_MATERIALS)) {
+      this.customMaterials.set(mat.id, mat);
+    }
+    this.emit(StoreEvent.MATERIALS_CHANGED);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+  }
+
+  /**
+   * Changes the active room's `FlooringKind` (`CARPET`, `HARDWOOD_PLANK`, `HERRINGBONE`, `TILE`, `VINYL`).
+   * @param {import('../domain/enums.js').FlooringKindValue} flooringKind
+   * @returns {boolean}
+   */
+  setActiveRoomFlooringKind(flooringKind) {
+    if (this.plannerStore.isReadOnly() || !isValidFlooringKind(flooringKind)) {
+      return false;
+    }
+    const activeRoom = this.getActiveRoom();
+    const updatedRoom = {
+      ...activeRoom,
+      floorFinish: buildFloorFinishWithKind(activeRoom.floorFinish, flooringKind),
+    };
+    this.rooms.set(updatedRoom.id, updatedRoom);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: updatedRoom.id });
+    return true;
+  }
+
+  /**
+   * Applies a material swatch from the library onto the active room's floor (`Owner`/`Editor`/Guest only).
+   * @param {string} materialId
+   * @returns {boolean}
+   */
+  applyMaterialToActiveRoomFloor(materialId) {
+    if (this.plannerStore.isReadOnly()) {
+      return false;
+    }
+    const mat = this.getMaterialById(materialId);
+    if (!mat) {
+      return false;
+    }
+    const activeRoom = this.getActiveRoom();
+    const currentKind = activeRoom.floorFinish?.flooringKind;
+    /** @type {import('../domain/enums.js').FlooringKindValue} */
+    let nextKind = FlooringKind.HARDWOOD_PLANK;
+    if (mat.category === MaterialCategory.CARPET) {
+      nextKind = FlooringKind.CARPET;
+    } else if (mat.category === MaterialCategory.TILE) {
+      nextKind = FlooringKind.TILE;
+    } else if (mat.category === MaterialCategory.WOOD) {
+      nextKind =
+        currentKind === FlooringKind.HERRINGBONE || currentKind === FlooringKind.HARDWOOD_PLANK
+          ? currentKind
+          : FlooringKind.HARDWOOD_PLANK;
+    } else {
+      nextKind =
+        currentKind ??
+        resolveFlooringKindForMaterial(mat.category, mat.flooringKind) ??
+        FlooringKind.VINYL;
+    }
+
+    const updatedRoom = {
+      ...activeRoom,
+      floorFinish: {
+        materialId: mat.id,
+        materialRef: mat.id,
+        baseColorHex: mat.baseColorHex,
+        roughness: mat.roughness,
+        flooringKind: nextKind,
+      },
+    };
+    this.rooms.set(updatedRoom.id, updatedRoom);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: updatedRoom.id });
+    return true;
+  }
+
+  /**
+   * Applies a material swatch onto a specific wall segment (or `'all'` walls) of the active room.
+   * @param {string} materialId
+   * @param {string} [targetWallId='all']
+   * @returns {boolean}
+   */
+  applyMaterialToActiveRoomWall(materialId, targetWallId = 'all') {
+    if (this.plannerStore.isReadOnly()) {
+      return false;
+    }
+    const mat = this.getMaterialById(materialId);
+    if (!mat) {
+      return false;
+    }
+    const activeRoom = this.getActiveRoom();
+    const applyAll = !targetWallId || targetWallId === 'all';
+    /** @type {Record<string, string>} */
+    const legacyPatch = {};
+
+    const nextSegments = activeRoom.wallSegments.map((seg) => {
+      if (!applyAll && seg.wallId !== targetWallId) {
+        return seg;
+      }
+      if (
+        VALID_CARDINAL_WALLS.has(
+          /** @type {import('../domain/enums.js').WallIdValue} */ (seg.wallId)
+        )
+      ) {
+        legacyPatch[
+          wallColorKeyFor(/** @type {import('../domain/enums.js').WallIdValue} */ (seg.wallId))
+        ] = mat.baseColorHex;
+      }
+      return {
+        ...seg,
+        finishColor: mat.baseColorHex,
+        materialId: mat.id,
+        materialRef: mat.id,
+      };
+    });
+
+    const nextLegacyConfig = {
+      ...activeRoom.legacyRoomConfig,
+      ...legacyPatch,
+    };
+    const updatedRoom = {
+      ...activeRoom,
+      wallSegments: nextSegments,
+      legacyRoomConfig: nextLegacyConfig,
+    };
+    this.rooms.set(updatedRoom.id, updatedRoom);
+    if (Object.keys(legacyPatch).length > 0) {
+      this.isSyncingPlannerStore = true;
+      try {
+        this.plannerStore.applyRoomConfigPatch(legacyPatch);
+      } finally {
+        this.isSyncingPlannerStore = false;
+      }
+    }
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: updatedRoom.id });
+    return true;
   }
 
   /**
@@ -958,15 +1383,25 @@ export class HouseStore {
   }
 
   /**
-   * Serializes the whole house to a v2 JSON string.
+   * Serializes the whole house (including custom/sampled `materials`) to a v2 JSON string.
    * @returns {string}
    */
   exportHouseJson() {
-    return serializeHouseEnvelopeV2(this.toHouseModelV2());
+    const baseJson = serializeHouseEnvelopeV2(this.toHouseModelV2());
+    const customMaterials = this.getCustomMaterials();
+    if (customMaterials.length === 0) {
+      return baseJson;
+    }
+    const parsed = /** @type {{ version: number, house: Record<string, unknown> }} */ (
+      JSON.parse(baseJson)
+    );
+    parsed.house.materials = customMaterials;
+    return JSON.stringify(parsed, null, 2);
   }
 
   /**
-   * Imports either a v1 single-room JSON layout or a v2 whole-house JSON envelope.
+   * Imports either a v1 single-room JSON layout or a v2 whole-house JSON envelope
+   * (restoring any embedded custom/sampled `house.materials`).
    * @param {string} rawJson
    * @returns {import('../domain/houseModel.js').HouseEnvelopeParseResult}
    */
@@ -979,6 +1414,25 @@ export class HouseStore {
     if (!parsed.ok) {
       this.plannerStore.setStatusMessage(parsed.error, StatusTone.ERROR);
       return parsed;
+    }
+    try {
+      const rawObj = /** @type {Record<string, unknown>} */ (JSON.parse(rawJson));
+      const rawHouse =
+        rawObj && typeof rawObj.house === 'object' && rawObj.house !== null
+          ? /** @type {Record<string, unknown>} */ (rawObj.house)
+          : rawObj;
+      this.customMaterials.clear();
+      if (Array.isArray(rawHouse?.materials)) {
+        for (const entry of rawHouse.materials.slice(0, MAX_HOUSE_MATERIALS)) {
+          if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            const spec = createMaterialSpec(/** @type {Record<string, unknown>} */ (entry));
+            this.customMaterials.set(spec.id, spec);
+          }
+        }
+      }
+      this.emit(StoreEvent.MATERIALS_CHANGED);
+    } catch {
+      // Envelope JSON was already validated by deserializeHouseEnvelope.
     }
     this.replaceWithHouseModel(parsed.house, { isRemote: false });
     const roomCount = this.rooms.size;
@@ -1066,6 +1520,8 @@ export class HouseStore {
    */
   resetToLocalGuestHouse() {
     this.comments = [...this.localGuestComments];
+    this.customMaterials.clear();
+    this.localSwatchBytes.clear();
     this.commentPinArmed = false;
     this.pendingCommentDraft = null;
     this.viewMode = HouseViewMode.FOCUSED_ROOM;
@@ -1097,6 +1553,7 @@ export class HouseStore {
     this.rooms = new Map([[defaultRoom.id, defaultRoom]]);
     this.activeFloorId = defaultFloor.id;
     this.activeRoomId = defaultRoom.id;
+    this.emit(StoreEvent.MATERIALS_CHANGED);
     this.emit(StoreEvent.HOUSE_CHANGED);
     this.emit(StoreEvent.COMMENTS_CHANGED);
   }

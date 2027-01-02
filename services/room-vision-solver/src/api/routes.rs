@@ -21,13 +21,14 @@ use crate::config::{
     AppConfig, MAX_CONFIDENCE_BYTES, MAX_DEPTH_BYTES, MAX_HANDOFF_JSON_BYTES, MAX_METADATA_BYTES,
     MAX_MULTIPART_BODY_BYTES, MAX_RGB_BYTES,
 };
+use crate::cv::material_sampler::{sample_surface_swatch, sample_wall_materials};
 use crate::cv::rectify::rectify_wall;
 use crate::detectors::{DetectorInput, FeatureDetector};
 use crate::math::depth_fusion::fuse_raw_depth;
 use crate::math::homography::solve_wall_homography;
 use crate::models::{
     round_tenth, sanitize_short_text, ErrorEnvelope, HealthResponse, RoomScanBundle, SolvedWall,
-    SolvedWallResponse, SourceMode, WallSolveMetadata, SCHEMA_VERSION,
+    SolvedWallResponse, SourceMode, SwatchSampleMetadata, WallSolveMetadata, SCHEMA_VERSION,
 };
 use crate::time_util::format_rfc3339_utc;
 
@@ -46,6 +47,7 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     let protected_v1 = Router::new()
         .route("/solve-wall", post(solve_wall_handler))
+        .route("/sample-swatch", post(sample_swatch_handler))
         .route("/handoff", post(create_handoff_handler))
         .route("/handoff/{code}", get(get_handoff_handler))
         .layer(middleware::from_fn_with_state(
@@ -572,6 +574,19 @@ async fn solve_wall_handler(
         }
     };
 
+    let material_sample = sample_wall_materials(
+        &rectified,
+        metadata.wall_id,
+        det_out.baseboard.as_ref(),
+        &det_out.features,
+        metadata.ambient_color_correction_rgba,
+        metadata.white_balance_reference_rgb,
+        metadata.sample_wall_swatch.unwrap_or(true),
+    );
+    let scale_px_per_in = round_tenth(rectified.scale_px_per_in);
+    // Drop orthorectified RGB/depth frame immediately after material sampling.
+    drop(rectified);
+
     let mut warnings = det_out.warnings;
     if let Some(df) = &depth_result {
         if df.depth_coverage_ratio < 0.60 {
@@ -586,11 +601,28 @@ async fn solve_wall_handler(
         *w = sanitize_short_text(w, 200);
     }
 
+    let (
+        sampled_wall_color_hex,
+        sampled_trim_color_hex,
+        estimated_roughness,
+        color_confidence,
+        sampled_materials,
+    ) = match material_sample {
+        Some(ms) => (
+            Some(ms.wall_color_hex),
+            ms.trim_color_hex,
+            Some(ms.estimated_roughness),
+            Some(ms.color_confidence),
+            ms.swatch.map(|sw| vec![sw]),
+        ),
+        None => (None, None, None, None, None),
+    };
+
     let solved_wall = SolvedWall {
         wall_id: metadata.wall_id,
         wall_width_in: round_tenth(wall_w_in),
         wall_height_in: round_tenth(wall_h_in),
-        scale_px_per_in: round_tenth(rectified.scale_px_per_in),
+        scale_px_per_in,
         reprojection_error_px: (homography.reprojection_error_px * 1000.0).round() / 1000.0,
         depth_coverage_ratio: depth_result
             .as_ref()
@@ -599,13 +631,17 @@ async fn solve_wall_handler(
         baseboard: det_out.baseboard,
         features: det_out.features,
         warnings: (!warnings.is_empty()).then_some(warnings),
+        sampled_wall_color_hex,
+        sampled_trim_color_hex,
+        estimated_roughness,
+        color_confidence,
     };
 
     let scan_id = Uuid::new_v4().to_string();
     let created_at = format_rfc3339_utc(SystemTime::now());
     let device_model = metadata.device_model.map(|m| sanitize_short_text(&m, 64));
 
-    let bundle = RoomScanBundle {
+    let mut bundle = RoomScanBundle {
         schema_version: SCHEMA_VERSION,
         scan_id: Some(scan_id.clone()),
         created_at: Some(created_at.clone()),
@@ -616,6 +652,7 @@ async fn solve_wall_handler(
         perimeter_vertices_in: metadata.perimeter_vertices_in.clone(),
         loop_closure_error_in: metadata.loop_closure_error_in,
         tape_calibrated: metadata.tape_calibrated,
+        sampled_materials: sampled_materials.clone(),
     };
     if let Err(err) = bundle.validate() {
         return error_response(
@@ -624,6 +661,19 @@ async fn solve_wall_handler(
             &err.to_string(),
             request_id,
         );
+    }
+
+    // Keep HandoffStore geometry payload strictly under MAX_HANDOFF_JSON_BYTES (64 KB)
+    // while still returning inlineWebpBase64 in SolvedWallResponse for Android Storage upload.
+    if serde_json::to_vec(&bundle)
+        .map(|v| v.len() > MAX_HANDOFF_JSON_BYTES)
+        .unwrap_or(true)
+    {
+        if let Some(materials) = bundle.sampled_materials.as_mut() {
+            for swatch in materials {
+                swatch.inline_webp_base64 = None;
+            }
+        }
     }
 
     let owner_uid = id_token.as_ref().map(|ext| ext.0.uid.as_str());
@@ -656,9 +706,208 @@ async fn solve_wall_handler(
             perimeter_vertices_in: metadata.perimeter_vertices_in,
             loop_closure_error_in: metadata.loop_closure_error_in,
             tape_calibrated: metadata.tape_calibrated,
+            sampled_materials,
         }),
     )
         .into_response()
+}
+
+async fn sample_swatch_handler(mut multipart: Multipart) -> Response {
+    let request_id = Uuid::new_v4().to_string();
+
+    let mut rgb_bytes: Option<(Vec<u8>, Option<String>)> = None;
+    let mut meta_bytes: Option<Vec<u8>> = None;
+
+    loop {
+        let next = match multipart.next_field().await {
+            Ok(field) => field,
+            Err(err) => {
+                if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    return error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "PAYLOAD_TOO_LARGE",
+                        "Multipart upload exceeds maximum allowed size.",
+                        request_id,
+                    );
+                }
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_MULTIPART",
+                    "Malformed multipart upload payload.",
+                    request_id,
+                );
+            }
+        };
+        let Some(mut field) = next else {
+            break;
+        };
+
+        let name = field.name().unwrap_or("").to_string();
+        let content_type = field.content_type().map(|s| s.to_string());
+
+        let (cap, label) = match name.as_str() {
+            "rgb" => (MAX_RGB_BYTES, "rgb"),
+            "metadata" => (MAX_METADATA_BYTES, "metadata"),
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "UNKNOWN_FIELD",
+                    "Unexpected multipart field name.",
+                    request_id,
+                );
+            }
+        };
+
+        let data = match read_field_capped(&mut field, cap).await {
+            Ok(buf) => buf,
+            Err(true) => {
+                return error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "PAYLOAD_TOO_LARGE",
+                    &format!("Field '{label}' exceeds size cap."),
+                    request_id,
+                );
+            }
+            Err(false) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_MULTIPART",
+                    "Failed to read multipart field.",
+                    request_id,
+                );
+            }
+        };
+
+        match name.as_str() {
+            "rgb" => {
+                if rgb_bytes.is_some() {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "DUPLICATE_FIELD",
+                        "Duplicate 'rgb' field.",
+                        request_id,
+                    );
+                }
+                rgb_bytes = Some((data, content_type));
+            }
+            "metadata" => {
+                if meta_bytes.is_some() {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "DUPLICATE_FIELD",
+                        "Duplicate 'metadata' field.",
+                        request_id,
+                    );
+                }
+                meta_bytes = Some(data);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    let Some((raw_rgb, rgb_ct)) = rgb_bytes else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "MISSING_RGB",
+            "Multipart field 'rgb' is required.",
+            request_id,
+        );
+    };
+    let Some(raw_meta) = meta_bytes else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "MISSING_METADATA",
+            "Multipart field 'metadata' is required.",
+            request_id,
+        );
+    };
+
+    let metadata: SwatchSampleMetadata = match serde_json::from_slice(&raw_meta) {
+        Ok(m) => m,
+        Err(_) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_METADATA",
+                "Field 'metadata' is not valid SwatchSampleMetadata JSON.",
+                request_id,
+            );
+        }
+    };
+    if let Err(err) = metadata.validate() {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_METADATA",
+            &err.to_string(),
+            request_id,
+        );
+    }
+
+    let rgb_image = match validate_and_decode_image(&raw_rgb, rgb_ct.as_deref()) {
+        Ok(img) => img,
+        Err(UploadError::PayloadTooLarge) => {
+            return error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                "RGB image exceeds 10 MB cap.",
+                request_id,
+            );
+        }
+        Err(UploadError::UnsupportedFormat) => {
+            return error_response(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA_TYPE",
+                "RGB image must be valid JPEG, PNG, or WebP.",
+                request_id,
+            );
+        }
+        Err(UploadError::PixelLimitExceeded) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "PIXEL_LIMIT_EXCEEDED",
+                "RGB image exceeds the 16 MP / 8192 px safety limit.",
+                request_id,
+            );
+        }
+        Err(UploadError::CorruptImage) => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "CORRUPT_IMAGE",
+                "RGB image could not be decoded.",
+                request_id,
+            );
+        }
+    };
+    // Drop raw compressed upload bytes immediately after decode (EXIF/XMP/GPS discarded).
+    drop(raw_rgb);
+
+    let result = sample_surface_swatch(&rgb_image, &metadata);
+    drop(rgb_image);
+
+    match result {
+        Ok(response) => {
+            if let Err(err) = response.swatch.validate() {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "SWATCH_OUTPUT_INVALID",
+                    &err.to_string(),
+                    request_id,
+                );
+            }
+            tracing::info!(
+                request_id = %request_id,
+                category = ?response.swatch.category,
+                webp_byte_len = response.webp_byte_len,
+                "Sampled seamless surface material swatch in memory"
+            );
+            (StatusCode::OK, Json(response)).into_response()
+        }
+        Err(msg) => error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "SWATCH_SAMPLE_FAILED",
+            &msg,
+            request_id,
+        ),
+    }
 }
 
 async fn create_handoff_handler(

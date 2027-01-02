@@ -19,6 +19,7 @@ import {
   localToFloorPoint,
 } from '../domain/roomPolygonMath.js';
 import { disposeObject3D } from './disposeUtils.js';
+import { normalizeExtrudedFloorUVs } from './materialProvider.js';
 import { buildFloorGrid } from './roomHelpersBuilder.js';
 
 const DOLLHOUSE_WALL_HEIGHT_IN = 42;
@@ -81,19 +82,28 @@ function buildPerimeterOutline(points, yIn, hexColor) {
  * @param {number} wallHeightIn
  * @param {string} finishColor
  * @param {boolean} isActiveRoom
+ * @param {THREE.Material | null} [overrideMat=null]
  * @returns {THREE.Mesh}
  */
-function buildDollhouseWallMesh(segGeom, wallHeightIn, finishColor, isActiveRoom) {
+function buildDollhouseWallMesh(
+  segGeom,
+  wallHeightIn,
+  finishColor,
+  isActiveRoom,
+  overrideMat = null
+) {
   const len = Math.max(1, segGeom.lengthIn);
   const geom = new THREE.BoxGeometry(len, wallHeightIn, DOLLHOUSE_WALL_THICKNESS_IN);
   const colorHex = finishColor && /^#[0-9a-fA-F]{6}$/.test(finishColor) ? finishColor : '#c79a6b';
-  const mat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    roughness: 0.72,
-    metalness: 0.03,
-    transparent: true,
-    opacity: isActiveRoom ? 0.92 : 0.78,
-  });
+  const mat =
+    overrideMat ??
+    new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.72,
+      metalness: 0.03,
+      transparent: true,
+      opacity: isActiveRoom ? 0.92 : 0.78,
+    });
   const mesh = new THREE.Mesh(geom, mat);
   const midX = (segGeom.start.xIn + segGeom.end.xIn) * 0.5;
   const midZ = (segGeom.start.zIn + segGeom.end.zIn) * 0.5;
@@ -121,6 +131,7 @@ export class FloorSceneCoordinator {
    * @param {THREE.Group} options.singleHelpersGroup
    * @param {import('./furnitureMeshRegistry.js').FurnitureMeshRegistry} options.furnitureRegistry
    * @param {import('./textureProvider.js').TextureProvider} options.textureProvider
+   * @param {import('./materialProvider.js').MaterialProvider | null} [options.materialProvider]
    * @param {import('../state/houseStore.js').HouseStore} options.houseStore
    * @param {import('../state/plannerStore.js').PlannerStore} options.plannerStore
    */
@@ -131,6 +142,7 @@ export class FloorSceneCoordinator {
     singleHelpersGroup,
     furnitureRegistry,
     textureProvider,
+    materialProvider = null,
     houseStore,
     plannerStore,
   }) {
@@ -140,6 +152,7 @@ export class FloorSceneCoordinator {
     this.singleHelpersGroup = singleHelpersGroup;
     this.furnitureRegistry = furnitureRegistry;
     this.textureProvider = textureProvider;
+    this.materialProvider = materialProvider;
     this.houseStore = houseStore;
     this.plannerStore = plannerStore;
 
@@ -426,29 +439,14 @@ export class FloorSceneCoordinator {
     container.rotation.y = -degToRad(room.floorTransform.rotationDeg);
 
     const vertices = room.perimeter.vertices;
-    const shape = buildFloorPolygonShape(vertices);
-    if (shape) {
-      const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
-        depth: 2.2,
-        bevelEnabled: false,
-      });
-      extrudeGeom.rotateX(Math.PI * 0.5);
-      const floorColor = room.floorFinish?.baseColorHex ?? '#c49a6c';
-      const floorMat = new THREE.MeshStandardMaterial({
-        color: floorColor,
-        map: this.textureProvider.getCarpetTexture(),
-        roughness: room.floorFinish?.roughness ?? 0.72,
-      });
-      const floorMesh = new THREE.Mesh(extrudeGeom, floorMat);
-      floorMesh.position.y = 0;
-      floorMesh.receiveShadow = true;
+    const bounds = computePolygonBounds(vertices);
+    const floorMesh = this.#createDollhouseFloorMesh(room, vertices, bounds);
+    if (floorMesh) {
       container.add(floorMesh);
     }
 
-    const bounds = computePolygonBounds(vertices);
     if (showGrid && bounds.width > 0 && bounds.length > 0) {
-      const grid = buildFloorGrid(bounds.width, bounds.length);
-      container.add(grid);
+      container.add(buildFloorGrid(bounds.width, bounds.length));
     }
 
     for (const seg of room.wallSegments) {
@@ -456,13 +454,10 @@ export class FloorSceneCoordinator {
       if (segGeom.lengthIn < 1) {
         continue;
       }
-      const wallMesh = buildDollhouseWallMesh(
-        segGeom,
-        DOLLHOUSE_WALL_HEIGHT_IN,
-        seg.finishColor,
-        isActive
+      const pbrMat = this.#resolveDollhouseWallMaterial(seg, segGeom.lengthIn, isActive);
+      container.add(
+        buildDollhouseWallMesh(segGeom, DOLLHOUSE_WALL_HEIGHT_IN, seg.finishColor, isActive, pbrMat)
       );
-      container.add(wallMesh);
     }
 
     const outlinePoints = vertices.map((v) => ({ x: v.xIn, z: v.zIn }));
@@ -472,11 +467,66 @@ export class FloorSceneCoordinator {
     );
 
     for (const item of room.furniture) {
-      const itemGroup = this.furnitureRegistry.createMesh(item);
-      container.add(itemGroup);
+      container.add(this.furnitureRegistry.createMesh(item));
     }
 
     return container;
+  }
+
+  /**
+   * @param {import('../domain/houseModel.js').RoomModelV2} room
+   * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D>} vertices
+   * @param {{ minX: number, minZ: number, width: number, length: number }} bounds
+   * @returns {THREE.Mesh | null}
+   */
+  #createDollhouseFloorMesh(room, vertices, bounds) {
+    const shape = buildFloorPolygonShape(vertices);
+    if (!shape) {
+      return null;
+    }
+    const extrudeGeom = new THREE.ExtrudeGeometry(shape, {
+      depth: 2.2,
+      bevelEnabled: false,
+    });
+    extrudeGeom.rotateX(Math.PI * 0.5);
+    normalizeExtrudedFloorUVs(extrudeGeom, bounds);
+    const floorMat = this.materialProvider
+      ? this.materialProvider.createFloorMaterial({
+          floorFinish: room.floorFinish,
+          spanUIn: Math.max(12, bounds.width),
+          spanVIn: Math.max(12, bounds.length),
+        })
+      : new THREE.MeshStandardMaterial({
+          color: room.floorFinish?.baseColorHex ?? '#c49a6c',
+          map: this.textureProvider.getCarpetTexture(),
+          roughness: room.floorFinish?.roughness ?? 0.72,
+        });
+    const floorMesh = new THREE.Mesh(extrudeGeom, floorMat);
+    floorMesh.position.y = 0;
+    floorMesh.receiveShadow = true;
+    return floorMesh;
+  }
+
+  /**
+   * @param {import('../domain/houseModel.js').WallSegmentModel} seg
+   * @param {number} segLengthIn
+   * @param {boolean} isActive
+   * @returns {THREE.MeshStandardMaterial | null}
+   */
+  #resolveDollhouseWallMaterial(seg, segLengthIn, isActive) {
+    const segMatId = seg.materialId ?? seg.materialRef ?? null;
+    if (!this.materialProvider || !segMatId) {
+      return null;
+    }
+    return this.materialProvider.createWallMaterial({
+      materialId: segMatId,
+      finishColor: seg.finishColor,
+      spanUIn: segLengthIn,
+      spanVIn: DOLLHOUSE_WALL_HEIGHT_IN,
+      doubleSide: false,
+      transparent: true,
+      opacity: isActive ? 0.92 : 0.78,
+    });
   }
 
   /**
@@ -556,7 +606,9 @@ export class FloorSceneCoordinator {
    * Disposes all GPU meshes/materials inside `multiRoomGroup`.
    */
   clearMultiRoomGroup() {
-    const shared = this.textureProvider.getSharedTextures();
+    const shared = this.materialProvider
+      ? this.materialProvider.getSharedTextures()
+      : this.textureProvider.getSharedTextures();
     while (this.multiRoomGroup.children.length > 0) {
       const child = this.multiRoomGroup.children[0];
       disposeObject3D(child, shared);

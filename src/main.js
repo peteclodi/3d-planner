@@ -23,6 +23,7 @@ import { disposeObject3D } from './scene/disposeUtils.js';
 import { DragInteractionController } from './scene/dragInteractionController.js';
 import { FloorSceneCoordinator } from './scene/floorSceneCoordinator.js';
 import { FurnitureMeshRegistry } from './scene/furnitureMeshRegistry.js';
+import { MaterialProvider } from './scene/materialProvider.js';
 import { RoomBuilder } from './scene/roomBuilder.js';
 import { ScanGhostOverlay } from './scene/scanGhostOverlay.js';
 import { SceneManager } from './scene/sceneManager.js';
@@ -139,6 +140,14 @@ function bootstrap() {
 
   // Scene & Rendering
   const textureProvider = new TextureProvider();
+  let onMaterialTextureReady = () => {};
+  const materialProvider = new MaterialProvider({
+    textureProvider,
+    getMaterialById: (materialId) => houseStore.getMaterialById(materialId),
+    getLocalSwatchBytes: (key) => houseStore.getLocalSwatchBytes(key),
+    fetchRemoteSwatchBytes: (storagePath) => cloudSync.downloadSwatchBytes(storagePath),
+    onAsyncTextureLoaded: () => onMaterialTextureReady(),
+  });
   const sceneManager = new SceneManager(canvasContainer, store.getRoomConfig(), {
     onContextLost: () => {
       store.setStatusMessage(
@@ -154,7 +163,8 @@ function bootstrap() {
   const roomBuilder = new RoomBuilder(
     sceneManager.roomGroup,
     sceneManager.helpersGroup,
-    textureProvider
+    textureProvider,
+    materialProvider
   );
   const furnitureRegistry = new FurnitureMeshRegistry();
   const floorSceneCoordinator = new FloorSceneCoordinator({
@@ -164,6 +174,7 @@ function bootstrap() {
     singleHelpersGroup: sceneManager.helpersGroup,
     furnitureRegistry,
     textureProvider,
+    materialProvider,
     houseStore,
     plannerStore: store,
   });
@@ -292,6 +303,7 @@ function bootstrap() {
   });
   const sidebarView = new SidebarView({
     store,
+    houseStore,
     onItemAdded: () => {
       if (
         typeof window.matchMedia === 'function' &&
@@ -369,6 +381,7 @@ function bootstrap() {
     store,
     houseStore,
     ghostOverlay: scanGhostOverlay,
+    materialProvider,
     cloudSync,
   });
   scanImportModalRef = scanImportModalView;
@@ -470,9 +483,7 @@ function bootstrap() {
   };
 
   const syncMultiRoomScene = () => {
-    floorSceneCoordinator.rebuild();
-    syncDimensionAnchors();
-    syncSelectionBox();
+    rebuildRoom();
     commentsOverlayView.updatePositions();
   };
 
@@ -568,6 +579,12 @@ function bootstrap() {
     syncSelectionBox();
   };
 
+  onMaterialTextureReady = () => {
+    if (!destroyed) {
+      rebuildRoom();
+    }
+  };
+
   // Wire Store Subscriptions
   const unsubscribes = [
     store.subscribe(StoreEvent.ROOM_CHANGED, rebuildRoom),
@@ -576,6 +593,7 @@ function bootstrap() {
     store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes),
     store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox),
     houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncMultiRoomScene),
+    houseStore.subscribe(StoreEvent.MATERIALS_CHANGED, rebuildRoom),
   ];
 
   // Mount UI Views
@@ -697,7 +715,7 @@ function bootstrap() {
     scanGhostOverlay.dispose();
     floorSceneCoordinator.destroy();
 
-    const sharedTextures = textureProvider.getSharedTextures();
+    const sharedTextures = materialProvider.getSharedTextures();
     for (const entry of meshEntries.values()) {
       sceneManager.furnitureGroup.remove(entry.group);
       disposeObject3D(entry.group, sharedTextures);
@@ -705,6 +723,7 @@ function bootstrap() {
     meshEntries.clear();
     disposeObject3D(sceneManager.roomGroup, sharedTextures);
     disposeObject3D(sceneManager.helpersGroup, sharedTextures);
+    materialProvider.dispose();
     textureProvider.dispose();
     sceneManager.destroy();
   };

@@ -1,3 +1,5 @@
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -7,6 +9,8 @@ pub const MIN_PERIMETER_VERTICES: usize = 3;
 pub const MAX_PERIMETER_VERTICES: usize = 16;
 pub const MAX_FEATURES_PER_WALL: usize = 64;
 pub const MAX_WARNINGS_PER_WALL: usize = 16;
+pub const MAX_SAMPLED_MATERIALS: usize = 16;
+pub const MAX_SWATCH_WEBP_BYTES: usize = 64_000;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("validation error: {0}")]
@@ -64,6 +68,130 @@ impl FeatureKind {
 pub enum HingeSide {
     Left,
     Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialCategory {
+    WallPaint,
+    Wood,
+    Carpet,
+    Tile,
+    Upholstery,
+    Trim,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SampledMaterialSwatch {
+    pub id: String,
+    pub name: String,
+    pub category: MaterialCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_wall_id: Option<WallId>,
+    pub base_color_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_color_hex: Option<String>,
+    pub roughness: f64,
+    pub metalness: f64,
+    pub repeat_width_in: f64,
+    pub repeat_height_in: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swatch_storage_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_webp_base64: Option<String>,
+    pub confidence: f64,
+}
+
+impl SampledMaterialSwatch {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_safe_id("swatch.id", &self.id, 1, 64)?;
+        check_str_len("swatch.name", &self.name, 1, 80)?;
+        check_hex_color("swatch.baseColorHex", &self.base_color_hex)?;
+        if let Some(sec) = &self.secondary_color_hex {
+            check_hex_color("swatch.secondaryColorHex", sec)?;
+        }
+        check_range("swatch.roughness", self.roughness, 0.0, 1.0)?;
+        check_range("swatch.metalness", self.metalness, 0.0, 1.0)?;
+        check_positive_upper("swatch.repeatWidthIn", self.repeat_width_in, 600.0)?;
+        check_positive_upper("swatch.repeatHeightIn", self.repeat_height_in, 600.0)?;
+        if let Some(path) = &self.swatch_storage_path {
+            check_str_len("swatch.swatchStoragePath", path, 0, 256)?;
+        }
+        if let Some(b64) = &self.inline_webp_base64 {
+            if b64.len() > 90_000 {
+                return Err(ValidationError(
+                    "swatch.inlineWebpBase64 exceeds 64 KB decoded limit".to_string(),
+                ));
+            }
+            let decoded = BASE64_STD.decode(b64).map_err(|_| {
+                ValidationError("swatch.inlineWebpBase64 must be valid base64".to_string())
+            })?;
+            if decoded.is_empty() || decoded.len() > MAX_SWATCH_WEBP_BYTES {
+                return Err(ValidationError(format!(
+                    "swatch.inlineWebpBase64 decoded size must be 1..={MAX_SWATCH_WEBP_BYTES} bytes"
+                )));
+            }
+        }
+        check_range("swatch.confidence", self.confidence, 0.0, 1.0)?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwatchSampleMetadata {
+    pub category: MaterialCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_box_normalized: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_span_width_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_span_height_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_color_correction_rgba: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_balance_reference_rgb: Option<[u8; 3]>,
+}
+
+impl SwatchSampleMetadata {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(label) = &self.label {
+            check_str_len("label", label, 0, 80)?;
+        }
+        if let Some(b) = self.patch_box_normalized {
+            if !b.iter().all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0) {
+                return Err(ValidationError(
+                    "patchBoxNormalized coordinates must be within 0.0..=1.0".to_string(),
+                ));
+            }
+            if b[2] <= b[0] + 0.01 || b[3] <= b[1] + 0.01 {
+                return Err(ValidationError(
+                    "patchBoxNormalized must satisfy x1 > x0 and y1 > y0".to_string(),
+                ));
+            }
+        }
+        if let Some(w) = self.patch_span_width_in {
+            check_range("patchSpanWidthIn", w, 1.0, 120.0)?;
+        }
+        if let Some(h) = self.patch_span_height_in {
+            check_range("patchSpanHeightIn", h, 1.0, 120.0)?;
+        }
+        if let Some(rgba) = self.ambient_color_correction_rgba {
+            check_ambient_color_correction("ambientColorCorrectionRgba", rgba)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SwatchSampleResponse {
+    pub swatch: SampledMaterialSwatch,
+    pub illuminant_kelvin_estimate: f64,
+    pub webp_byte_len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -266,6 +394,14 @@ pub struct SolvedWall {
     pub features: Vec<SolvedFeature>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_wall_color_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_trim_color_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_roughness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_confidence: Option<f64>,
 }
 
 impl SolvedWall {
@@ -306,6 +442,18 @@ impl SolvedWall {
                 check_str_len("wall.warning", warning, 0, 200)?;
             }
         }
+        if let Some(hex) = &self.sampled_wall_color_hex {
+            check_hex_color("wall.sampledWallColorHex", hex)?;
+        }
+        if let Some(hex) = &self.sampled_trim_color_hex {
+            check_hex_color("wall.sampledTrimColorHex", hex)?;
+        }
+        if let Some(r) = self.estimated_roughness {
+            check_range("wall.estimatedRoughness", r, 0.0, 1.0)?;
+        }
+        if let Some(c) = self.color_confidence {
+            check_range("wall.colorConfidence", c, 0.0, 1.0)?;
+        }
         Ok(())
     }
 }
@@ -329,6 +477,8 @@ pub struct RoomScanBundle {
     pub loop_closure_error_in: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tape_calibrated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_materials: Option<Vec<SampledMaterialSwatch>>,
 }
 
 impl RoomScanBundle {
@@ -359,6 +509,16 @@ impl RoomScanBundle {
         }
         if let Some(err_in) = self.loop_closure_error_in {
             check_range("loopClosureErrorIn", err_in, 0.0, 120.0)?;
+        }
+        if let Some(materials) = &self.sampled_materials {
+            if materials.len() > MAX_SAMPLED_MATERIALS {
+                return Err(ValidationError(format!(
+                    "sampledMaterials exceeds maximum of {MAX_SAMPLED_MATERIALS}"
+                )));
+            }
+            for swatch in materials {
+                swatch.validate()?;
+            }
         }
         Ok(())
     }
@@ -743,6 +903,12 @@ pub struct WallSolveMetadata {
     pub loop_closure_error_in: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tape_calibrated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_color_correction_rgba: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_balance_reference_rgb: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_wall_swatch: Option<bool>,
 }
 
 impl WallSolveMetadata {
@@ -804,6 +970,9 @@ impl WallSolveMetadata {
         if let Some(err_in) = self.loop_closure_error_in {
             check_range("loopClosureErrorIn", err_in, 0.0, 120.0)?;
         }
+        if let Some(rgba) = self.ambient_color_correction_rgba {
+            check_ambient_color_correction("ambientColorCorrectionRgba", rgba)?;
+        }
         Ok(())
     }
 }
@@ -829,6 +998,8 @@ pub struct SolvedWallResponse {
     pub loop_closure_error_in: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tape_calibrated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_materials: Option<Vec<SampledMaterialSwatch>>,
 }
 
 impl SolvedWallResponse {
@@ -854,6 +1025,16 @@ impl SolvedWallResponse {
         }
         if let Some(err_in) = self.loop_closure_error_in {
             check_range("loopClosureErrorIn", err_in, 0.0, 120.0)?;
+        }
+        if let Some(materials) = &self.sampled_materials {
+            if materials.len() > MAX_SAMPLED_MATERIALS {
+                return Err(ValidationError(format!(
+                    "sampledMaterials exceeds maximum of {MAX_SAMPLED_MATERIALS}"
+                )));
+            }
+            for swatch in materials {
+                swatch.validate()?;
+            }
         }
         Ok(())
     }
@@ -888,6 +1069,58 @@ fn check_range(name: &str, value: f64, min: f64, max: f64) -> Result<(), Validat
     if !value.is_finite() || value < min || value > max {
         return Err(ValidationError(format!(
             "{name} must be a finite number in [{min}, {max}]"
+        )));
+    }
+    Ok(())
+}
+
+fn check_positive_upper(name: &str, value: f64, max: f64) -> Result<(), ValidationError> {
+    if !value.is_finite() || value <= 0.0 || value > max {
+        return Err(ValidationError(format!(
+            "{name} must be a finite number in (0, {max}]"
+        )));
+    }
+    Ok(())
+}
+
+fn check_ambient_color_correction(name: &str, rgba: [f64; 4]) -> Result<(), ValidationError> {
+    for (idx, &v) in rgba.iter().enumerate() {
+        if !v.is_finite() || !(0.05..=5.0).contains(&v) {
+            return Err(ValidationError(format!(
+                "{name}[{idx}] must be a finite number in [0.05, 5.0]"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_safe_id(name: &str, value: &str, min: usize, max: usize) -> Result<(), ValidationError> {
+    if value.len() < min || value.len() > max {
+        return Err(ValidationError(format!(
+            "{name} length must be between {min} and {max} characters"
+        )));
+    }
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(ValidationError(format!(
+            "{name} must match ^[A-Za-z0-9_-]{{1,64}}$"
+        )));
+    }
+    Ok(())
+}
+
+fn check_hex_color(name: &str, value: &str) -> Result<(), ValidationError> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 7
+        || bytes[0] != b'#'
+        || !bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(ValidationError(format!(
+            "{name} must be a lowercase 6-digit hex color (^#[0-9a-f]{{6}}$)"
         )));
     }
     Ok(())

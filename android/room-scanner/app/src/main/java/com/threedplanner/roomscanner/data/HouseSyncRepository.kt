@@ -6,11 +6,14 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import com.threedplanner.roomscanner.auth.HouseRole
 import com.threedplanner.roomscanner.auth.sanitizeAuthDisplayName
 import com.threedplanner.roomscanner.model.RoomDimsIn
 import com.threedplanner.roomscanner.model.RoomScanBundle
 import com.threedplanner.roomscanner.model.RoomScanJson
+import com.threedplanner.roomscanner.model.SampledMaterialSwatchDto
 import com.threedplanner.roomscanner.security.DeepLinkContract
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.JsonArray
@@ -21,7 +24,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import java.util.Base64
 import java.util.Collections
+import java.util.Locale
 import java.util.UUID
 
 data class HouseSummary(
@@ -121,6 +126,14 @@ interface HouseSyncRepository {
     defaultCeilingHeightIn: Double = 96.0,
   ): Result<HouseSummary>
 
+  suspend fun uploadMaterialSwatch(
+    houseId: String,
+    role: HouseRole,
+    uid: String,
+    swatch: SampledMaterialSwatchDto,
+  ): Result<SampledMaterialSwatchDto> =
+    Result.failure(UnsupportedOperationException("Material swatch upload not implemented by stub."))
+
   suspend fun uploadScanBundle(
     uid: String,
     house: HouseSummary,
@@ -217,6 +230,28 @@ object FirestoreHousePayloads {
     "bundle",
     "updatedAt",
   )
+
+  const val MAX_SWATCH_WEBP_BYTES: Int = 65_535
+  private val SWATCH_ID_PATTERN: Regex = Regex("^[A-Za-z0-9_-]{1,64}$")
+  private val HEX_COLOR_PATTERN: Regex = Regex("^#[0-9a-fA-F]{6}$")
+
+  val ALLOWED_MATERIAL_KEYS: Set<String> = setOf(
+    "name",
+    "category",
+    "baseColorHex",
+    "secondaryColorHex",
+    "roughness",
+    "metalness",
+    "repeatWidthIn",
+    "repeatHeightIn",
+    "swatchStoragePath",
+    "provenance",
+    "updatedByUid",
+    "createdAt",
+    "updatedAt",
+  )
+
+  val ALLOWED_MATERIAL_UPDATE_KEYS: Set<String> = ALLOWED_MATERIAL_KEYS - "createdAt"
 
   fun sanitizeHouseName(raw: String?, fallback: String = "My House"): String =
     DeepLinkContract.sanitizeLabel(raw, maxLength = 120) ?: fallback
@@ -453,7 +488,8 @@ object FirestoreHousePayloads {
     require(safeUid.isNotEmpty()) { "Authenticated uid is required." }
     val safeFloorId = DeepLinkContract.sanitizeIdentifier(floorId, maxLength = 128) ?: DEFAULT_FLOOR_ID
     val safeRoomId = DeepLinkContract.sanitizeIdentifier(roomId, maxLength = 128) ?: DEFAULT_ROOM_ID
-    val bundleMap = roomScanBundleToMap(bundle)
+    val leanBundle = stripInlineWebpForFirestoreScan(bundle)
+    val bundleMap = roomScanBundleToMap(leanBundle)
     val sourceModeWire = (bundleMap["sourceMode"] as? String)?.take(40) ?: "arcore_depth_fused"
     val safeDeviceModel = sanitizeAuthDisplayName(bundle.deviceModel, fallback = "Android ARCore").take(80)
     val safeLoopClosure = loopClosureErrorIn?.takeIf { it.isFinite() && it in -10000.0..10000.0 }
@@ -488,7 +524,8 @@ object FirestoreHousePayloads {
   ): Map<String, Any?> {
     val safeFloorId = DeepLinkContract.sanitizeIdentifier(floorId, maxLength = 128) ?: DEFAULT_FLOOR_ID
     val safeRoomId = DeepLinkContract.sanitizeIdentifier(roomId, maxLength = 128) ?: DEFAULT_ROOM_ID
-    val bundleMap = roomScanBundleToMap(bundle)
+    val leanBundle = stripInlineWebpForFirestoreScan(bundle)
+    val bundleMap = roomScanBundleToMap(leanBundle)
     val sourceModeWire = (bundleMap["sourceMode"] as? String)?.take(40) ?: "arcore_depth_fused"
     val safeDeviceModel = sanitizeAuthDisplayName(bundle.deviceModel, fallback = "Android ARCore").take(80)
     val safeLoopClosure = loopClosureErrorIn?.takeIf { it.isFinite() && it in -10000.0..10000.0 }
@@ -514,6 +551,172 @@ object FirestoreHousePayloads {
   fun roomScanBundleToMap(bundle: RoomScanBundle): Map<String, Any?> {
     val element = RoomScanJson.compact.encodeToJsonElement(RoomScanBundle.serializer(), bundle)
     return (jsonElementToNative(element) as? Map<String, Any?>).orEmpty()
+  }
+
+  /**
+   * Strips transient `inlineWebpBase64` blobs from `sampledMaterials` before saving `/scans/{scanId}`
+   * to Cloud Firestore so scan documents hold only lean geometry + `swatchStoragePath` references.
+   */
+  fun stripInlineWebpForFirestoreScan(bundle: RoomScanBundle): RoomScanBundle {
+    val materials = bundle.sampledMaterials ?: return bundle
+    return bundle.copy(
+      sampledMaterials = materials.map { it.copy(inlineWebpBase64 = null) },
+    )
+  }
+
+  fun sanitizeSwatchId(raw: String?): String? {
+    val cleaned = buildString {
+      for (ch in raw.orEmpty().trim()) {
+        if (ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '_' || ch == '-') {
+          append(ch)
+          if (length >= 64) break
+        }
+      }
+    }
+    return cleaned.takeIf { SWATCH_ID_PATTERN.matches(it) }
+  }
+
+  fun normalizeHexColor(raw: String?, fallback: String = "#d8d3c8"): String {
+    val trimmed = raw?.trim().orEmpty()
+    return if (HEX_COLOR_PATTERN.matches(trimmed)) trimmed.lowercase(Locale.US) else fallback
+  }
+
+  /**
+   * Validates `RIFF....WEBP` magic bytes and strict `12..65535` byte size (`< 64 KB` `storage.rules`).
+   */
+  fun isValidWebpMagicBytes(bytes: ByteArray?): Boolean {
+    if (bytes == null || bytes.size !in 12..MAX_SWATCH_WEBP_BYTES) return false
+    return bytes[0] == 'R'.code.toByte() &&
+      bytes[1] == 'I'.code.toByte() &&
+      bytes[2] == 'F'.code.toByte() &&
+      bytes[3] == 'F'.code.toByte() &&
+      bytes[8] == 'W'.code.toByte() &&
+      bytes[9] == 'E'.code.toByte() &&
+      bytes[10] == 'B'.code.toByte() &&
+      bytes[11] == 'P'.code.toByte()
+  }
+
+  fun decodeAndValidateSwatchWebp(inlineBase64: String?): ByteArray {
+    val clean = inlineBase64?.trim()?.takeIf { it.isNotEmpty() }
+      ?: throw SecurityException("Swatch WebP payload is empty.")
+    val decoded = try {
+      Base64.getDecoder().decode(clean)
+    } catch (_: IllegalArgumentException) {
+      throw SecurityException("Swatch WebP Base64 encoding is malformed.")
+    }
+    if (decoded.isEmpty() || decoded.size > MAX_SWATCH_WEBP_BYTES) {
+      throw SecurityException("Swatch WebP size (${decoded.size} B) exceeds 64 KB storage limit.")
+    }
+    if (!isValidWebpMagicBytes(decoded)) {
+      throw SecurityException("Swatch payload failed RIFF/WEBP magic-byte verification.")
+    }
+    return decoded
+  }
+
+  fun buildSwatchStoragePath(houseId: String, swatchId: String): String {
+    val safeHouseId = requireNotNull(DeepLinkContract.sanitizeIdentifier(houseId, 128)) {
+      "Invalid houseId for swatch storage path."
+    }
+    require('/' !in safeHouseId && ".." !in safeHouseId) { "Disallowed houseId segment." }
+    val safeSwatchId = requireNotNull(sanitizeSwatchId(swatchId)) {
+      "Invalid swatchId for swatch storage path."
+    }
+    val path = "houses/$safeHouseId/swatches/$safeSwatchId.webp"
+    require(isValidSwatchStoragePath(path, safeHouseId)) {
+      "Generated swatch storage path exceeds firestore.rules constraints."
+    }
+    return path
+  }
+
+  fun isValidSwatchStoragePath(path: String?, expectedHouseId: String): Boolean {
+    if (path == null || path.length > 256) return false
+    val parts = path.split('/')
+    if (parts.size != 4) return false
+    if (parts[0] != "houses" || parts[1] != expectedHouseId || parts[2] != "swatches") return false
+    if (!parts[3].endsWith(".webp")) return false
+    val stem = parts[3].removeSuffix(".webp")
+    return SWATCH_ID_PATTERN.matches(stem)
+  }
+
+  /**
+   * Builds a `/houses/{houseId}/materials/{materialId}` create payload strictly matching
+   * `firestore.rules` `isValidMaterial` `hasOnly(...)` whitelist.
+   */
+  fun buildMaterialDoc(
+    houseId: String,
+    uid: String,
+    swatch: SampledMaterialSwatchDto,
+    swatchStoragePath: String?,
+    serverTimestamp: Any,
+  ): Map<String, Any?> =
+    buildMaterialMutableFields(houseId, uid, swatch, swatchStoragePath, serverTimestamp) +
+      ("createdAt" to serverTimestamp)
+
+  /**
+   * Builds a `/houses/{houseId}/materials/{materialId}` update payload omitting immutable `createdAt`.
+   */
+  fun buildMaterialUpdateDoc(
+    houseId: String,
+    uid: String,
+    swatch: SampledMaterialSwatchDto,
+    swatchStoragePath: String?,
+    serverTimestamp: Any,
+  ): Map<String, Any?> =
+    buildMaterialMutableFields(houseId, uid, swatch, swatchStoragePath, serverTimestamp)
+
+  private fun buildMaterialMutableFields(
+    houseId: String,
+    uid: String,
+    swatch: SampledMaterialSwatchDto,
+    swatchStoragePath: String?,
+    serverTimestamp: Any,
+  ): Map<String, Any?> {
+    val safeUid = uid.trim().take(128)
+    require(safeUid.isNotEmpty()) { "Authenticated uid is required." }
+    val safeHouseId = requireNotNull(DeepLinkContract.sanitizeIdentifier(houseId, 128)) {
+      "Invalid houseId."
+    }
+    val safeName = DeepLinkContract.sanitizeLabel(swatch.name, maxLength = 80)
+      ?: swatch.category.displayName
+    val safeCategory = swatch.category.wireValue.take(40)
+    val safeBaseHex = normalizeHexColor(swatch.baseColorHex)
+    val safeSecondaryHex = swatch.secondaryColorHex
+      ?.takeIf { HEX_COLOR_PATTERN.matches(it.trim()) }
+      ?.trim()
+      ?.lowercase(Locale.US)
+    val safeRoughness = if (swatch.roughness.isFinite()) swatch.roughness.coerceIn(0.0, 1.0) else 0.65
+    val safeMetalness = if (swatch.metalness.isFinite()) swatch.metalness.coerceIn(0.0, 1.0) else 0.0
+    val safeRepeatW = if (swatch.repeatWidthIn.isFinite() && swatch.repeatWidthIn > 0.0) {
+      swatch.repeatWidthIn.coerceIn(0.5, 600.0)
+    } else {
+      8.0
+    }
+    val safeRepeatH = if (swatch.repeatHeightIn.isFinite() && swatch.repeatHeightIn > 0.0) {
+      swatch.repeatHeightIn.coerceIn(0.5, 600.0)
+    } else {
+      8.0
+    }
+    val validatedPath = swatchStoragePath?.takeIf { isValidSwatchStoragePath(it, safeHouseId) }
+    val provenance = buildMap<String, Any> {
+      put("source", "android_arcore_sampler")
+      put("confidence", if (swatch.confidence.isFinite()) swatch.confidence.coerceIn(0.0, 1.0) else 0.8)
+      swatch.targetWallId?.let { put("targetWallId", it.name.lowercase(Locale.US)) }
+    }
+
+    return mapOf(
+      "name" to safeName,
+      "category" to safeCategory,
+      "baseColorHex" to safeBaseHex,
+      "secondaryColorHex" to safeSecondaryHex,
+      "roughness" to safeRoughness,
+      "metalness" to safeMetalness,
+      "repeatWidthIn" to safeRepeatW,
+      "repeatHeightIn" to safeRepeatH,
+      "swatchStoragePath" to validatedPath,
+      "provenance" to provenance,
+      "updatedByUid" to safeUid,
+      "updatedAt" to serverTimestamp,
+    )
   }
 
   fun parseHouseSummary(
@@ -561,6 +764,15 @@ class FirestoreHouseSyncRepository(
 ) : HouseSyncRepository {
 
   private val createdScanKeys: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+  private val createdMaterialKeys: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+  private fun getStorageOrNull(): FirebaseStorage? {
+    if (FirebaseApp.getApps(appContext).isEmpty()) {
+      runCatching { FirebaseApp.initializeApp(appContext) }
+    }
+    if (FirebaseApp.getApps(appContext).isEmpty()) return null
+    return runCatching { FirebaseStorage.getInstance() }.getOrNull()
+  }
 
   private fun getDbOrNull(): FirebaseFirestore? {
     if (FirebaseApp.getApps(appContext).isEmpty()) {
@@ -750,6 +962,85 @@ class FirestoreHouseSyncRepository(
         defaultFloorId = FirestoreHousePayloads.DEFAULT_FLOOR_ID,
       )
     }
+
+  override suspend fun uploadMaterialSwatch(
+    houseId: String,
+    role: HouseRole,
+    uid: String,
+    swatch: SampledMaterialSwatchDto,
+  ): Result<SampledMaterialSwatchDto> {
+    FirestoreHousePayloads.writeAccessError(role, "upload material swatches")
+      ?.let { return Result.failure(it) }
+    return runCatching {
+      val db = getDbOrNull() ?: error("Cloud Firestore is not initialized for this build.")
+      val safeHouseId = requireNotNull(DeepLinkContract.sanitizeIdentifier(houseId, 128)) {
+        "Invalid house id."
+      }
+      val safeSwatchId = FirestoreHousePayloads.sanitizeSwatchId(swatch.id)
+        ?: "swatch_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+
+      var storagePath: String? = swatch.swatchStoragePath?.takeIf {
+        FirestoreHousePayloads.isValidSwatchStoragePath(it, safeHouseId)
+      }
+
+      if (!swatch.inlineWebpBase64.isNullOrBlank()) {
+        val webpBytes = FirestoreHousePayloads.decodeAndValidateSwatchWebp(swatch.inlineWebpBase64)
+        val targetPath = FirestoreHousePayloads.buildSwatchStoragePath(safeHouseId, safeSwatchId)
+        val storage = getStorageOrNull()
+          ?: error("Firebase Storage is not initialized for this build.")
+        val metadata = StorageMetadata.Builder()
+          .setContentType("image/webp")
+          .build()
+        storage.reference.child(targetPath).putBytes(webpBytes, metadata).await()
+        storagePath = targetPath
+      }
+
+      val serverTs = FieldValue.serverTimestamp()
+      val createDoc = FirestoreHousePayloads.buildMaterialDoc(
+        houseId = safeHouseId,
+        uid = uid,
+        swatch = swatch,
+        swatchStoragePath = storagePath,
+        serverTimestamp = serverTs,
+      )
+      val updateDoc = FirestoreHousePayloads.buildMaterialUpdateDoc(
+        houseId = safeHouseId,
+        uid = uid,
+        swatch = swatch,
+        swatchStoragePath = storagePath,
+        serverTimestamp = serverTs,
+      )
+
+      val docRef = db.collection("houses")
+        .document(safeHouseId)
+        .collection("materials")
+        .document(safeSwatchId)
+      val matKey = "$safeHouseId/$safeSwatchId"
+      val existing = runCatching { docRef.get().await() }.getOrNull()
+
+      if ((existing != null && existing.exists()) || matKey in createdMaterialKeys) {
+        try {
+          docRef.update(updateDoc).await()
+        } catch (err: FirebaseFirestoreException) {
+          if (err.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+            docRef.set(createDoc).await()
+          } else {
+            throw err
+          }
+        }
+        createdMaterialKeys.add(matKey)
+      } else {
+        docRef.set(createDoc).await()
+        createdMaterialKeys.add(matKey)
+      }
+
+      swatch.copy(
+        id = safeSwatchId,
+        swatchStoragePath = storagePath,
+        inlineWebpBase64 = null,
+      )
+    }
+  }
 
   override suspend fun uploadScanBundle(
     uid: String,

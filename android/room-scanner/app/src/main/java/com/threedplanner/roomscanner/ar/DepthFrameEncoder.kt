@@ -1,6 +1,9 @@
 package com.threedplanner.roomscanner.ar
 
+import android.graphics.BitmapFactory
 import com.threedplanner.roomscanner.model.RoomPerimeterLimits
+import java.io.ByteArrayInputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import kotlin.math.asin
 import kotlin.math.atan2
@@ -372,6 +375,128 @@ object DepthFrameEncoder {
     val pitchRad = asin(forwardY.coerceIn(-1.0, 1.0))
     val rollRad = atan2(rightY, upY)
     return Math.toDegrees(pitchRad) to Math.toDegrees(rollRad)
+  }
+
+  /**
+   * Clamps ARCore ambient color-correction RGBA values into `[0.1, 4.0]` finite bounds
+   * suitable for `WallSolveMetadata.ambientColorCorrectionRgba`.
+   */
+  fun normalizeAmbientColorCorrection(
+    r: Float,
+    g: Float,
+    b: Float,
+    intensity: Float,
+  ): List<Double>? {
+    if (!r.isFinite() || !g.isFinite() || !b.isFinite() || !intensity.isFinite()) return null
+    if (r <= 0f && g <= 0f && b <= 0f) return null
+    return listOf(
+      r.toDouble().coerceIn(0.1, 4.0),
+      g.toDouble().coerceIn(0.1, 4.0),
+      b.toDouble().coerceIn(0.1, 4.0),
+      intensity.toDouble().coerceIn(0.1, 4.0),
+    )
+  }
+
+  /**
+   * Pure-JVM center-patch (`24×24 px`) sRGB median extractor over packed `0xAARRGGBB` pixels.
+   * Rejects clipped highlights (`> 252`) and deep black shadows (`< 12`) when unclipped pixels exist.
+   */
+  fun sampleCenterPatchMedianRgbFromPixels(
+    argbPixels: IntArray,
+    width: Int,
+    height: Int,
+    patchSize: Int = 24,
+  ): List<Int>? {
+    if (width <= 0 || height <= 0 || patchSize <= 0 || argbPixels.size < width * height) return null
+    val winW = min(patchSize, width)
+    val winH = min(patchSize, height)
+    val startX = (width - winW) / 2
+    val startY = (height - winH) / 2
+
+    val allR = ArrayList<Int>(winW * winH)
+    val allG = ArrayList<Int>(winW * winH)
+    val allB = ArrayList<Int>(winW * winH)
+    val validR = ArrayList<Int>(winW * winH)
+    val validG = ArrayList<Int>(winW * winH)
+    val validB = ArrayList<Int>(winW * winH)
+
+    for (y in startY until (startY + winH)) {
+      val rowOffset = y * width
+      for (x in startX until (startX + winW)) {
+        val px = argbPixels[rowOffset + x]
+        val r = (px ushr 16) and 0xFF
+        val g = (px ushr 8) and 0xFF
+        val b = px and 0xFF
+        allR.add(r)
+        allG.add(g)
+        allB.add(b)
+        val maxCh = max(r, max(g, b))
+        val minCh = min(r, min(g, b))
+        if (minCh >= 12 && maxCh <= 252) {
+          validR.add(r)
+          validG.add(g)
+          validB.add(b)
+        }
+      }
+    }
+    if (allR.isEmpty()) return null
+    val rs = if (validR.size >= 9) validR else allR
+    val gs = if (validG.size >= 9) validG else allG
+    val bs = if (validB.size >= 9) validB else allB
+    rs.sort()
+    gs.sort()
+    bs.sort()
+    return listOf(rs[rs.size / 2], gs[gs.size / 2], bs[bs.size / 2])
+  }
+
+  /**
+   * Decodes an in-memory JPEG frame and extracts the center `24×24 px` sRGB median `[r, g, b]`
+   * for 1-tap white-trim illuminant calibration. Uses Android `BitmapFactory` on device and
+   * falls back cleanly to JVM `ImageIO` during pure-JVM unit tests.
+   */
+  fun sampleWhiteTrimReferenceRgb(
+    jpegBytes: ByteArray,
+    patchSize: Int = 24,
+  ): List<Int>? {
+    if (jpegBytes.isEmpty() || patchSize <= 0) return null
+
+    // 1. Native Android hardware decode path
+    val androidResult = runCatching {
+      val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return@runCatching null
+      try {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return@runCatching null
+        val winW = min(patchSize, w)
+        val winH = min(patchSize, h)
+        val sx = (w - winW) / 2
+        val sy = (h - winH) / 2
+        val patchPixels = IntArray(winW * winH)
+        bmp.getPixels(patchPixels, 0, winW, sx, sy, winW, winH)
+        sampleCenterPatchMedianRgbFromPixels(patchPixels, winW, winH, patchSize)
+      } finally {
+        bmp.recycle()
+      }
+    }.getOrNull()
+    if (androidResult != null) return androidResult
+
+    // 2. Desktop JVM JUnit fallback via reflection (zero java.desktop compile dependency on Android)
+    return runCatching {
+      val imageIoClass = Class.forName("javax.imageio.ImageIO")
+      val readMethod = imageIoClass.getMethod("read", InputStream::class.java)
+      val buffered = readMethod.invoke(null, ByteArrayInputStream(jpegBytes)) ?: return@runCatching null
+      val bufClass = buffered.javaClass
+      val w = bufClass.getMethod("getWidth").invoke(buffered) as Int
+      val h = bufClass.getMethod("getHeight").invoke(buffered) as Int
+      val getRgb = bufClass.getMethod("getRGB", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+      val pixels = IntArray(w * h)
+      for (y in 0 until h) {
+        for (x in 0 until w) {
+          pixels[y * w + x] = getRgb.invoke(buffered, x, y) as Int
+        }
+      }
+      sampleCenterPatchMedianRgbFromPixels(pixels, w, h, patchSize)
+    }.getOrNull()
   }
 }
 

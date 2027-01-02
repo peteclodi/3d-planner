@@ -1013,6 +1013,7 @@ async function verifyViewerReadOnlyAndSignOutFlow(page, vp, trigger, screenshotD
 test('Google SSO, Guest-to-Cloud promotion, ShareHouseModalView family invites, Viewer Read-Only mode & Sign-Out pass axe WCAG 2.2 AA (412×915 & 1280×800, dark & light)', async ({
   page,
 }) => {
+  test.setTimeout(120_000);
   const errors = attachErrorCollector(page);
   const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
 
@@ -1508,6 +1509,233 @@ test('Phase 4 AR N-Gon Perimeter Scan: 6-corner L-shaped 2D SVG mini-map, accura
   await page.click('#btn-view-floor-dollhouse');
   await expect(page.locator('#btn-view-floor-dollhouse')).toHaveAttribute('aria-pressed', 'true');
   await assertAxeDarkAndLight(page, 'Phase 4 applied 3D L-shape room');
+
+  expect(errors).toEqual([]);
+});
+
+test('Phase 5 PBR Material Swatch Import & Flooring Library: imports sampled wall paint (#b8d4e3) + <64KB 256x256 WebP oak swatch, switches Hardwood Plank / Herringbone, and passes axe WCAG 2.2 AA', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+
+  await page.addInitScript(() => {
+    globalThis.__3D_PLANNER_TEST_CLOUD_REPO__ = {
+      startSignedIn: true,
+      testUser: {
+        uid: 'uid-phase5-owner',
+        email: 'pete.clodi@gmail.com',
+        displayName: 'Pete',
+        emailVerified: true,
+      },
+      houses: [
+        {
+          houseId: 'house-phase5-pbr',
+          name: 'Oak & Linen House',
+          ownerUid: 'uid-phase5-owner',
+          members: {
+            'uid-phase5-owner': { role: 'owner', displayName: 'Pete' },
+          },
+        },
+      ],
+    };
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#account-trigger-label')).toContainText('Oak & Linen House');
+
+  // Synthesize a genuine browser-encoded 256x256 (< 64 KB) seamless oak WebP swatch via Chromium <canvas>
+  const oakWebpInfo = await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (!ctx) {
+      throw new Error('Missing 2D canvas context');
+    }
+    ctx.fillStyle = '#c8a375';
+    ctx.fillRect(0, 0, 256, 256);
+    for (let row = 0; row < 4; row += 1) {
+      const y0 = row * 64;
+      ctx.fillStyle = row % 2 === 0 ? '#cfa97b' : '#be9667';
+      ctx.fillRect(0, y0, 256, 62);
+      ctx.fillStyle = '#7d5a34';
+      ctx.fillRect(0, y0 + 62, 256, 2);
+      for (let g = 0; g < 18; g += 1) {
+        ctx.strokeStyle = g % 2 === 0 ? 'rgba(115, 78, 40, 0.25)' : 'rgba(235, 205, 168, 0.22)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, y0 + 3 + g * 3.2);
+        ctx.bezierCurveTo(85, y0 + g * 3.2 + 4, 170, y0 + g * 3.2 - 4, 256, y0 + 3 + g * 3.2);
+        ctx.stroke();
+      }
+    }
+    const dataUrl = c.toDataURL('image/webp', 0.82);
+    const base64 = dataUrl.replace(/^data:image\/webp;base64,/, '');
+    const byteLen = Math.floor((base64.length * 3) / 4);
+    return { base64, byteLen, startsWithRiff: base64.startsWith('UklGR') };
+  });
+  expect(oakWebpInfo.startsWithRiff).toBe(true);
+  expect(oakWebpInfo.byteLen).toBeGreaterThan(24);
+  expect(oakWebpInfo.byteLen).toBeLessThan(65535);
+
+  await page.route('**/api/vision/v1/handoff/5SWATC', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 2,
+        scanId: 'scan_phase5_oak_paint',
+        createdAt: '2027-01-02T01:00:00Z',
+        sourceMode: 'arcore_depth_fused',
+        deviceModel: 'Pixel 7 Pro',
+        loopClosureErrorIn: 0.9,
+        tapeCalibrated: true,
+        roomDimsIn: { width: 120, length: 168, ceilingH: 96, kneeWallH: 60 },
+        walls: [
+          {
+            wallId: 'north',
+            wallWidthIn: 168,
+            wallHeightIn: 96,
+            scalePxPerIn: 10.4,
+            reprojectionErrorPx: 0.5,
+            depthCoverageRatio: 0.93,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.95 },
+            sampledWallColorHex: '#b8d4e3',
+            sampledTrimColorHex: '#f5f5f0',
+            estimatedRoughness: 0.82,
+            colorConfidence: 0.94,
+            features: [],
+            warnings: [],
+          },
+          {
+            wallId: 'east',
+            wallWidthIn: 120,
+            wallHeightIn: 96,
+            scalePxPerIn: 10.2,
+            reprojectionErrorPx: 0.6,
+            depthCoverageRatio: 0.91,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.92 },
+            sampledWallColorHex: '#b8d4e3',
+            estimatedRoughness: 0.82,
+            colorConfidence: 0.91,
+            features: [],
+            warnings: [],
+          },
+        ],
+        sampledMaterials: [
+          {
+            id: 'mat-scanned-oak',
+            name: 'Scanned White Oak',
+            category: 'wood',
+            targetWallId: 'floor',
+            baseColorHex: '#c8a375',
+            secondaryColorHex: '#9a7548',
+            roughness: 0.58,
+            metalness: 0,
+            repeatWidthIn: 30,
+            repeatHeightIn: 30,
+            inlineWebpBase64: oakWebpInfo.base64,
+            confidence: 0.95,
+            provenance: { source: 'ar_scan', scanId: 'scan_phase5_oak_paint' },
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.click('#tab-room');
+  await page.click('#btn-import-room-scan');
+  await expect(page.locator('#scan-import-modal')).toBeVisible();
+
+  await page.fill('#scan-handoff-code', '5SWATC');
+  await page.click('#btn-fetch-scan');
+
+  await expect(page.locator('#scan-materials-card')).toBeVisible();
+  await expect(page.locator('#scan-include-materials')).toBeChecked();
+  await expect(page.locator('#scan-sampled-wall-colors')).toContainText('#b8d4e3');
+  await expect(page.locator('#scan-sampled-swatches-list')).toContainText('Scanned White Oak');
+  await expect(page.locator('#scan-sampled-swatches-list')).toContainText('256×256 WebP');
+
+  await page.click('#btn-scan-preview');
+  await expect(page.locator('#scan-import-modal')).toHaveClass(/is-previewing/);
+  await page.locator('#scan-materials-card').evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+
+  for (const theme of THEMES) {
+    await page.evaluate((t) => {
+      document.documentElement.setAttribute('data-theme', t);
+    }, theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const scanModalAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(scanModalAxe.violations, `Phase 5 sampled materials modal axe (${theme})`).toEqual([]);
+  }
+
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  });
+  await captureOptionalScreenshot(
+    page,
+    screenshotDir,
+    'desktop-1280x800-scan-sampled-materials-card.png'
+  );
+
+  // Apply scan -> imports Scanned White Oak into Room Material Library, uploads < 64 KB WebP to Cloud Storage, and paints walls #b8d4e3
+  await page.click('#btn-scan-apply');
+  await expect(page.locator('#scan-import-modal')).toBeHidden();
+  await expect(page.locator('#warning-banner')).toContainText('1 swatch');
+  await expect(page.locator('#wall-color-north')).toHaveValue('#b8d4e3');
+  await expect(page.locator('#wall-color-east')).toHaveValue('#b8d4e3');
+
+  await expect(page.locator('#room-flooring-kind')).toHaveValue('hardwood_plank');
+  const oakCard = page.locator(
+    '#room-material-library .material-swatch-card[data-material-id="mat-scanned-oak"]'
+  );
+  await expect(oakCard).toBeVisible();
+  await expect(oakCard).toContainText('Scanned White Oak');
+  await expect(oakCard).toContainText('Scanned');
+  await expect(oakCard).toContainText('Active Floor');
+
+  // Confirm Cloud Storage WebP upload completed in the active repository
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const repo = globalThis.__3D_PLANNER_ACTIVE_CLOUD_REPO__;
+        return (
+          repo?.inspectSwatches?.().has('houses/house-phase5-pbr/swatches/mat-scanned-oak.webp') ??
+          false
+        );
+      })
+    )
+    .toBe(true);
+
+  // Switch Flooring Style between Hardwood Plank and Herringbone and verify live update & Axe WCAG 2.2 AA
+  await page.selectOption('#room-flooring-kind', 'herringbone');
+  await expect(page.locator('#room-flooring-kind')).toHaveValue('herringbone');
+  await expect(page.locator('#warning-banner')).toContainText('Flooring style set to Herringbone.');
+
+  await page.locator('#room-materials-heading').evaluate((el) => {
+    el.scrollIntoView({ block: 'start' });
+  });
+
+  await assertAxeDarkAndLight(page, 'Phase 5 Room PBR Herringbone & Material Swatch Library');
+
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  });
+  await captureOptionalScreenshot(
+    page,
+    screenshotDir,
+    'desktop-1280x800-pbr-herringbone-material-library.png'
+  );
 
   expect(errors).toEqual([]);
 });

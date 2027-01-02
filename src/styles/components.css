@@ -2082,6 +2082,118 @@
   font-weight: 600;
 }
 
+.material-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.material-library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.material-swatch-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.625rem;
+  border-radius: var(--radius-md);
+}
+
+.material-swatch-card.is-active-floor {
+  border-color: var(--color-accent-border);
+}
+
+.material-swatch-top {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.material-swatch-canvas,
+.scan-swatch-canvas {
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  forced-color-adjust: none;
+}
+
+.material-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1875rem;
+  min-inline-size: 0;
+  flex: 1;
+}
+
+.material-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.material-card-name {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--color-text-strong);
+}
+
+.material-card-specs {
+  font-size: 0.6875rem;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.material-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.scan-color-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4375rem 0.625rem;
+  border-radius: var(--radius-md);
+}
+
+.scan-color-chip-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-color-swatch-dot {
+  display: inline-block;
+  inline-size: 1rem;
+  block-size: 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  forced-color-adjust: none;
+  flex-shrink: 0;
+}
+
+.scan-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5rem 0.625rem;
+  border-radius: var(--radius-md);
+}
+
 @media (width <= 640px) {
   .account-popover {
     top: var(--account-popover-top, max(5.75rem, calc(5.25rem + env(safe-area-inset-top))));

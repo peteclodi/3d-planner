@@ -4,7 +4,14 @@
  * Zero DOM, Three.js, or Firebase SDK dependencies.
  */
 
-import { CeilingMode, DoorHinge, ScanFeatureKind, ScanSourceMode, WallId } from './enums.js';
+import {
+  CeilingMode,
+  DoorHinge,
+  MaterialCategory,
+  ScanFeatureKind,
+  ScanSourceMode,
+  WallId,
+} from './enums.js';
 import { clamp } from './geometryMath.js';
 import {
   isOrthogonalPolygon,
@@ -12,7 +19,13 @@ import {
   roomV2ToLegacyRoomConfig,
   sanitizeCeilingProfile,
 } from './houseModel.js';
-import { clampRoomConfigValue, createRoomConfig } from './roomConfig.js';
+import {
+  createMaterialSpec,
+  normalizeHexColor,
+  resolveFlooringKindForMaterial,
+  validateInlineWebpBase64,
+} from './materialModel.js';
+import { clampRoomConfigValue, createRoomConfig, wallColorKeyFor } from './roomConfig.js';
 import {
   clampItemToPolygonRoom,
   computePolygonBounds,
@@ -27,6 +40,7 @@ export const ROOM_SCAN_SCHEMA_VERSION_V2 = 2;
 export const MAX_SCAN_JSON_BYTES = 256 * 1024;
 export const MAX_SCAN_FEATURES_PER_WALL = 64;
 export const MAX_SCAN_WALLS = 16;
+export const MAX_SCAN_SAMPLED_MATERIALS = 16;
 export const MIN_SCAN_POLYGON_VERTICES = 3;
 export const MAX_SCAN_POLYGON_VERTICES = 16;
 export const MIN_SCAN_POLYGON_AREA_SQ_IN = 144; // 1 sq ft
@@ -82,6 +96,17 @@ const VALID_HINGES = new Set(Object.values(DoorHinge));
  * @property {SolvedBaseboard | null} baseboard
  * @property {SolvedWallFeature[]} features
  * @property {string[]} warnings
+ * @property {string | null} sampledWallColorHex
+ * @property {string | null} sampledTrimColorHex
+ * @property {number | null} estimatedRoughness
+ * @property {number | null} colorConfidence
+ */
+
+/**
+ * @typedef {import('./materialModel.js').MaterialSpec & {
+ *   targetWallId: string | null,
+ *   inlineWebpBase64: string | null,
+ * }} SampledScanMaterial
  */
 
 /**
@@ -105,6 +130,7 @@ const VALID_HINGES = new Set(Object.values(DoorHinge));
  * @property {number | null} loopClosureErrorIn
  * @property {boolean} tapeCalibrated
  * @property {SolvedWallScan[]} walls
+ * @property {SampledScanMaterial[]} sampledMaterials
  */
 
 /**
@@ -343,6 +369,66 @@ function sanitizeWallFeature(raw, index, wallWidthIn, wallHeightIn) {
 }
 
 /**
+ * Sanitizes an optional bounded unit-interval number (`0..1`), returning `null` when absent/invalid.
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
+function sanitizeOptionalUnitFloat(raw) {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(num)) {
+    return null;
+  }
+  return Math.round(clamp(num, 0, 1) * 100) / 100;
+}
+
+/**
+ * Sanitizes an optional `#rrggbb` hex color string, returning `null` when absent/invalid.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function sanitizeOptionalHexColor(raw) {
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return null;
+  }
+  const normalized = normalizeHexColor(raw, '');
+  return normalized.length > 0 ? normalized : null;
+}
+
+/**
+ * Sanitizes an optional scan-sampled materials list (capped at `MAX_SCAN_SAMPLED_MATERIALS = 16`).
+ * Validates inline WebP swatches (`< 64 KB`, RIFF/WEBP magic bytes) and target wall IDs.
+ * @param {unknown} rawMaterials
+ * @returns {SampledScanMaterial[]}
+ */
+function sanitizeSampledMaterials(rawMaterials) {
+  if (!Array.isArray(rawMaterials)) {
+    return [];
+  }
+  /** @type {SampledScanMaterial[]} */
+  const out = [];
+  for (const entry of rawMaterials.slice(0, MAX_SCAN_SAMPLED_MATERIALS)) {
+    if (!isPlainObject(entry)) {
+      continue;
+    }
+    const spec = createMaterialSpec(entry);
+    const rawTarget = typeof entry.targetWallId === 'string' ? entry.targetWallId.trim() : '';
+    const parsedWall = sanitizeScanWallId(rawTarget);
+    const targetWallId =
+      rawTarget === 'floor' ? 'floor' : parsedWall ? parsedWall.segmentWallId : null;
+    const inlineWebpBase64 = validateInlineWebpBase64(entry.inlineWebpBase64);
+    out.push({
+      ...spec,
+      targetWallId,
+      inlineWebpBase64,
+    });
+  }
+  return out;
+}
+
+/**
  * Validates and clamps a single solved wall payload.
  * @param {unknown} raw
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
@@ -396,6 +482,10 @@ export function validateAndClampWallScan(raw, roomConfig) {
     baseboard: sanitizeBaseboard(raw.baseboard),
     features,
     warnings,
+    sampledWallColorHex: sanitizeOptionalHexColor(raw.sampledWallColorHex),
+    sampledTrimColorHex: sanitizeOptionalHexColor(raw.sampledTrimColorHex),
+    estimatedRoughness: sanitizeOptionalUnitFloat(raw.estimatedRoughness),
+    colorConfidence: sanitizeOptionalUnitFloat(raw.colorConfidence),
   };
 }
 
@@ -634,6 +724,7 @@ export function validateAndClampRoomScan(raw, roomConfig) {
     loopClosureErrorIn: sanitizeLoopClosureError(raw.loopClosureErrorIn),
     tapeCalibrated: typeof raw.tapeCalibrated === 'boolean' ? raw.tapeCalibrated : false,
     walls,
+    sampledMaterials: sanitizeSampledMaterials(raw.sampledMaterials),
   };
 }
 
@@ -770,18 +861,20 @@ export function mapWallFeatureToRoomPatch(feature, wallId, roomConfig) {
 
 /**
  * Builds a complete RoomConfig patch from a validated RoomScanBundle and optional
- * set of selected feature IDs.
+ * set of selected feature IDs and color/material adoption toggle.
  * @param {RoomScanBundle} bundle
  * @param {import('./roomConfig.js').RoomConfig} currentRoomConfig
  * @param {Set<string> | null} [selectedFeatureIds=null]
  * @param {boolean} [includePerimeter=true]
+ * @param {boolean} [includeColorsAndMaterials=true]
  * @returns {Record<string, number | string>}
  */
 export function buildRoomPatchFromScan(
   bundle,
   currentRoomConfig,
   selectedFeatureIds = null,
-  includePerimeter = true
+  includePerimeter = true,
+  includeColorsAndMaterials = true
 ) {
   /** @type {Record<string, number | string>} */
   const patch = {};
@@ -797,6 +890,15 @@ export function buildRoomPatchFromScan(
   // Apply south wall glass block -> closet -> bookcase in order so gaps stay consistent
   const workingConfig = { ...currentRoomConfig, ...patch };
   for (const wall of bundle.walls) {
+    if (
+      includeColorsAndMaterials &&
+      wall.sampledWallColorHex &&
+      VALID_CARDINAL_WALL_IDS.has(
+        /** @type {import('./enums.js').WallIdValue} */ (wall.segmentWallId)
+      )
+    ) {
+      patch[wallColorKeyFor(wall.wallId)] = wall.sampledWallColorHex;
+    }
     const ordered = [...wall.features].sort((a, b) => a.offsetIn - b.offsetIn);
     for (const feature of ordered) {
       if (selectedFeatureIds && !selectedFeatureIds.has(feature.id)) {
@@ -811,74 +913,204 @@ export function buildRoomPatchFromScan(
 }
 
 /**
+ * Checks whether a material category applies to room floors.
+ * @param {import('./enums.js').MaterialCategoryValue} category
+ * @returns {boolean}
+ */
+function isFloorMaterialCategory(category) {
+  return (
+    category === MaterialCategory.CARPET ||
+    category === MaterialCategory.WOOD ||
+    category === MaterialCategory.TILE
+  );
+}
+
+/**
+ * Applies one sampled material onto matching `wallSegments` or returns an updated `floorFinish`.
+ * @param {SampledScanMaterial} mat
+ * @param {import('./houseModel.js').WallSegmentModel[]} wallSegments
+ * @param {Record<string, number | string>} legacyRoomPatch
+ * @param {import('./houseModel.js').FloorFinishModel | null} currentFloorFinish
+ * @returns {import('./houseModel.js').FloorFinishModel | null}
+ */
+function applySingleSampledMaterial(mat, wallSegments, legacyRoomPatch, currentFloorFinish) {
+  if (mat.targetWallId && mat.targetWallId !== 'floor') {
+    for (const seg of wallSegments) {
+      if (seg.wallId === mat.targetWallId) {
+        seg.materialId = mat.id;
+        seg.materialRef = mat.id;
+        seg.finishColor = mat.baseColorHex;
+      }
+    }
+    if (
+      VALID_CARDINAL_WALL_IDS.has(
+        /** @type {import('./enums.js').WallIdValue} */ (mat.targetWallId)
+      )
+    ) {
+      legacyRoomPatch[
+        wallColorKeyFor(/** @type {import('./enums.js').WallIdValue} */ (mat.targetWallId))
+      ] = mat.baseColorHex;
+    }
+    return currentFloorFinish;
+  }
+
+  if (mat.targetWallId === 'floor' || isFloorMaterialCategory(mat.category)) {
+    const flooringKind = resolveFlooringKindForMaterial(mat.category, mat.flooringKind);
+    return {
+      materialId: mat.id,
+      materialRef: mat.id,
+      baseColorHex: mat.baseColorHex,
+      roughness: mat.roughness,
+      ...(flooringKind ? { flooringKind } : {}),
+    };
+  }
+  return currentFloorFinish;
+}
+
+/**
+ * Applies sampled wall colors and selected `sampledMaterials` onto `wallSegments`, `floorFinish`,
+ * and `legacyRoomPatch` for `applyScanBundleToRoomV2`.
+ * @param {RoomScanBundle} bundle
+ * @param {import('./houseModel.js').WallSegmentModel[]} wallSegments
+ * @param {import('./houseModel.js').FloorFinishModel | null} currentFloorFinish
+ * @param {Record<string, number | string>} legacyRoomPatch
+ * @param {ReadonlySet<string> | null} selectedMaterialIds
+ * @returns {import('./houseModel.js').FloorFinishModel | null}
+ */
+function applySampledMaterialsToRoom(
+  bundle,
+  wallSegments,
+  currentFloorFinish,
+  legacyRoomPatch,
+  selectedMaterialIds
+) {
+  for (const wall of bundle.walls) {
+    if (!wall.sampledWallColorHex) {
+      continue;
+    }
+    for (const seg of wallSegments) {
+      if (seg.wallId === wall.segmentWallId || seg.wallId === wall.wallId) {
+        seg.finishColor = wall.sampledWallColorHex;
+      }
+    }
+  }
+
+  let nextFloorFinish = currentFloorFinish ? { ...currentFloorFinish } : null;
+  for (const mat of bundle.sampledMaterials ?? []) {
+    if (selectedMaterialIds && !selectedMaterialIds.has(mat.id)) {
+      continue;
+    }
+    nextFloorFinish = applySingleSampledMaterial(
+      mat,
+      wallSegments,
+      legacyRoomPatch,
+      nextFloorFinish
+    );
+  }
+  return nextFloorFinish;
+}
+
+/**
+ * Computes updated perimeter vertices, wall segments, and ceiling profile from a scan bundle.
+ * @param {RoomScanBundle} bundle
+ * @param {import('./houseModel.js').RoomModelV2} currentRoomV2
+ * @returns {{
+ *   vertices: Vertex2D[],
+ *   isOrthogonalLocked: boolean,
+ *   wallSegments: import('./houseModel.js').WallSegmentModel[],
+ *   ceilingProfile: import('./houseModel.js').CeilingProfile,
+ * }}
+ */
+function resolvePerimeterFromScan(bundle, currentRoomV2) {
+  const hasPolygon = Boolean(bundle.perimeterVerticesIn && bundle.perimeterVerticesIn.length >= 3);
+  const vertices = hasPolygon
+    ? /** @type {Vertex2D[]} */ (bundle.perimeterVerticesIn).map((v) => ({
+        xIn: v.xIn,
+        zIn: v.zIn,
+      }))
+    : rectPerimeterVertices(bundle.rawBoundsIn.width, bundle.rawBoundsIn.length);
+  const isOrthogonalLocked = hasPolygon ? isOrthogonalPolygon(vertices) : true;
+  const wallSegments =
+    hasPolygon || currentRoomV2.wallSegments.length !== 4
+      ? rebuildNGonWallSegments(vertices, currentRoomV2.wallSegments)
+      : currentRoomV2.wallSegments.map((seg) => ({ ...seg }));
+
+  const ceilingHIn = bundle.rawBoundsIn.ceilingH;
+  const hasSlope =
+    bundle.rawBoundsIn.kneeWallH !== null && bundle.rawBoundsIn.kneeWallH < ceilingHIn;
+  const ceilingProfile = sanitizeCeilingProfile(
+    {
+      mode: hasSlope ? CeilingMode.KNEE_WALL_SLOPE : CeilingMode.FLAT,
+      ceilingHIn,
+      kneeWallHIn: hasSlope ? bundle.rawBoundsIn.kneeWallH : ceilingHIn,
+      slopeRunIn: hasSlope ? currentRoomV2.ceilingProfile.slopeRunIn || 54 : 0,
+      slopeWallId: hasSlope ? (currentRoomV2.ceilingProfile.slopeWallId ?? WallId.SOUTH) : null,
+    },
+    currentRoomV2.ceilingProfile
+  );
+  return { vertices, isOrthogonalLocked, wallSegments, ceilingProfile };
+}
+
+/**
  * Applies a validated v1 or v2 `RoomScanBundle` onto an existing `RoomModelV2`:
  * - Updates `perimeter.vertices` to `bundle.perimeterVerticesIn` when present (or updates
  *   rectangular bounds from `bundle.rawBoundsIn` when `includePerimeter` is `true`).
  * - Rebuilds `wallSegments` to match N-gon edges (`wall-0..wall-(N-1)`) while preserving wall
  *   finish colors/materials/flags.
  * - Updates `ceilingProfile` (`ceilingHIn`, `kneeWallHIn`, `mode`).
+ * - Optionally maps sampled wall colors & `sampledMaterials` onto `wallSegments[].materialRef`,
+ *   `floorFinish`, and `legacyRoomPatch` when `includeColorsAndMaterials` is `true`.
  * - Clamps all existing furniture items safely inside the updated polygon via `clampItemToPolygonRoom`.
  * - Returns `{ nextRoomV2, legacyRoomPatch }`.
  * @param {RoomScanBundle} bundle
  * @param {import('./houseModel.js').RoomModelV2} currentRoomV2
  * @param {Set<string> | null} [selectedFeatureIds=null]
  * @param {boolean} [includePerimeter=true]
+ * @param {boolean} [includeColorsAndMaterials=true]
+ * @param {ReadonlySet<string> | null} [selectedMaterialIds=null]
  * @returns {{ nextRoomV2: import('./houseModel.js').RoomModelV2, legacyRoomPatch: Record<string, number | string> }}
  */
 export function applyScanBundleToRoomV2(
   bundle,
   currentRoomV2,
   selectedFeatureIds = null,
-  includePerimeter = true
+  includePerimeter = true,
+  includeColorsAndMaterials = true,
+  selectedMaterialIds = null
 ) {
   const baseLegacyConfig = roomV2ToLegacyRoomConfig(currentRoomV2);
   const legacyRoomPatch = buildRoomPatchFromScan(
     bundle,
     baseLegacyConfig,
     selectedFeatureIds,
-    includePerimeter
+    includePerimeter,
+    includeColorsAndMaterials
   );
+
+  const geom = includePerimeter
+    ? resolvePerimeterFromScan(bundle, currentRoomV2)
+    : {
+        vertices: currentRoomV2.perimeter.vertices.map((v) => ({ xIn: v.xIn, zIn: v.zIn })),
+        isOrthogonalLocked: currentRoomV2.perimeter.isOrthogonalLocked,
+        wallSegments: currentRoomV2.wallSegments.map((seg) => ({ ...seg })),
+        ceilingProfile: { ...currentRoomV2.ceilingProfile },
+      };
+
+  const nextFloorFinish = includeColorsAndMaterials
+    ? applySampledMaterialsToRoom(
+        bundle,
+        geom.wallSegments,
+        currentRoomV2.floorFinish,
+        legacyRoomPatch,
+        selectedMaterialIds
+      )
+    : currentRoomV2.floorFinish
+      ? { ...currentRoomV2.floorFinish }
+      : null;
+
   const nextLegacyConfig = createRoomConfig({ ...baseLegacyConfig, ...legacyRoomPatch });
-
-  let nextVertices = currentRoomV2.perimeter.vertices.map((v) => ({ xIn: v.xIn, zIn: v.zIn }));
-  let nextOrthogonal = currentRoomV2.perimeter.isOrthogonalLocked;
-  let nextWallSegments = currentRoomV2.wallSegments.map((seg) => ({ ...seg }));
-  let nextCeilingProfile = { ...currentRoomV2.ceilingProfile };
-
-  if (includePerimeter) {
-    if (bundle.perimeterVerticesIn && bundle.perimeterVerticesIn.length >= 3) {
-      nextVertices = bundle.perimeterVerticesIn.map((v) => ({ xIn: v.xIn, zIn: v.zIn }));
-      nextOrthogonal = isOrthogonalPolygon(nextVertices);
-      nextWallSegments = rebuildNGonWallSegments(nextVertices, currentRoomV2.wallSegments);
-    } else {
-      nextVertices = rectPerimeterVertices(bundle.rawBoundsIn.width, bundle.rawBoundsIn.length);
-      nextOrthogonal = true;
-      if (nextWallSegments.length !== 4) {
-        nextWallSegments = rebuildNGonWallSegments(nextVertices, currentRoomV2.wallSegments);
-      }
-    }
-
-    const ceilingHIn = bundle.rawBoundsIn.ceilingH;
-    const hasSlope =
-      bundle.rawBoundsIn.kneeWallH !== null && bundle.rawBoundsIn.kneeWallH < ceilingHIn;
-    nextCeilingProfile = sanitizeCeilingProfile(
-      {
-        mode: hasSlope ? CeilingMode.KNEE_WALL_SLOPE : CeilingMode.FLAT,
-        ceilingHIn,
-        kneeWallHIn: hasSlope ? bundle.rawBoundsIn.kneeWallH : ceilingHIn,
-        slopeRunIn: hasSlope
-          ? currentRoomV2.ceilingProfile.slopeRunIn > 0
-            ? currentRoomV2.ceilingProfile.slopeRunIn
-            : 54
-          : 0,
-        slopeWallId: hasSlope ? (currentRoomV2.ceilingProfile.slopeWallId ?? WallId.SOUTH) : null,
-      },
-      currentRoomV2.ceilingProfile
-    );
-  }
-
   const clampedFurniture = currentRoomV2.furniture.map((item) => {
-    const pos = clampItemToPolygonRoom(item, nextVertices);
+    const pos = clampItemToPolygonRoom(item, geom.vertices);
     return {
       ...item,
       ...(item.drawerConfig ? { drawerConfig: { ...item.drawerConfig } } : {}),
@@ -891,11 +1123,12 @@ export function applyScanBundleToRoomV2(
     nextRoomV2: {
       ...currentRoomV2,
       perimeter: {
-        vertices: nextVertices,
-        isOrthogonalLocked: nextOrthogonal,
+        vertices: geom.vertices,
+        isOrthogonalLocked: geom.isOrthogonalLocked,
       },
-      ceilingProfile: nextCeilingProfile,
-      wallSegments: nextWallSegments,
+      ceilingProfile: geom.ceilingProfile,
+      wallSegments: geom.wallSegments,
+      floorFinish: nextFloorFinish,
       furniture: clampedFurniture,
       legacyRoomConfig: nextLegacyConfig,
     },

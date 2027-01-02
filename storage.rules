@@ -1,0 +1,40 @@
+rules_version = '2';
+
+// Cross-service Cloud Storage Security Rules for 3D Planner (three-d-planner-c9d93).
+// Strictly restricts storage to <= 64 KB 256x256 de-lit seamless WebP surface grain swatches
+// under houses/{houseId}/swatches/{swatchFile} — zero room photos permitted.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function hasHouseRole(houseId, allowedRoles) {
+      return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/houses/$(houseId)) &&
+        'members' in firestore.get(/databases/(default)/documents/houses/$(houseId)).data &&
+        request.auth.uid in firestore.get(/databases/(default)/documents/houses/$(houseId)).data.members &&
+        firestore.get(/databases/(default)/documents/houses/$(houseId)).data.members[request.auth.uid].role in allowedRoles;
+    }
+
+    match /houses/{houseId}/swatches/{swatchFile} {
+      // All 3 household roles (owner, editor, viewer) can read sampled swatches in 3D.
+      allow get: if swatchFile.matches('^[A-Za-z0-9_-]{1,96}\\.webp$') &&
+        hasHouseRole(houseId, ['owner', 'editor', 'viewer']);
+      allow list: if false;
+
+      // Only owner and editor may upload/overwrite <= 64 KB WebP swatches; viewer is strictly read-only.
+      allow create, update: if swatchFile.matches('^[A-Za-z0-9_-]{1,96}\\.webp$') &&
+        hasHouseRole(houseId, ['owner', 'editor']) &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size < 65536 &&
+        request.resource.contentType == 'image/webp' &&
+        (request.resource.metadata == null || request.resource.metadata.size() <= 8);
+
+      allow delete: if swatchFile.matches('^[A-Za-z0-9_-]{1,96}\\.webp$') &&
+        hasHouseRole(houseId, ['owner', 'editor']);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

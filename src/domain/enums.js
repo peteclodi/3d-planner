@@ -57,6 +57,7 @@ export const StoreEvent = Object.freeze({
   READ_ONLY_CHANGED: 'read_only_changed',
   HOUSE_CHANGED: 'house_changed',
   COMMENTS_CHANGED: 'comments_changed',
+  MATERIALS_CHANGED: 'materials_changed',
 });
 
 export const StatusTone = Object.freeze({
@@ -210,6 +211,23 @@ export const CommentStatus = Object.freeze({
   RESOLVED: 'resolved',
 });
 
+export const MaterialCategory = Object.freeze({
+  WALL_PAINT: 'wall_paint',
+  WOOD: 'wood',
+  CARPET: 'carpet',
+  TILE: 'tile',
+  UPHOLSTERY: 'upholstery',
+  TRIM: 'trim',
+});
+
+export const FlooringKind = Object.freeze({
+  CARPET: 'carpet',
+  HARDWOOD_PLANK: 'hardwood_plank',
+  HERRINGBONE: 'herringbone',
+  TILE: 'tile',
+  VINYL: 'vinyl',
+});
+
 /** @typedef {typeof FurnitureType[keyof typeof FurnitureType]} FurnitureTypeValue */
 /** @typedef {typeof CameraPreset[keyof typeof CameraPreset]} CameraPresetValue */
 /** @typedef {typeof SidebarTab[keyof typeof SidebarTab]} SidebarTabValue */
@@ -237,3 +255,5 @@ export const CommentStatus = Object.freeze({
 /** @typedef {typeof HouseViewMode[keyof typeof HouseViewMode]} HouseViewModeValue */
 /** @typedef {typeof CommentTargetKind[keyof typeof CommentTargetKind]} CommentTargetKindValue */
 /** @typedef {typeof CommentStatus[keyof typeof CommentStatus]} CommentStatusValue */
+/** @typedef {typeof MaterialCategory[keyof typeof MaterialCategory]} MaterialCategoryValue */
+/** @typedef {typeof FlooringKind[keyof typeof FlooringKind]} FlooringKindValue */

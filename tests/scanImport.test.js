@@ -4,7 +4,9 @@ import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
 import {
   CeilingMode,
   DoorHinge,
+  FlooringKind,
   FurnitureType,
+  MaterialCategory,
   RoomType,
   ScanFeatureKind,
   ScanSourceMode,
@@ -527,5 +529,92 @@ describe('Phase 4 N-gon perimeterVerticesIn scan validation & RoomModelV2 mappin
     const clampedDesk = nextRoomV2.furniture.find((i) => i.type === FurnitureType.DESK);
     expect(clampedDesk).toBeDefined();
     expect((clampedDesk?.x ?? 999) <= 90 || (clampedDesk?.z ?? 999) <= 90).toBe(true);
+  });
+
+  it('sanitizes sampled wall colors, WebP swatches, and maps accepted materials onto RoomModelV2 & legacyRoomPatch', () => {
+    const webpBytes = new Uint8Array(24);
+    webpBytes.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+    webpBytes.set([0x57, 0x45, 0x42, 0x50], 8); // WEBP
+    const validWebpBase64 = Buffer.from(webpBytes).toString('base64');
+    const invalidBytesBase64 = Buffer.from('not-a-webp-header-payload').toString('base64');
+
+    const baseRoomV2 = createRoomFromPreset(RoomType.BEDROOM, {
+      id: 'room-1',
+      floorId: 'floor-1',
+    });
+
+    const bundle = validateAndClampRoomScan(
+      {
+        schemaVersion: 2,
+        scanId: 'scan_colors_01',
+        roomDimsIn: { width: 112, length: 170, ceilingH: 96, kneeWallH: 60 },
+        walls: [
+          {
+            wallId: WallId.NORTH,
+            wallWidthIn: 170,
+            wallHeightIn: 96,
+            sampledWallColorHex: '#DCE7DF',
+            sampledTrimColorHex: '#F9FAFB',
+            estimatedRoughness: 0.84,
+            colorConfidence: 0.92,
+            features: [],
+          },
+          {
+            wallId: WallId.EAST,
+            wallWidthIn: 112,
+            wallHeightIn: 96,
+            sampledWallColorHex: '#8FB7D1',
+            estimatedRoughness: 0.8,
+            colorConfidence: 0.88,
+            features: [],
+          },
+        ],
+        sampledMaterials: [
+          {
+            id: 'mat-scanned-north',
+            name: 'Sampled Sage Wall',
+            category: MaterialCategory.WALL_PAINT,
+            baseColorHex: '#dce7df',
+            roughness: 0.84,
+            targetWallId: WallId.NORTH,
+            inlineWebpBase64: validWebpBase64,
+          },
+          {
+            id: 'mat-scanned-carpet',
+            name: 'Sampled Warm Carpet',
+            category: MaterialCategory.CARPET,
+            baseColorHex: '#d5c9b8',
+            roughness: 0.93,
+            targetWallId: 'floor',
+            inlineWebpBase64: invalidBytesBase64, // rejected safely to null
+          },
+        ],
+      },
+      baseRoomV2.legacyRoomConfig
+    );
+
+    expect(bundle.walls[0].sampledWallColorHex).toBe('#dce7df');
+    expect(bundle.walls[0].sampledTrimColorHex).toBe('#f9fafb');
+    expect(bundle.walls[0].estimatedRoughness).toBe(0.84);
+    expect(bundle.walls[0].colorConfidence).toBe(0.92);
+    expect(bundle.sampledMaterials).toHaveLength(2);
+    expect(bundle.sampledMaterials[0].inlineWebpBase64).toBe(validWebpBase64);
+    expect(bundle.sampledMaterials[1].inlineWebpBase64).toBeNull();
+
+    const { nextRoomV2, legacyRoomPatch } = applyScanBundleToRoomV2(bundle, baseRoomV2);
+    expect(legacyRoomPatch.northWallColor).toBe('#dce7df');
+    expect(legacyRoomPatch.eastWallColor).toBe('#8fb7d1');
+
+    const northSeg = nextRoomV2.wallSegments.find((s) => s.wallId === WallId.NORTH);
+    expect(northSeg?.materialRef).toBe('mat-scanned-north');
+    expect(northSeg?.finishColor).toBe('#dce7df');
+    expect(nextRoomV2.floorFinish?.materialRef).toBe('mat-scanned-carpet');
+    expect(nextRoomV2.floorFinish?.baseColorHex).toBe('#d5c9b8');
+    expect(nextRoomV2.floorFinish?.flooringKind).toBe(FlooringKind.CARPET);
+
+    // When includeColorsAndMaterials is false, wall colors & floorFinish remain untouched
+    const withoutColors = applyScanBundleToRoomV2(bundle, baseRoomV2, null, true, false);
+    expect(withoutColors.legacyRoomPatch.northWallColor).toBeUndefined();
+    expect(withoutColors.nextRoomV2.floorFinish?.materialRef).toBeUndefined();
   });
 });

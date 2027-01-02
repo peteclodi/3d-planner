@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.scale
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
+import com.google.ar.core.LightEstimate
 import com.google.ar.core.Plane
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
@@ -56,6 +57,7 @@ data class ArTelemetryState(
   val liveCameraPose: WorldCameraPose? = null,
   val liveFloorHitIn: PerimeterVertexInDto? = null,
   val liveFloorHitCreaseRefined: Boolean = false,
+  val ambientColorCorrectionRgba: List<Double>? = null,
   val dfmWarmup: DepthWarmupStatus = DepthWarmupStatus(),
   val pitchDeg: Double = 0.0,
   val rollDeg: Double = 0.0,
@@ -77,6 +79,7 @@ data class ArTelemetryState(
       liveCameraPose == other.liveCameraPose &&
       liveFloorHitIn == other.liveFloorHitIn &&
       liveFloorHitCreaseRefined == other.liveFloorHitCreaseRefined &&
+      ambientColorCorrectionRgba == other.ambientColorCorrectionRgba &&
       dfmWarmup == other.dfmWarmup &&
       pitchDeg == other.pitchDeg &&
       rollDeg == other.rollDeg &&
@@ -97,6 +100,7 @@ data class ArTelemetryState(
     result = 31 * result + (liveCameraPose?.hashCode() ?: 0)
     result = 31 * result + (liveFloorHitIn?.hashCode() ?: 0)
     result = 31 * result + liveFloorHitCreaseRefined.hashCode()
+    result = 31 * result + (ambientColorCorrectionRgba?.hashCode() ?: 0)
     result = 31 * result + dfmWarmup.hashCode()
     result = 31 * result + pitchDeg.hashCode()
     result = 31 * result + rollDeg.hashCode()
@@ -130,6 +134,7 @@ data class SynchronizedArCapture(
   val depthCoverageRatio: Double,
   val sourceMode: ScanSourceMode,
   val deviceModel: String,
+  val ambientColorCorrectionRgba: List<Double>? = null,
 )
 
 /**
@@ -162,6 +167,10 @@ class ArRoomSessionManager(
 
   @Volatile
   private var rawDepthSupported: Boolean = true
+
+  @Volatile
+  private var activeLightMode: Config.LightEstimationMode =
+    Config.LightEstimationMode.ENVIRONMENTAL_HDR
 
   @Volatile
   private var lastDepthSampleMs: Long = 0L
@@ -338,8 +347,16 @@ class ArRoomSessionManager(
       } else {
         Config.DepthMode.DISABLED
       }
+      lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
     }
-    arSession.configure(config)
+    try {
+      arSession.configure(config)
+      activeLightMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
+    } catch (_: RuntimeException) {
+      config.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+      arSession.configure(config)
+      activeLightMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+    }
     return arSession
   }
 
@@ -375,6 +392,8 @@ class ArRoomSessionManager(
         adjacentVerticalPlanes = verticalPlaneEqs,
       )
     }
+    val ambientRgba = extractAmbientColorCorrectionRgba(frame)
+      ?: _telemetry.value.ambientColorCorrectionRgba
 
     val cornersNormalized = projectLargestVerticalPlane(
       verticalPlanes = verticalPlanes,
@@ -430,6 +449,7 @@ class ArRoomSessionManager(
       liveCameraPose = liveCameraPose,
       liveFloorHitIn = liveFloorHit?.pointIn,
       liveFloorHitCreaseRefined = liveFloorHit?.creaseRefined == true,
+      ambientColorCorrectionRgba = ambientRgba,
       dfmWarmup = warmup,
       pitchDeg = pitchDeg,
       rollDeg = rollDeg,
@@ -551,6 +571,8 @@ class ArRoomSessionManager(
     }
 
     val cornersNormalized = _telemetry.value.wallCornersNormalized
+    val captureAmbientRgba = extractAmbientColorCorrectionRgba(frame)
+      ?: _telemetry.value.ambientColorCorrectionRgba
 
     // Encode EXIF-free JPEG & downscale off the GL thread to prevent dropped frames.
     scope.launch {
@@ -590,11 +612,34 @@ class ArRoomSessionManager(
           depthCoverageRatio = coverageRatio,
           sourceMode = if (hasDepth) ScanSourceMode.ARCORE_DEPTH_FUSED else ScanSourceMode.PHOTO_ONLY,
           deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(64),
+          ambientColorCorrectionRgba = captureAmbientRgba,
         )
       }
       deferred.complete(result)
     }
   }
+
+  private fun extractAmbientColorCorrectionRgba(frame: Frame): List<Double>? =
+    runCatching {
+      val estimate = frame.lightEstimate
+      if (estimate.state != LightEstimate.State.VALID) return@runCatching null
+      if (activeLightMode == Config.LightEstimationMode.ENVIRONMENTAL_HDR) {
+        val main = estimate.environmentalHdrMainLightIntensity
+        val sh = estimate.environmentalHdrAmbientSphericalHarmonics
+        val r = main[0].coerceAtLeast(0f) + (if (sh.size >= 3) (0.282095f * sh[0]).coerceAtLeast(0f) else 0f)
+        val g = main[1].coerceAtLeast(0f) + (if (sh.size >= 3) (0.282095f * sh[1]).coerceAtLeast(0f) else 0f)
+        val b = main[2].coerceAtLeast(0f) + (if (sh.size >= 3) (0.282095f * sh[2]).coerceAtLeast(0f) else 0f)
+        if (g > 1e-3f) {
+          DepthFrameEncoder.normalizeAmbientColorCorrection(r / g, 1.0f, b / g, g)
+        } else {
+          null
+        }
+      } else {
+        val rgba = FloatArray(4)
+        estimate.getColorCorrection(rgba, 0)
+        DepthFrameEncoder.normalizeAmbientColorCorrection(rgba[0], rgba[1], rgba[2], rgba[3])
+      }
+    }.getOrNull()
 
   private fun projectLargestVerticalPlane(
     verticalPlanes: List<Plane>,

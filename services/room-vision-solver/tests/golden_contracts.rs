@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine;
 use image::{ImageFormat, Rgb, RgbImage};
 use reqwest::multipart;
 use serde_json::Value;
@@ -16,10 +18,13 @@ use room_vision_solver::api::security::{
     IpRateLimiter, JwksAppCheckVerifier, JwksFirebaseIdTokenVerifier,
 };
 use room_vision_solver::config::{AppConfig, MAX_HANDOFF_ENTRIES};
+use room_vision_solver::cv::material_sampler::{
+    linear_rgb_to_oklab, oklab_delta_e, planckian_illuminant_linear_rgb, srgb_u8_to_linear,
+};
 use room_vision_solver::detectors::edge_depth::EdgeDepthDetector;
 use room_vision_solver::models::{
-    FeatureKind, PerimeterVertexIn, RoomScanBundle, SolvedWallResponse, SourceMode, WallId,
-    WallSolveMetadata, SCHEMA_VERSION,
+    FeatureKind, MaterialCategory, PerimeterVertexIn, RoomScanBundle, SolvedWallResponse,
+    SourceMode, SwatchSampleResponse, WallId, WallSolveMetadata, SCHEMA_VERSION,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -486,4 +491,100 @@ async fn solve_wall_and_handoff_reject_invalid_perimeter_polygons_with_422() {
             "handoff should reject {label} with 422"
         );
     }
+}
+
+#[tokio::test]
+async fn sample_swatch_endpoint_extracts_seamless_webp_and_recovers_illuminated_color() {
+    let addr = start_local_dev_server().await;
+    let client = reqwest::Client::new();
+
+    // Render a sky-blue (#a8d5ee) painted wall patch illuminated under 2700K tungsten light.
+    let illum_2700 = planckian_illuminant_linear_rgb(2700.0);
+    let true_lin = srgb_u8_to_linear([0xa8, 0xd5, 0xee]);
+    let img = RgbImage::from_fn(512, 512, |x, y| {
+        let grad = 0.94 + 0.12 * (x as f64 / 512.0);
+        let grain = (x as f64 * 0.25 + y as f64 * 0.19).sin() * 0.015;
+        let to_u8 = |c: f64| -> u8 {
+            let s = if c <= 0.0031308 {
+                12.92 * c
+            } else {
+                1.055 * c.clamp(0.0, 1.0).powf(1.0 / 2.4) - 0.055
+            };
+            (s * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        Rgb([
+            to_u8((true_lin[0] * illum_2700[0] * grad + grain).clamp(0.0, 0.96)),
+            to_u8((true_lin[1] * illum_2700[1] * grad + grain).clamp(0.0, 0.96)),
+            to_u8((true_lin[2] * illum_2700[2] * grad + grain).clamp(0.0, 0.96)),
+        ])
+    });
+    let mut jpg = Vec::new();
+    img.write_to(&mut Cursor::new(&mut jpg), ImageFormat::Jpeg)
+        .expect("encode jpeg");
+
+    let meta = serde_json::json!({
+        "category": "wall_paint",
+        "label": "Sky Blue Bedroom Wall",
+        "patchBoxNormalized": [0.2, 0.2, 0.8, 0.8],
+        "patchSpanWidthIn": 8.0,
+        "patchSpanHeightIn": 8.0,
+        "ambientColorCorrectionRgba": [illum_2700[0], illum_2700[1], illum_2700[2], 1.0]
+    })
+    .to_string();
+
+    let form = multipart::Form::new()
+        .part(
+            "rgb",
+            multipart::Part::bytes(jpg)
+                .file_name("swatch.jpg")
+                .mime_str("image/jpeg")
+                .unwrap(),
+        )
+        .text("metadata", meta);
+
+    let resp = client
+        .post(format!("http://{addr}/api/vision/v1/sample-swatch"))
+        .multipart(form)
+        .send()
+        .await
+        .expect("sample-swatch");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let sampled: SwatchSampleResponse = resp.json().await.expect("parse SwatchSampleResponse");
+    sampled.swatch.validate().expect("valid swatch");
+    assert_eq!(sampled.swatch.category, MaterialCategory::WallPaint);
+    assert_eq!(sampled.swatch.name, "Sky Blue Bedroom Wall");
+    assert!(sampled.webp_byte_len > 12 && sampled.webp_byte_len < 64_000);
+    assert!(
+        sampled.illuminant_kelvin_estimate >= 2500.0
+            && sampled.illuminant_kelvin_estimate <= 3200.0,
+        "expected ~2700K estimate, got {}",
+        sampled.illuminant_kelvin_estimate
+    );
+
+    let b64 = sampled
+        .swatch
+        .inline_webp_base64
+        .as_deref()
+        .expect("inlineWebpBase64");
+    let webp = BASE64_STD.decode(b64).expect("valid base64");
+    assert_eq!(webp.len(), sampled.webp_byte_len);
+    assert_eq!(&webp[0..4], b"RIFF");
+    assert_eq!(&webp[8..12], b"WEBP");
+
+    // Verify recovered baseColorHex is within Oklab ΔE < 0.04 of true #a8d5ee.
+    let hex = &sampled.swatch.base_color_hex;
+    let rec_rgb = [
+        u8::from_str_radix(&hex[1..3], 16).unwrap(),
+        u8::from_str_radix(&hex[3..5], 16).unwrap(),
+        u8::from_str_radix(&hex[5..7], 16).unwrap(),
+    ];
+    let de = oklab_delta_e(
+        linear_rgb_to_oklab(srgb_u8_to_linear(rec_rgb)),
+        linear_rgb_to_oklab(true_lin),
+    );
+    assert!(
+        de < 0.04,
+        "expected recovered swatch {hex} within Oklab ΔE < 0.04 of #a8d5ee, got ΔE={de:.4}"
+    );
 }
