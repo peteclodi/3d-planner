@@ -1,26 +1,49 @@
 /**
- * Pure domain validation, sanitization, and RoomConfig mapping for room scans
+ * Pure domain validation, sanitization, and RoomConfig / RoomModelV2 mapping for room scans
  * produced by the Native Android ARCore Scanner + Rust Cloud Run Vision Solver.
- * Zero DOM or Three.js dependencies.
+ * Zero DOM, Three.js, or Firebase SDK dependencies.
  */
 
-import { DoorHinge, ScanFeatureKind, ScanSourceMode, WallId } from './enums.js';
+import { CeilingMode, DoorHinge, ScanFeatureKind, ScanSourceMode, WallId } from './enums.js';
 import { clamp } from './geometryMath.js';
-import { clampRoomConfigValue } from './roomConfig.js';
+import {
+  isOrthogonalPolygon,
+  rebuildNGonWallSegments,
+  roomV2ToLegacyRoomConfig,
+  sanitizeCeilingProfile,
+} from './houseModel.js';
+import { clampRoomConfigValue, createRoomConfig } from './roomConfig.js';
+import {
+  clampItemToPolygonRoom,
+  computePolygonBounds,
+  computePolygonSignedArea,
+  rectPerimeterVertices,
+} from './roomPolygonMath.js';
 
 export { ScanFeatureKind, ScanSourceMode };
 
 export const ROOM_SCAN_SCHEMA_VERSION = 1;
+export const ROOM_SCAN_SCHEMA_VERSION_V2 = 2;
 export const MAX_SCAN_JSON_BYTES = 256 * 1024;
 export const MAX_SCAN_FEATURES_PER_WALL = 64;
-export const MAX_SCAN_WALLS = 4;
+export const MAX_SCAN_WALLS = 16;
+export const MIN_SCAN_POLYGON_VERTICES = 3;
+export const MAX_SCAN_POLYGON_VERTICES = 16;
+export const MIN_SCAN_POLYGON_AREA_SQ_IN = 144; // 1 sq ft
+export const MIN_SCAN_POLYGON_EDGE_IN = 6;
+export const MAX_SCAN_POLYGON_COORD_IN = 600;
 export const HANDOFF_CODE_PATTERN = /^[0-9A-HJ-NP-TV-Z]{6}$/;
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
-const VALID_WALL_IDS = new Set(Object.values(WallId));
+const VALID_CARDINAL_WALL_IDS = new Set(Object.values(WallId));
+const INDEXED_WALL_ID_PATTERN = /^wall-(?:[0-9]|1[0-5])$/;
 const VALID_SOURCE_MODES = new Set(Object.values(ScanSourceMode));
 const VALID_FEATURE_KINDS = new Set(Object.values(ScanFeatureKind));
 const VALID_HINGES = new Set(Object.values(DoorHinge));
+
+/**
+ * @typedef {import('./roomPolygonMath.js').Vertex2D} Vertex2D
+ */
 
 /**
  * @typedef {Object} SolvedBaseboard
@@ -49,6 +72,7 @@ const VALID_HINGES = new Set(Object.values(DoorHinge));
 /**
  * @typedef {Object} SolvedWallScan
  * @property {import('./enums.js').WallIdValue} wallId
+ * @property {string} segmentWallId
  * @property {number} wallWidthIn
  * @property {number} wallHeightIn
  * @property {number} scalePxPerIn
@@ -61,6 +85,14 @@ const VALID_HINGES = new Set(Object.values(DoorHinge));
  */
 
 /**
+ * @typedef {Object} ScanRawBoundsIn
+ * @property {number} width
+ * @property {number} length
+ * @property {number} ceilingH
+ * @property {number | null} kneeWallH
+ */
+
+/**
  * @typedef {Object} RoomScanBundle
  * @property {number} schemaVersion
  * @property {string} scanId
@@ -68,6 +100,10 @@ const VALID_HINGES = new Set(Object.values(DoorHinge));
  * @property {import('./enums.js').ScanSourceModeValue} sourceMode
  * @property {string} deviceModel
  * @property {{ width: number, length: number, ceilingH: number, kneeWallH: number | null }} roomDimsIn
+ * @property {ScanRawBoundsIn} rawBoundsIn
+ * @property {Vertex2D[] | null} perimeterVerticesIn
+ * @property {number | null} loopClosureErrorIn
+ * @property {boolean} tapeCalibrated
  * @property {SolvedWallScan[]} walls
  */
 
@@ -106,12 +142,13 @@ function containsForbiddenKeys(value, depth = 0) {
 }
 
 /**
- * Rounds a value to one decimal place.
+ * Rounds a value to one decimal place, normalizing `-0` to `0`.
  * @param {number} value
  * @returns {number}
  */
 function roundTenth(value) {
-  return Math.round(value * 10) / 10;
+  const rounded = Math.round(value * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /**
@@ -152,6 +189,38 @@ function sanitizeText(value, maxLen, fallback) {
   return trimmed.length > 0 ? trimmed : fallback;
 }
 
+/** @type {ReadonlyArray<import('./enums.js').WallIdValue>} */
+const INDEXED_FALLBACK_CARDINAL_WALLS = Object.freeze([
+  WallId.WEST,
+  WallId.NORTH,
+  WallId.EAST,
+  WallId.SOUTH,
+]);
+
+/**
+ * Checks whether `wallId` is a valid cardinal wall ID or indexed N-gon wall ID (`wall-0..wall-15`),
+ * returning both the strict cardinal `WallIdValue` (for legacy overlay compatibility) and exact `segmentWallId`.
+ * @param {unknown} rawWallId
+ * @returns {{ wallId: import('./enums.js').WallIdValue, segmentWallId: string } | null}
+ */
+function sanitizeScanWallId(rawWallId) {
+  if (typeof rawWallId !== 'string') {
+    return null;
+  }
+  if (VALID_CARDINAL_WALL_IDS.has(/** @type {import('./enums.js').WallIdValue} */ (rawWallId))) {
+    const cardinal = /** @type {import('./enums.js').WallIdValue} */ (rawWallId);
+    return { wallId: cardinal, segmentWallId: cardinal };
+  }
+  if (INDEXED_WALL_ID_PATTERN.test(rawWallId)) {
+    const idx = Number.parseInt(rawWallId.slice(5), 10);
+    return {
+      wallId: INDEXED_FALLBACK_CARDINAL_WALLS[idx % INDEXED_FALLBACK_CARDINAL_WALLS.length],
+      segmentWallId: rawWallId,
+    };
+  }
+  return null;
+}
+
 /**
  * Normalizes and validates an ephemeral 6-character Crockford Base32 handoff code.
  * @param {unknown} rawCode
@@ -171,7 +240,7 @@ export function normalizeHandoffCode(rawCode) {
 
 /**
  * Returns the physical span (width) and height of a wall from the current RoomConfig.
- * @param {import('./enums.js').WallIdValue} wallId
+ * @param {import('./enums.js').WallIdValue | string} wallId
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
  * @returns {{ spanIn: number, heightIn: number }}
  */
@@ -184,6 +253,8 @@ export function getWallDimensions(wallId, roomConfig) {
     case WallId.EAST:
     case WallId.WEST:
       return { spanIn: roomConfig.width, heightIn: roomConfig.ceilingH };
+    default:
+      return { spanIn: roomConfig.length, heightIn: roomConfig.ceilingH };
   }
 }
 
@@ -281,18 +352,15 @@ export function validateAndClampWallScan(raw, roomConfig) {
   if (!isPlainObject(raw)) {
     return null;
   }
-  const wallId =
-    typeof raw.wallId === 'string' &&
-    VALID_WALL_IDS.has(/** @type {import('./enums.js').WallIdValue} */ (raw.wallId))
-      ? /** @type {import('./enums.js').WallIdValue} */ (raw.wallId)
-      : null;
-  if (!wallId) {
+  const parsedWallId = sanitizeScanWallId(raw.wallId);
+  if (!parsedWallId) {
     return null;
   }
+  const { wallId, segmentWallId } = parsedWallId;
 
-  const defaults = getWallDimensions(wallId, roomConfig);
-  const wallWidthIn = sanitizeNumber(raw.wallWidthIn, 24, 300, defaults.spanIn);
-  const wallHeightIn = sanitizeNumber(raw.wallHeightIn, 24, 160, defaults.heightIn);
+  const defaults = getWallDimensions(segmentWallId, roomConfig);
+  const wallWidthIn = sanitizeNumber(raw.wallWidthIn, 24, 480, defaults.spanIn);
+  const wallHeightIn = sanitizeNumber(raw.wallHeightIn, 24, 240, defaults.heightIn);
 
   const rawFeatures = Array.isArray(raw.features)
     ? raw.features.slice(0, MAX_SCAN_FEATURES_PER_WALL)
@@ -318,6 +386,7 @@ export function validateAndClampWallScan(raw, roomConfig) {
 
   return {
     wallId,
+    segmentWallId,
     wallWidthIn,
     wallHeightIn,
     scalePxPerIn: sanitizeNumber(raw.scalePxPerIn, 1, 40, 10),
@@ -331,7 +400,88 @@ export function validateAndClampWallScan(raw, roomConfig) {
 }
 
 /**
- * Collects unique validated wall scans from raw wall entries.
+ * Parses and bounds-checks a single raw perimeter vertex `{ xIn, zIn }`.
+ * @param {unknown} entry
+ * @param {number} index
+ * @returns {Vertex2D}
+ */
+function parseRawScanVertex(entry, index) {
+  if (!isPlainObject(entry)) {
+    throw new Error(`Invalid perimeter vertex at index ${index}.`);
+  }
+  const xIn = typeof entry.xIn === 'number' ? entry.xIn : Number(entry.xIn);
+  const zIn = typeof entry.zIn === 'number' ? entry.zIn : Number(entry.zIn);
+  if (
+    !Number.isFinite(xIn) ||
+    !Number.isFinite(zIn) ||
+    Math.abs(xIn) > MAX_SCAN_POLYGON_COORD_IN ||
+    Math.abs(zIn) > MAX_SCAN_POLYGON_COORD_IN
+  ) {
+    throw new Error(
+      `Perimeter vertex at index ${index} must have finite coordinates within [-${MAX_SCAN_POLYGON_COORD_IN}, ${MAX_SCAN_POLYGON_COORD_IN}].`
+    );
+  }
+  return { xIn, zIn };
+}
+
+/**
+ * Asserts every polygon edge meets the minimum length and area is non-degenerate.
+ * @param {ReadonlyArray<Vertex2D>} vertices
+ */
+function assertValidScanPolygonGeometry(vertices) {
+  for (let i = 0; i < vertices.length; i += 1) {
+    const a = vertices[i];
+    const b = vertices[(i + 1) % vertices.length];
+    const edgeLen = Math.hypot(b.xIn - a.xIn, b.zIn - a.zIn);
+    if (edgeLen < MIN_SCAN_POLYGON_EDGE_IN - 1e-6) {
+      throw new Error(
+        `Perimeter edge ${i} length (${roundTenth(edgeLen)}") is shorter than the ${MIN_SCAN_POLYGON_EDGE_IN}" minimum.`
+      );
+    }
+  }
+  const absArea = Math.abs(computePolygonSignedArea(vertices));
+  if (absArea < MIN_SCAN_POLYGON_AREA_SQ_IN) {
+    throw new Error(
+      `Perimeter polygon is degenerate or collinear (area ${roundTenth(absArea)} sq in < ${MIN_SCAN_POLYGON_AREA_SQ_IN} sq in).`
+    );
+  }
+}
+
+/**
+ * Validates and normalizes `perimeterVerticesIn` (`3..16` vertices in `[-600, 600]`, translated
+ * to `minX = 0, minZ = 0` rounded to `0.1"`, area `>= 144 sq in`, every edge `>= 6"`).
+ * Returns `null` when omitted/null; throws a descriptive `Error` when explicitly provided and invalid.
+ * @param {unknown} rawVertices
+ * @returns {Vertex2D[] | null}
+ */
+export function validateAndNormalizeScanPerimeter(rawVertices) {
+  if (rawVertices === undefined || rawVertices === null) {
+    return null;
+  }
+  if (!Array.isArray(rawVertices)) {
+    throw new Error('Room scan perimeterVerticesIn must be an array of 3 to 16 vertices.');
+  }
+  if (
+    rawVertices.length < MIN_SCAN_POLYGON_VERTICES ||
+    rawVertices.length > MAX_SCAN_POLYGON_VERTICES
+  ) {
+    throw new Error(
+      `Room scan perimeterVerticesIn must contain between ${MIN_SCAN_POLYGON_VERTICES} and ${MAX_SCAN_POLYGON_VERTICES} vertices.`
+    );
+  }
+
+  const parsed = rawVertices.map((entry, idx) => parseRawScanVertex(entry, idx));
+  const bounds = computePolygonBounds(parsed);
+  const normalized = parsed.map((v) => ({
+    xIn: roundTenth(v.xIn - bounds.minX),
+    zIn: roundTenth(v.zIn - bounds.minZ),
+  }));
+  assertValidScanPolygonGeometry(normalized);
+  return normalized;
+}
+
+/**
+ * Collects unique validated wall scans from raw wall entries (deduplicated by `segmentWallId`).
  * @param {unknown[]} rawWalls
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
  * @returns {SolvedWallScan[]}
@@ -343,8 +493,8 @@ function collectValidatedWalls(rawWalls, roomConfig) {
   const seenWallIds = new Set();
   for (const entry of rawWalls) {
     const cleanWall = validateAndClampWallScan(entry, roomConfig);
-    if (cleanWall && !seenWallIds.has(cleanWall.wallId)) {
-      seenWallIds.add(cleanWall.wallId);
+    if (cleanWall && !seenWallIds.has(cleanWall.segmentWallId)) {
+      seenWallIds.add(cleanWall.segmentWallId);
       walls.push(cleanWall);
     }
   }
@@ -352,25 +502,101 @@ function collectValidatedWalls(rawWalls, roomConfig) {
 }
 
 /**
- * Sanitizes room perimeter dimensions from a raw scan payload.
+ * Sanitizes legacy room perimeter dimensions (clamped to legacy `RoomConfig` slider bounds).
  * @param {unknown} rawDimsValue
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
+ * @param {Vertex2D[] | null} perimeterVerticesIn
  * @returns {{ width: number, length: number, ceilingH: number, kneeWallH: number | null }}
  */
-function sanitizeRoomDims(rawDimsValue, roomConfig) {
+function sanitizeRoomDims(rawDimsValue, roomConfig, perimeterVerticesIn) {
   const rawDims = isPlainObject(rawDimsValue) ? rawDimsValue : {};
+  const polyBounds = perimeterVerticesIn ? computePolygonBounds(perimeterVerticesIn) : null;
   const hasKnee = rawDims.kneeWallH !== undefined && rawDims.kneeWallH !== null;
   return {
-    width: clampRoomConfigValue('width', rawDims.width ?? roomConfig.width),
-    length: clampRoomConfigValue('length', rawDims.length ?? roomConfig.length),
+    width: clampRoomConfigValue('width', rawDims.width ?? polyBounds?.width ?? roomConfig.width),
+    length: clampRoomConfigValue(
+      'length',
+      rawDims.length ?? polyBounds?.length ?? roomConfig.length
+    ),
     ceilingH: clampRoomConfigValue('ceilingH', rawDims.ceilingH ?? roomConfig.ceilingH),
     kneeWallH: hasKnee ? clampRoomConfigValue('kneeWallH', rawDims.kneeWallH) : null,
   };
 }
 
 /**
- * Validates and clamps a RoomScanBundle (or wraps a single SolvedWallScan object).
- * Rejects prototype-polluting keys and malformed payloads.
+ * Sanitizes full whole-house room bounds (`36..480"` width/length, `60..240"` ceiling,
+ * `24..180"` knee wall), deriving width/length from `perimeterVerticesIn` when present.
+ * @param {unknown} rawDimsValue
+ * @param {import('./roomConfig.js').RoomConfig} roomConfig
+ * @param {Vertex2D[] | null} perimeterVerticesIn
+ * @returns {ScanRawBoundsIn}
+ */
+function sanitizeRawBoundsIn(rawDimsValue, roomConfig, perimeterVerticesIn) {
+  const rawDims = isPlainObject(rawDimsValue) ? rawDimsValue : {};
+  const polyBounds = perimeterVerticesIn ? computePolygonBounds(perimeterVerticesIn) : null;
+  const widthSource = polyBounds ? polyBounds.width : (rawDims.width ?? roomConfig.width);
+  const lengthSource = polyBounds ? polyBounds.length : (rawDims.length ?? roomConfig.length);
+  const ceilingH = sanitizeNumber(rawDims.ceilingH ?? roomConfig.ceilingH, 60, 240, 96);
+  const hasKnee = rawDims.kneeWallH !== undefined && rawDims.kneeWallH !== null;
+  const kneeWallH = hasKnee
+    ? sanitizeNumber(rawDims.kneeWallH, 24, Math.min(180, ceilingH), Math.min(60, ceilingH))
+    : null;
+
+  return {
+    width: sanitizeNumber(widthSource, 36, 480, clamp(roomConfig.width, 36, 480)),
+    length: sanitizeNumber(lengthSource, 36, 480, clamp(roomConfig.length, 36, 480)),
+    ceilingH,
+    kneeWallH,
+  };
+}
+
+/**
+ * Sanitizes optional ARCore loop-closure error in inches (`0..120`, default `null`).
+ * @param {unknown} rawError
+ * @returns {number | null}
+ */
+function sanitizeLoopClosureError(rawError) {
+  if (rawError === undefined || rawError === null) {
+    return null;
+  }
+  const num = typeof rawError === 'number' ? rawError : Number(rawError);
+  if (!Number.isFinite(num)) {
+    return null;
+  }
+  return roundTenth(clamp(num, 0, 120));
+}
+
+/**
+ * Validates and normalizes the scan `schemaVersion` (`1` or `2`).
+ * @param {unknown} rawVersion
+ * @param {boolean} isSingleWall
+ * @returns {number}
+ */
+function resolveScanSchemaVersion(rawVersion, isSingleWall) {
+  if (isSingleWall || rawVersion === undefined || rawVersion === ROOM_SCAN_SCHEMA_VERSION) {
+    return ROOM_SCAN_SCHEMA_VERSION;
+  }
+  if (rawVersion === ROOM_SCAN_SCHEMA_VERSION_V2) {
+    return ROOM_SCAN_SCHEMA_VERSION_V2;
+  }
+  throw new Error(`Unsupported room scan schema version "${String(rawVersion)}".`);
+}
+
+/**
+ * Resolves a validated `ScanSourceModeValue`.
+ * @param {unknown} rawMode
+ * @returns {import('./enums.js').ScanSourceModeValue}
+ */
+function resolveScanSourceMode(rawMode) {
+  return typeof rawMode === 'string' &&
+    VALID_SOURCE_MODES.has(/** @type {import('./enums.js').ScanSourceModeValue} */ (rawMode))
+    ? /** @type {import('./enums.js').ScanSourceModeValue} */ (rawMode)
+    : ScanSourceMode.ARCORE_DEPTH_FUSED;
+}
+
+/**
+ * Validates and clamps a RoomScanBundle (v1 or v2, or wraps a single SolvedWallScan object).
+ * Rejects prototype-polluting keys, unsupported schema versions, and degenerate polygons.
  * @param {unknown} raw
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
  * @returns {RoomScanBundle}
@@ -384,33 +610,29 @@ export function validateAndClampRoomScan(raw, roomConfig) {
   }
 
   const isSingleWall = typeof raw.wallId === 'string' && !Array.isArray(raw.walls);
-  if (!isSingleWall && raw.schemaVersion !== undefined && raw.schemaVersion !== 1) {
-    throw new Error(`Unsupported room scan schema version "${String(raw.schemaVersion)}".`);
-  }
-
+  const schemaVersion = resolveScanSchemaVersion(raw.schemaVersion, isSingleWall);
+  const perimeterVerticesIn = validateAndNormalizeScanPerimeter(raw.perimeterVerticesIn);
   const rawWalls = isSingleWall
     ? [raw]
     : Array.isArray(raw.walls)
       ? raw.walls.slice(0, MAX_SCAN_WALLS)
       : [];
   const walls = collectValidatedWalls(rawWalls, roomConfig);
-  if (walls.length === 0) {
+  if (walls.length === 0 && !perimeterVerticesIn) {
     throw new Error('Room scan payload contains no valid wall measurements.');
   }
 
-  const sourceMode =
-    typeof raw.sourceMode === 'string' &&
-    VALID_SOURCE_MODES.has(/** @type {import('./enums.js').ScanSourceModeValue} */ (raw.sourceMode))
-      ? /** @type {import('./enums.js').ScanSourceModeValue} */ (raw.sourceMode)
-      : ScanSourceMode.ARCORE_DEPTH_FUSED;
-
   return {
-    schemaVersion: ROOM_SCAN_SCHEMA_VERSION,
+    schemaVersion,
     scanId: sanitizeText(raw.scanId, 64, 'local_scan'),
     createdAt: sanitizeText(raw.createdAt, 64, ''),
-    sourceMode,
+    sourceMode: resolveScanSourceMode(raw.sourceMode),
     deviceModel: sanitizeText(raw.deviceModel, 64, 'Android ARCore'),
-    roomDimsIn: sanitizeRoomDims(raw.roomDimsIn, roomConfig),
+    roomDimsIn: sanitizeRoomDims(raw.roomDimsIn, roomConfig, perimeterVerticesIn),
+    rawBoundsIn: sanitizeRawBoundsIn(raw.roomDimsIn, roomConfig, perimeterVerticesIn),
+    perimeterVerticesIn,
+    loopClosureErrorIn: sanitizeLoopClosureError(raw.loopClosureErrorIn),
+    tapeCalibrated: typeof raw.tapeCalibrated === 'boolean' ? raw.tapeCalibrated : false,
     walls,
   };
 }
@@ -506,7 +728,7 @@ function mapSouthWallFeatureToPatch(feature, roomConfig) {
  * - West wall (Z=0): Exterior Window + Radiator
  * - South knee wall (X=0): Glass Block Window, Closet Door, Built-in Bookcase
  * @param {SolvedWallFeature} feature
- * @param {import('./enums.js').WallIdValue} wallId
+ * @param {import('./enums.js').WallIdValue | string} wallId
  * @param {import('./roomConfig.js').RoomConfig} roomConfig
  * @returns {Record<string, number | string>}
  */
@@ -586,4 +808,97 @@ export function buildRoomPatchFromScan(
     }
   }
   return patch;
+}
+
+/**
+ * Applies a validated v1 or v2 `RoomScanBundle` onto an existing `RoomModelV2`:
+ * - Updates `perimeter.vertices` to `bundle.perimeterVerticesIn` when present (or updates
+ *   rectangular bounds from `bundle.rawBoundsIn` when `includePerimeter` is `true`).
+ * - Rebuilds `wallSegments` to match N-gon edges (`wall-0..wall-(N-1)`) while preserving wall
+ *   finish colors/materials/flags.
+ * - Updates `ceilingProfile` (`ceilingHIn`, `kneeWallHIn`, `mode`).
+ * - Clamps all existing furniture items safely inside the updated polygon via `clampItemToPolygonRoom`.
+ * - Returns `{ nextRoomV2, legacyRoomPatch }`.
+ * @param {RoomScanBundle} bundle
+ * @param {import('./houseModel.js').RoomModelV2} currentRoomV2
+ * @param {Set<string> | null} [selectedFeatureIds=null]
+ * @param {boolean} [includePerimeter=true]
+ * @returns {{ nextRoomV2: import('./houseModel.js').RoomModelV2, legacyRoomPatch: Record<string, number | string> }}
+ */
+export function applyScanBundleToRoomV2(
+  bundle,
+  currentRoomV2,
+  selectedFeatureIds = null,
+  includePerimeter = true
+) {
+  const baseLegacyConfig = roomV2ToLegacyRoomConfig(currentRoomV2);
+  const legacyRoomPatch = buildRoomPatchFromScan(
+    bundle,
+    baseLegacyConfig,
+    selectedFeatureIds,
+    includePerimeter
+  );
+  const nextLegacyConfig = createRoomConfig({ ...baseLegacyConfig, ...legacyRoomPatch });
+
+  let nextVertices = currentRoomV2.perimeter.vertices.map((v) => ({ xIn: v.xIn, zIn: v.zIn }));
+  let nextOrthogonal = currentRoomV2.perimeter.isOrthogonalLocked;
+  let nextWallSegments = currentRoomV2.wallSegments.map((seg) => ({ ...seg }));
+  let nextCeilingProfile = { ...currentRoomV2.ceilingProfile };
+
+  if (includePerimeter) {
+    if (bundle.perimeterVerticesIn && bundle.perimeterVerticesIn.length >= 3) {
+      nextVertices = bundle.perimeterVerticesIn.map((v) => ({ xIn: v.xIn, zIn: v.zIn }));
+      nextOrthogonal = isOrthogonalPolygon(nextVertices);
+      nextWallSegments = rebuildNGonWallSegments(nextVertices, currentRoomV2.wallSegments);
+    } else {
+      nextVertices = rectPerimeterVertices(bundle.rawBoundsIn.width, bundle.rawBoundsIn.length);
+      nextOrthogonal = true;
+      if (nextWallSegments.length !== 4) {
+        nextWallSegments = rebuildNGonWallSegments(nextVertices, currentRoomV2.wallSegments);
+      }
+    }
+
+    const ceilingHIn = bundle.rawBoundsIn.ceilingH;
+    const hasSlope =
+      bundle.rawBoundsIn.kneeWallH !== null && bundle.rawBoundsIn.kneeWallH < ceilingHIn;
+    nextCeilingProfile = sanitizeCeilingProfile(
+      {
+        mode: hasSlope ? CeilingMode.KNEE_WALL_SLOPE : CeilingMode.FLAT,
+        ceilingHIn,
+        kneeWallHIn: hasSlope ? bundle.rawBoundsIn.kneeWallH : ceilingHIn,
+        slopeRunIn: hasSlope
+          ? currentRoomV2.ceilingProfile.slopeRunIn > 0
+            ? currentRoomV2.ceilingProfile.slopeRunIn
+            : 54
+          : 0,
+        slopeWallId: hasSlope ? (currentRoomV2.ceilingProfile.slopeWallId ?? WallId.SOUTH) : null,
+      },
+      currentRoomV2.ceilingProfile
+    );
+  }
+
+  const clampedFurniture = currentRoomV2.furniture.map((item) => {
+    const pos = clampItemToPolygonRoom(item, nextVertices);
+    return {
+      ...item,
+      ...(item.drawerConfig ? { drawerConfig: { ...item.drawerConfig } } : {}),
+      x: pos.x,
+      z: pos.z,
+    };
+  });
+
+  return {
+    nextRoomV2: {
+      ...currentRoomV2,
+      perimeter: {
+        vertices: nextVertices,
+        isOrthogonalLocked: nextOrthogonal,
+      },
+      ceilingProfile: nextCeilingProfile,
+      wallSegments: nextWallSegments,
+      furniture: clampedFurniture,
+      legacyRoomConfig: nextLegacyConfig,
+    },
+    legacyRoomPatch,
+  };
 }

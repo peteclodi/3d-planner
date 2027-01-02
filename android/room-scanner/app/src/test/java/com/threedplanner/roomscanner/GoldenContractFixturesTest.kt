@@ -233,6 +233,29 @@ class GoldenContractFixturesTest {
   }
 
   @Test
+  fun roomScanBundleV2LShapeFixture_deserializesSixCornerPerimeterAndCalibration() {
+    val rawJson = loadSchemaFixture("room-scan-bundle-v2-lshape.json")
+    val bundle = RoomScanJson.compact.decodeFromString(RoomScanBundle.serializer(), rawJson)
+
+    assertEquals(2, bundle.schemaVersion)
+    assertEquals("scan_fixture_lshape_v2_01", bundle.scanId)
+    assertEquals(1.2, bundle.loopClosureErrorIn!!, 1e-6)
+    assertEquals(true, bundle.tapeCalibrated)
+    assertEquals(6, bundle.perimeterVerticesIn?.size)
+    assertEquals(0.0, bundle.perimeterVerticesIn!![0].xIn, 1e-6)
+    assertEquals(144.0, bundle.perimeterVerticesIn!![1].xIn, 1e-6)
+    assertEquals(108.0, bundle.perimeterVerticesIn!![2].zIn, 1e-6)
+    assertEquals(96.0, bundle.perimeterVerticesIn!![3].xIn, 1e-6)
+    assertEquals(168.0, bundle.perimeterVerticesIn!![4].zIn, 1e-6)
+    assertEquals(2, bundle.walls.size)
+    assertEquals(WallId.NORTH, bundle.walls[0].wallId)
+    assertEquals(WallId.WEST, bundle.walls[1].wallId)
+
+    val reEncoded = RoomScanJson.compact.encodeToString(RoomScanBundle.serializer(), bundle)
+    assertEquals(bundle, RoomScanJson.compact.decodeFromString(RoomScanBundle.serializer(), reEncoded))
+  }
+
+  @Test
   fun computeGravityInCamera_preservesUnitNormInvarianceAndSafeFallbacks() {
     // Identity quaternion -> [0.0, -1.0, 0.0]
     assertEquals(listOf(0.0, -1.0, 0.0), DepthFrameEncoder.computeGravityInCamera(0f, 0f, 0f, 1f))

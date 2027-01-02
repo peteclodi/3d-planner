@@ -613,6 +613,9 @@ async fn solve_wall_handler(
         device_model: device_model.clone(),
         room_dims_in: metadata.room_dims_in.clone(),
         walls: vec![solved_wall.clone()],
+        perimeter_vertices_in: metadata.perimeter_vertices_in.clone(),
+        loop_closure_error_in: metadata.loop_closure_error_in,
+        tape_calibrated: metadata.tape_calibrated,
     };
     if let Err(err) = bundle.validate() {
         return error_response(
@@ -650,6 +653,9 @@ async fn solve_wall_handler(
             wall: solved_wall,
             handoff_code,
             handoff_expires_at,
+            perimeter_vertices_in: metadata.perimeter_vertices_in,
+            loop_closure_error_in: metadata.loop_closure_error_in,
+            tape_calibrated: metadata.tape_calibrated,
         }),
     )
         .into_response()

@@ -105,7 +105,7 @@ class DeepLinkContractTest {
   fun sanitizeAndBoundsValidation_stripsControlCharsAndDropsOutOfRangeDimensions() {
     val link = DeepLinkContract.parseIncomingDeepLink(
       "threedplanner://scan?roomId=room%00%0A<script>_1&roomName=%07Attic%09%20%20< Loft >" +
-        "&widthIn=999&lengthIn=20&ceilingHIn=NaN&kneeWallHIn=110&wallId=ceiling" +
+        "&widthIn=999&lengthIn=20&ceilingHIn=NaN&kneeWallHIn=200&wallId=ceiling" +
         "&returnOrigin=https%3A%2F%2Fattacker.invalid",
     )
     assertNotNull(link)

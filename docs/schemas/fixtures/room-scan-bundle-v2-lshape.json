@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 2,
+  "scanId": "scan_fixture_lshape_v2_01",
+  "createdAt": "2027-01-01T21:00:00Z",
+  "sourceMode": "arcore_depth_fused",
+  "deviceModel": "Pixel 7 Pro",
+  "loopClosureErrorIn": 1.2,
+  "tapeCalibrated": true,
+  "roomDimsIn": {
+    "width": 144.0,
+    "length": 168.0,
+    "ceilingH": 96.0
+  },
+  "perimeterVerticesIn": [
+    { "xIn": 0, "zIn": 0 },
+    { "xIn": 144, "zIn": 0 },
+    { "xIn": 144, "zIn": 108 },
+    { "xIn": 96, "zIn": 108 },
+    { "xIn": 96, "zIn": 168 },
+    { "xIn": 0, "zIn": 168 }
+  ],
+  "walls": [
+    {
+      "wallId": "north",
+      "wallWidthIn": 144.0,
+      "wallHeightIn": 96.0,
+      "scalePxPerIn": 10.0,
+      "reprojectionErrorPx": 0.38,
+      "depthCoverageRatio": 0.87,
+      "detectorUsed": "edge_depth_v1",
+      "baseboard": {
+        "heightIn": 4.0,
+        "protrusionIn": 0.6,
+        "confidence": 0.92
+      },
+      "features": [
+        {
+          "id": "entry-door-v2-1",
+          "kind": "door",
+          "label": "Entry Door",
+          "offsetIn": 12.0,
+          "widthIn": 32.0,
+          "heightIn": 80.0,
+          "bottomIn": 0.0,
+          "depthDeltaIn": -2.2,
+          "trimWidthIn": 2.5,
+          "hingeSide": "right",
+          "confidence": 0.94
+        }
+      ],
+      "warnings": []
+    },
+    {
+      "wallId": "west",
+      "wallWidthIn": 168.0,
+      "wallHeightIn": 96.0,
+      "scalePxPerIn": 10.0,
+      "reprojectionErrorPx": 0.44,
+      "depthCoverageRatio": 0.85,
+      "detectorUsed": "edge_depth_v1",
+      "baseboard": {
+        "heightIn": 4.0,
+        "protrusionIn": 0.6,
+        "confidence": 0.9
+      },
+      "features": [
+        {
+          "id": "west-win-v2-1",
+          "kind": "window",
+          "label": "West Window",
+          "offsetIn": 48.0,
+          "widthIn": 36.0,
+          "heightIn": 48.0,
+          "bottomIn": 30.0,
+          "depthDeltaIn": -3.0,
+          "trimWidthIn": 2.5,
+          "confidence": 0.91
+        }
+      ],
+      "warnings": []
+    }
+  ]
+}

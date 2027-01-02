@@ -1344,3 +1344,170 @@ test('Phase 3 Viewer Read-Only 3D Commenting (412×915 & 1280×800): Viewer swit
 
   expect(errors).toEqual([]);
 });
+
+test('Phase 4 AR N-Gon Perimeter Scan: 6-corner L-shaped 2D SVG mini-map, accuracy badges, 3D polygon ghost preview & applied 3D L-shaped room pass axe WCAG 2.2 AA', async ({
+  page,
+}) => {
+  const errors = attachErrorCollector(page);
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+
+  await page.route('**/api/vision/v1/handoff/6PSHAP', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 2,
+        scanId: 'scan_lshape_pixel7pro',
+        createdAt: '2027-01-01T23:00:00Z',
+        sourceMode: 'arcore_depth_fused',
+        deviceModel: 'Pixel 7 Pro',
+        loopClosureErrorIn: 1.2,
+        tapeCalibrated: true,
+        roomDimsIn: { width: 144, length: 168, ceilingH: 96 },
+        perimeterVerticesIn: [
+          { xIn: 0, zIn: 0 },
+          { xIn: 144, zIn: 0 },
+          { xIn: 144, zIn: 108 },
+          { xIn: 96, zIn: 108 },
+          { xIn: 96, zIn: 168 },
+          { xIn: 0, zIn: 168 },
+        ],
+        walls: [
+          {
+            wallId: 'north',
+            wallWidthIn: 108,
+            wallHeightIn: 96,
+            scalePxPerIn: 10.5,
+            reprojectionErrorPx: 0.6,
+            depthCoverageRatio: 0.91,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.93 },
+            features: [
+              {
+                id: 'feat_lshape_door',
+                kind: 'door',
+                label: 'Entry Door',
+                offsetIn: 24,
+                widthIn: 32,
+                heightIn: 80,
+                bottomIn: 0,
+                depthDeltaIn: -1.5,
+                trimWidthIn: 3,
+                hingeSide: 'right',
+                confidence: 0.92,
+              },
+            ],
+            warnings: [],
+          },
+          {
+            wallId: 'west',
+            wallWidthIn: 144,
+            wallHeightIn: 96,
+            scalePxPerIn: 10.2,
+            reprojectionErrorPx: 0.7,
+            depthCoverageRatio: 0.89,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.9 },
+            features: [
+              {
+                id: 'feat_lshape_win',
+                kind: 'window',
+                label: 'Alcove Window',
+                offsetIn: 36,
+                widthIn: 48,
+                heightIn: 44,
+                bottomIn: 32,
+                depthDeltaIn: -3,
+                trimWidthIn: 3,
+                confidence: 0.88,
+              },
+            ],
+            warnings: [],
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+  await page.click('#tab-room');
+  await page.click('#btn-import-room-scan');
+  await expect(page.locator('#scan-import-modal')).toBeVisible();
+
+  await page.fill('#scan-handoff-code', '6PSHAP');
+  await page.click('#btn-fetch-scan');
+
+  // Verify AR Perimeter Summary, Accuracy Badges & 2D SVG Mini-Floorplan (built via createElementNS)
+  await expect(page.locator('#scan-polygon-card')).toBeVisible();
+  await expect(page.locator('#scan-polygon-card')).toContainText('6-Corner Polygon Perimeter');
+  await expect(page.locator('#scan-loop-drift-badge')).toHaveText('Loop drift: 1.2"');
+  await expect(page.locator('#scan-calibration-badge')).toHaveText('Tape Calibrated');
+  await expect(page.locator('#scan-polygon-edges-list')).toContainText("W1: 12.0'");
+  await expect(page.locator('#scan-polygon-edges-list')).toContainText("W6: 14.0'");
+
+  const svgCheck = await page.evaluate(() => {
+    const svg = document.getElementById('scan-perimeter-svg');
+    const poly = svg?.querySelector('polygon.scan-svg-polygon');
+    const circles = svg?.querySelectorAll('circle.scan-svg-vertex') ?? [];
+    return {
+      ns: svg?.namespaceURI ?? '',
+      hasPoints: Boolean(poly?.getAttribute('points')?.length),
+      vertexCount: circles.length,
+    };
+  });
+  expect(svgCheck).toEqual({
+    ns: 'http://www.w3.org/2000/svg',
+    hasPoints: true,
+    vertexCount: 6,
+  });
+
+  // Enable 3D Polygon Ghost Preview and run Axe in dark & light themes
+  await page.click('#btn-scan-preview');
+  await expect(page.locator('#btn-scan-preview')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#scan-import-modal')).toHaveClass(/is-previewing/);
+  await page.locator('#scan-polygon-card').evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+  });
+
+  for (const theme of THEMES) {
+    await page.evaluate((t) => {
+      document.documentElement.setAttribute('data-theme', t);
+    }, theme);
+    await page.evaluate(() =>
+      Promise.allSettled(document.getAnimations({ subtree: true }).map((anim) => anim.finished))
+    );
+    const modalAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(modalAxe.violations, `Phase 4 L-shape scan modal axe (${theme})`).toEqual([]);
+  }
+
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  });
+  await captureOptionalScreenshot(
+    page,
+    screenshotDir,
+    'desktop-1280x800-lshape-scan-svg-and-ghost.png'
+  );
+
+  // Apply to Room -> converts active room into a 3D 6-corner L-shaped polygon room!
+  await page.click('#btn-scan-apply');
+  await expect(page.locator('#scan-import-modal')).toBeHidden();
+  await expect(page.locator('#labels-container')).toContainText("6-Corner Polygon (12.0' × 14.0')");
+
+  await captureOptionalScreenshot(
+    page,
+    screenshotDir,
+    'desktop-1280x800-applied-3d-lshape-room.png'
+  );
+
+  // Also verify Floor 3D Dollhouse view with the 6-corner L-shaped room and run Axe in dark & light
+  await page.click('#btn-view-floor-dollhouse');
+  await expect(page.locator('#btn-view-floor-dollhouse')).toHaveAttribute('aria-pressed', 'true');
+  await assertAxeDarkAndLight(page, 'Phase 4 applied 3D L-shape room');
+
+  expect(errors).toEqual([]);
+});

@@ -5,6 +5,7 @@ import {
 } from '../domain/androidHandoffModel.js';
 import { ScanSourceMode, StatusTone, StoreEvent, WallId } from '../domain/enums.js';
 import { clamp, formatDecimalFeet } from '../domain/geometryMath.js';
+import { computePolygonBounds, computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
 import { buildRoomPatchFromScan } from '../domain/roomScan.js';
 import {
   fetchScanByHandoffCode,
@@ -16,6 +17,9 @@ import { handleFocusTrapKeydown } from './focusTrap.js';
 
 const SCAN_TAB_ORDER = Object.freeze(['code', 'json']);
 const HIGH_CONFIDENCE_THRESHOLD = 0.8;
+const HIGH_CLOSURE_DRIFT_MAX_IN = 2.0;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const INDEXED_WALL_PATTERN = /^wall-(\d+)$/;
 
 /** @type {Readonly<Record<string, string>>} */
 const WALL_LABELS = Object.freeze({
@@ -47,7 +51,87 @@ function formatConfidenceBadge(confidence) {
  * @returns {string}
  */
 function getWallLabel(wallId) {
-  return WALL_LABELS[wallId] ?? wallId;
+  if (WALL_LABELS[wallId]) {
+    return WALL_LABELS[wallId];
+  }
+  const match = INDEXED_WALL_PATTERN.exec(wallId);
+  if (match) {
+    return `Wall ${Number.parseInt(match[1], 10) + 1}`;
+  }
+  return wallId;
+}
+
+/**
+ * Creates an SVG element strictly via `document.createElementNS` (with `document.createElement`
+ * fallback solely for non-SVG unit DOM stubs; zero `innerHTML`).
+ * @param {string} tagName
+ * @param {Record<string, string>} [attrs]
+ * @returns {Element}
+ */
+function createSvgNode(tagName, attrs = {}) {
+  const el =
+    typeof document.createElementNS === 'function'
+      ? document.createElementNS(SVG_NS, tagName)
+      : document.createElement(tagName);
+  for (const [key, val] of Object.entries(attrs)) {
+    el.setAttribute(key, val);
+  }
+  return el;
+}
+
+/**
+ * Builds an accessible 2D SVG polygon mini-floorplan via `createElementNS` (zero `innerHTML`).
+ * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D>} vertices
+ * @returns {Element}
+ */
+export function buildPolygonFloorplanSvg(vertices) {
+  const svgW = 240;
+  const svgH = 152;
+  const pad = 20;
+  const bounds = computePolygonBounds(vertices);
+  const spanX = Math.max(12, bounds.width);
+  const spanZ = Math.max(12, bounds.length);
+  const scale = Math.min((svgW - pad * 2) / spanX, (svgH - pad * 2) / spanZ);
+  const offsetX = (svgW - spanX * scale) * 0.5 - bounds.minX * scale;
+  const offsetY = (svgH - spanZ * scale) * 0.5 - bounds.minZ * scale;
+
+  const toSvgPt = (/** @type {import('../domain/roomPolygonMath.js').Vertex2D} */ v) => ({
+    x: Math.round((offsetX + v.xIn * scale) * 10) / 10,
+    y: Math.round((offsetY + v.zIn * scale) * 10) / 10,
+  });
+
+  const svgPoints = vertices.map(toSvgPt);
+  const pointsAttr = svgPoints.map((p) => `${p.x},${p.y}`).join(' ');
+
+  const svg = createSvgNode('svg', {
+    id: 'scan-perimeter-svg',
+    class: 'scan-perimeter-svg',
+    viewBox: `0 0 ${svgW} ${svgH}`,
+    role: 'img',
+    'aria-label': `${vertices.length}-corner scanned floorplan polygon`,
+  });
+  const titleEl = createSvgNode('title');
+  titleEl.textContent = `${vertices.length}-corner scanned floorplan polygon`;
+  svg.appendChild(titleEl);
+
+  svg.appendChild(
+    createSvgNode('polygon', {
+      class: 'scan-svg-polygon',
+      points: pointsAttr,
+    })
+  );
+
+  for (const pt of svgPoints) {
+    svg.appendChild(
+      createSvgNode('circle', {
+        class: 'scan-svg-vertex',
+        cx: String(pt.x),
+        cy: String(pt.y),
+        r: '3.5',
+      })
+    );
+  }
+  return svg;
 }
 
 /**
@@ -71,6 +155,10 @@ function cloneScanBundle(bundle) {
   return {
     ...bundle,
     roomDimsIn: { ...bundle.roomDimsIn },
+    rawBoundsIn: bundle.rawBoundsIn ? { ...bundle.rawBoundsIn } : { ...bundle.roomDimsIn },
+    perimeterVerticesIn: bundle.perimeterVerticesIn
+      ? bundle.perimeterVerticesIn.map((v) => ({ xIn: v.xIn, zIn: v.zIn }))
+      : null,
     walls: bundle.walls.map((wall) => ({
       ...wall,
       baseboard: wall.baseboard ? { ...wall.baseboard } : null,
@@ -113,12 +201,14 @@ export class ScanImportModalView {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {import('../state/houseStore.js').HouseStore} [options.houseStore]
    * @param {import('../scene/scanGhostOverlay.js').ScanGhostOverlay} options.ghostOverlay
    * @param {import('../integrations/cloudHouseRepository.js').CloudSyncController} [options.cloudSync]
    * @param {import('../integrations/roomScanImportClient.js').FetchScanOptions} [options.clientOptions]
    */
-  constructor({ store, ghostOverlay, cloudSync, clientOptions = {} }) {
+  constructor({ store, houseStore, ghostOverlay, cloudSync, clientOptions = {} }) {
     this.store = store;
+    this.houseStore = houseStore ?? null;
     this.ghostOverlay = ghostOverlay;
     this.cloudSync = cloudSync ?? null;
     this.clientOptions = clientOptions;
@@ -422,7 +512,8 @@ export class ScanImportModalView {
     this.ghostOverlay.showScan(
       this.draftBundle,
       this.getPreviewRoomConfig(),
-      this.selectedFeatureIds
+      this.selectedFeatureIds,
+      this.includePerimeter
     );
   }
 
@@ -727,7 +818,8 @@ export class ScanImportModalView {
   loadBundle(bundle, statusMessage) {
     this.draftBundle = cloneScanBundle(bundle);
     this.includePerimeter = true;
-    this.activeWallId = this.draftBundle.walls[0]?.wallId ?? null;
+    const firstWall = this.draftBundle.walls[0];
+    this.activeWallId = firstWall ? firstWall.segmentWallId || firstWall.wallId : null;
     this.selectedFeatureIds = new Set();
     for (const wall of this.draftBundle.walls) {
       for (const feat of wall.features) {
@@ -778,21 +870,97 @@ export class ScanImportModalView {
     }
 
     const bundle = this.draftBundle;
+    const hasPolygon =
+      Array.isArray(bundle.perimeterVerticesIn) && bundle.perimeterVerticesIn.length >= 3;
     const activeWall =
-      bundle.walls.find((w) => w.wallId === this.activeWallId) ?? bundle.walls[0] ?? null;
-    if (!activeWall) {
+      bundle.walls.find((w) => (w.segmentWallId || w.wallId) === this.activeWallId) ??
+      bundle.walls[0] ??
+      null;
+    if (!activeWall && !hasPolygon) {
       this.reviewEl.hidden = true;
       return;
     }
-    this.activeWallId = activeWall.wallId;
+    this.activeWallId = activeWall ? activeWall.segmentWallId || activeWall.wallId : null;
 
     this.reviewEl.appendChild(this.buildMetadataCard(bundle));
-    if (bundle.walls.length > 1) {
-      this.reviewEl.appendChild(this.buildWallSelector(bundle.walls, activeWall.wallId));
+    if (hasPolygon) {
+      this.reviewEl.appendChild(this.buildPolygonPerimeterCard(bundle));
     }
-    this.reviewEl.appendChild(this.buildWallSummary(activeWall));
-    this.reviewEl.appendChild(this.buildFeatureList(activeWall));
+    if (bundle.walls.length > 1 && this.activeWallId) {
+      this.reviewEl.appendChild(this.buildWallSelector(bundle.walls, this.activeWallId));
+    }
+    if (activeWall) {
+      this.reviewEl.appendChild(this.buildWallSummary(activeWall));
+      this.reviewEl.appendChild(this.buildFeatureList(activeWall));
+    }
     this.reviewEl.hidden = false;
+  }
+
+  /**
+   * Builds the AR Perimeter Accuracy & 2D SVG Mini-Floorplan card for N-gon v2 scans.
+   * @private
+   * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+   * @returns {HTMLElement}
+   */
+  buildPolygonPerimeterCard(bundle) {
+    const vertices = bundle.perimeterVerticesIn ?? [];
+    const driftIn = bundle.loopClosureErrorIn;
+    const isHighDrift = driftIn === null || driftIn <= HIGH_CLOSURE_DRIFT_MAX_IN;
+    const driftText = driftIn !== null ? `Loop drift: ${driftIn}"` : 'AR Loop Closed';
+    const driftClass = isHighDrift
+      ? 'scan-confidence-badge scan-confidence-high'
+      : 'scan-confidence-badge scan-confidence-medium';
+
+    const calibText = bundle.tapeCalibrated ? 'Tape Calibrated' : 'VIO Uncalibrated';
+    const calibClass = bundle.tapeCalibrated
+      ? 'scan-confidence-badge scan-confidence-high'
+      : 'scan-confidence-badge scan-confidence-medium';
+
+    const header = createElement('div', { className: 'scan-wall-header' }, [
+      createElement('h3', {
+        className: 'scan-wall-heading',
+        textContent: `${vertices.length}-Corner Polygon Perimeter`,
+      }),
+      createElement('div', { className: 'account-badges' }, [
+        createElement('span', {
+          className: driftClass,
+          textContent: driftText,
+          attrs: { id: 'scan-loop-drift-badge' },
+        }),
+        createElement('span', {
+          className: calibClass,
+          textContent: calibText,
+          attrs: { id: 'scan-calibration-badge' },
+        }),
+      ]),
+    ]);
+
+    const svgWrap = createElement('div', { className: 'scan-svg-wrap' });
+    svgWrap.appendChild(buildPolygonFloorplanSvg(vertices));
+
+    const edgesList = createElement('div', {
+      className: 'scan-polygon-edges-grid',
+      attrs: { id: 'scan-polygon-edges-list' },
+    });
+    for (let i = 0; i < vertices.length; i += 1) {
+      const geom = computeWallSegmentGeometry(vertices, i, (i + 1) % vertices.length);
+      const lenRounded = roundTenth(geom.lengthIn);
+      edgesList.appendChild(
+        createElement('span', {
+          className: 'scan-polygon-edge-pill',
+          textContent: `W${i + 1}: ${formatDecimalFeet(lenRounded)} (${lenRounded}")`,
+        })
+      );
+    }
+
+    return createElement(
+      'div',
+      {
+        className: 'glass-light scan-meta-card scan-polygon-card',
+        attrs: { id: 'scan-polygon-card' },
+      },
+      [header, svgWrap, edgesList]
+    );
   }
 
   /**
@@ -852,19 +1020,20 @@ export class ScanImportModalView {
     });
 
     for (const wall of walls) {
-      const isSelected = wall.wallId === activeWallId;
+      const key = wall.segmentWallId || wall.wallId;
+      const isSelected = key === activeWallId;
       const btn = createElement('button', {
         className: isSelected
           ? 'btn btn-compact btn-accent scan-wall-pill'
           : 'btn btn-compact glass-light scan-wall-pill',
-        textContent: `${getWallLabel(wall.wallId)} (${wall.features.length})`,
+        textContent: `${getWallLabel(key)} (${wall.features.length})`,
         attrs: {
           type: 'button',
           'aria-pressed': String(isSelected),
         },
       });
       const onClick = () => {
-        this.activeWallId = wall.wallId;
+        this.activeWallId = key;
         this.renderReview();
       };
       btn.addEventListener('click', onClick);
@@ -884,12 +1053,13 @@ export class ScanImportModalView {
     const depthPct = Math.round(clamp(wall.depthCoverageRatio, 0, 1) * 100);
     const metricsText = `${wall.wallWidthIn}" × ${wall.wallHeightIn}" · Reproj ${wall.reprojectionErrorPx}px · Depth ${depthPct}%`;
 
+    const wallKey = wall.segmentWallId || wall.wallId;
     /** @type {Node[]} */
     const children = [
       createElement('div', { className: 'scan-wall-header' }, [
         createElement('h3', {
           className: 'scan-wall-heading',
-          textContent: getWallLabel(wall.wallId),
+          textContent: getWallLabel(wallKey),
         }),
         createElement('span', { className: 'scan-wall-metrics', textContent: metricsText }),
       ]),
@@ -1118,7 +1288,8 @@ export class ScanImportModalView {
       this.ghostOverlay.showScan(
         this.draftBundle,
         this.getPreviewRoomConfig(),
-        this.selectedFeatureIds
+        this.selectedFeatureIds,
+        this.includePerimeter
       );
     } else {
       this.ghostOverlay.clear();
@@ -1142,17 +1313,32 @@ export class ScanImportModalView {
     if (!this.draftBundle || this.store.isReadOnly()) {
       return;
     }
-    const patch = buildRoomPatchFromScan(
-      this.draftBundle,
-      this.store.getRoomConfig(),
-      this.selectedFeatureIds,
-      this.includePerimeter
-    );
     const selectedCount = this.selectedFeatureIds.size;
+    const polyCount =
+      this.includePerimeter && this.draftBundle.perimeterVerticesIn
+        ? this.draftBundle.perimeterVerticesIn.length
+        : 0;
     this.setPreviewActive(false);
-    this.store.applyRoomConfigPatch(patch);
+
+    if (this.houseStore) {
+      this.houseStore.applyScanBundle(
+        this.draftBundle,
+        this.selectedFeatureIds,
+        this.includePerimeter
+      );
+    } else {
+      const patch = buildRoomPatchFromScan(
+        this.draftBundle,
+        this.store.getRoomConfig(),
+        this.selectedFeatureIds,
+        this.includePerimeter
+      );
+      this.store.applyRoomConfigPatch(patch);
+    }
+
+    const shapeNote = polyCount >= 3 ? `${polyCount}-corner polygon, ` : '';
     this.store.setStatusMessage(
-      `Applied room scan (${selectedCount} feature${selectedCount === 1 ? '' : 's'}).`,
+      `Applied room scan (${shapeNote}${selectedCount} feature${selectedCount === 1 ? '' : 's'}).`,
       StatusTone.INFO
     );
     this.close();

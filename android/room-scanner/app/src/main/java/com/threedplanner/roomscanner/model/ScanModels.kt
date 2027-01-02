@@ -31,18 +31,26 @@ object RoomScanJson {
  */
 object RoomPerimeterLimits {
   const val SCHEMA_VERSION: Int = 1
-  const val WIDTH_MIN_IN: Double = 84.0
-  const val WIDTH_MAX_IN: Double = 160.0
-  const val LENGTH_MIN_IN: Double = 120.0
-  const val LENGTH_MAX_IN: Double = 220.0
-  const val CEILING_MIN_IN: Double = 80.0
-  const val CEILING_MAX_IN: Double = 120.0
-  const val KNEE_WALL_MIN_IN: Double = 42.0
-  const val KNEE_WALL_MAX_IN: Double = 84.0
+  const val WIDTH_MIN_IN: Double = 36.0
+  const val WIDTH_MAX_IN: Double = 480.0
+  const val LENGTH_MIN_IN: Double = 36.0
+  const val LENGTH_MAX_IN: Double = 480.0
+  const val CEILING_MIN_IN: Double = 60.0
+  const val CEILING_MAX_IN: Double = 240.0
+  const val KNEE_WALL_MIN_IN: Double = 24.0
+  const val KNEE_WALL_MAX_IN: Double = 180.0
   const val MAX_HANDOFF_BYTES: Int = 64 * 1024
-  const val MAX_WALLS: Int = 4
+  const val MAX_WALLS: Int = 16
   const val MAX_FEATURES_PER_WALL: Int = 64
+  const val MIN_PERIMETER_VERTICES: Int = 3
+  const val MAX_PERIMETER_VERTICES: Int = 16
 }
+
+@Serializable
+data class PerimeterVertexInDto(
+  val xIn: Double,
+  val zIn: Double,
+)
 
 @Serializable
 enum class WallId(val displayName: String, val shortLabel: String) {
@@ -174,6 +182,9 @@ data class SolvedWallResponseDto(
   val wall: SolvedWall,
   val handoffCode: String? = null,
   val handoffExpiresAt: String? = null,
+  val perimeterVerticesIn: List<PerimeterVertexInDto>? = null,
+  val loopClosureErrorIn: Double? = null,
+  val tapeCalibrated: Boolean? = null,
 )
 
 @Serializable
@@ -185,6 +196,9 @@ data class RoomScanBundle(
   val deviceModel: String? = null,
   val roomDimsIn: RoomDimsIn,
   val walls: List<SolvedWall>,
+  val perimeterVerticesIn: List<PerimeterVertexInDto>? = null,
+  val loopClosureErrorIn: Double? = null,
+  val tapeCalibrated: Boolean? = null,
 )
 
 @Serializable
@@ -236,6 +250,9 @@ data class WallSolveMetadata(
   val depthCoverageRatio: Double? = null,
   val depthWidth: Int? = null,
   val depthHeight: Int? = null,
+  val perimeterVerticesIn: List<PerimeterVertexInDto>? = null,
+  val loopClosureErrorIn: Double? = null,
+  val tapeCalibrated: Boolean? = null,
 )
 
 @Serializable

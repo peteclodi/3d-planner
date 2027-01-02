@@ -20,6 +20,7 @@ import {
   resolveSolidPlacement,
   snapValue,
 } from '../domain/geometryMath.js';
+import { clampItemToPolygonRoom } from '../domain/roomPolygonMath.js';
 import {
   createRoomConfig,
   DEFAULT_ROOM_CONFIG,
@@ -104,6 +105,9 @@ export class PlannerStore {
 
     /** @type {import('../domain/enums.js').HouseRoleValue | null} */
     this.activeHouseRole = null;
+
+    /** @type {import('../domain/roomPolygonMath.js').Vertex2D[] | null} */
+    this.activePolygonVertices = null;
 
     /** @type {Map<string, Set<StoreListener>>} */
     this.listeners = new Map();
@@ -271,6 +275,45 @@ export class PlannerStore {
     this.readOnly = nextReadOnly;
     this.activeHouseRole = nextRole;
     this.emit(StoreEvent.READ_ONLY_CHANGED);
+  }
+
+  /**
+   * Sets or clears an active non-rectangular N-gon room polygon (`>= 3` vertices) so
+   * furniture placement and floor dragging clamp inside L-shaped / alcove room perimeters.
+   * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D> | null} vertices
+   */
+  setActivePolygonVertices(vertices) {
+    this.activePolygonVertices =
+      Array.isArray(vertices) && vertices.length >= 3
+        ? vertices.map((v) => ({ xIn: v.xIn, zIn: v.zIn }))
+        : null;
+  }
+
+  /**
+   * Returns a copy of the active non-rectangular room polygon vertices, or `null` for standard rectangles.
+   * @returns {import('../domain/roomPolygonMath.js').Vertex2D[] | null}
+   */
+  getActivePolygonVertices() {
+    return this.activePolygonVertices
+      ? this.activePolygonVertices.map((v) => ({ xIn: v.xIn, zIn: v.zIn }))
+      : null;
+  }
+
+  /**
+   * Resolves solid furniture placement against both rectangular `roomConfig` / sibling items
+   * and any active non-rectangular N-gon polygon boundary.
+   * @private
+   * @param {import('../domain/furnitureCatalog.js').FurnitureItem} candidate
+   * @param {ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>} existingItems
+   * @param {{ x: number, z: number }} [preferredOrigin]
+   * @returns {{ x: number, z: number }}
+   */
+  resolvePlacementInActivePerimeter(candidate, existingItems, preferredOrigin) {
+    const pos = resolveSolidPlacement(candidate, existingItems, this.roomConfig, preferredOrigin);
+    if (!this.activePolygonVertices) {
+      return pos;
+    }
+    return clampItemToPolygonRoom({ ...candidate, x: pos.x, z: pos.z }, this.activePolygonVertices);
   }
 
   /**
@@ -543,7 +586,7 @@ export class PlannerStore {
     if (this.readOnly) {
       return candidate;
     }
-    const pos = resolveSolidPlacement(candidate, this.furnitureItems, this.roomConfig);
+    const pos = this.resolvePlacementInActivePerimeter(candidate, this.furnitureItems);
     const item = { ...candidate, x: pos.x, z: pos.z };
     this.recordRoomColor(item.color);
     this.furnitureItems = [...this.furnitureItems, item];
@@ -572,10 +615,9 @@ export class PlannerStore {
     const current = this.furnitureItems[index];
     const snappedX = snapValue(rawX, this.snapInches);
     const snappedZ = snapValue(rawZ, this.snapInches);
-    const resolved = resolveSolidPlacement(
+    const resolved = this.resolvePlacementInActivePerimeter(
       { ...current, x: snappedX, z: snappedZ },
       this.furnitureItems,
-      this.roomConfig,
       { x: current.x, z: current.z }
     );
     if (current.x === resolved.x && current.z === resolved.z) {
@@ -619,7 +661,7 @@ export class PlannerStore {
         : selected.h;
 
     const resized = { ...selected, w: nextW, d: nextD, h: nextH };
-    const pos = resolveSolidPlacement(resized, this.furnitureItems, this.roomConfig, {
+    const pos = this.resolvePlacementInActivePerimeter(resized, this.furnitureItems, {
       x: selected.x,
       z: selected.z,
     });
@@ -947,7 +989,7 @@ export class PlannerStore {
     const placed = [];
     let moved = false;
     for (const item of this.furnitureItems) {
-      const pos = resolveSolidPlacement(item, placed, this.roomConfig, { x: item.x, z: item.z });
+      const pos = this.resolvePlacementInActivePerimeter(item, placed, { x: item.x, z: item.z });
       if (pos.x !== item.x || pos.z !== item.z) {
         moved = true;
       }

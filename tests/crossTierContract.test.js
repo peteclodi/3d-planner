@@ -1,8 +1,17 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { DoorHinge, ScanFeatureKind, ScanSourceMode, WallId } from '../src/domain/enums.js';
+import {
+  DoorHinge,
+  RoomType,
+  ScanFeatureKind,
+  ScanSourceMode,
+  WallId,
+} from '../src/domain/enums.js';
+import { createRoomFromPreset } from '../src/domain/houseModel.js';
 import { DEFAULT_ROOM_CONFIG } from '../src/domain/roomConfig.js';
 import {
   ROOM_SCAN_SCHEMA_VERSION,
+  ROOM_SCAN_SCHEMA_VERSION_V2,
+  applyScanBundleToRoomV2,
   buildRoomPatchFromScan,
   normalizeHandoffCode,
   parseAndValidateRoomScanJson,
@@ -103,6 +112,10 @@ const SOLVED_WALL_URL = new URL(
   import.meta.url
 );
 const BUNDLE_URL = new URL('../docs/schemas/fixtures/room-scan-bundle-v1.json', import.meta.url);
+const BUNDLE_V2_LSHAPE_URL = new URL(
+  '../docs/schemas/fixtures/room-scan-bundle-v2-lshape.json',
+  import.meta.url
+);
 
 /**
  * Reads a UTF-8 file using Node's `node:fs` module without requiring `@types/node`.
@@ -126,20 +139,25 @@ describe('cross-tier golden schema contracts (v1)', () => {
   let solvedWallResponse;
   /** @type {string} */
   let bundleText;
+  /** @type {string} */
+  let bundleV2LShapeText;
   /** @type {unknown} */
   let rawBundle;
 
   beforeAll(async () => {
-    const [schemaText, metadataText, solvedWallText, loadedBundleText] = await Promise.all([
-      readUtf8(SCHEMA_URL),
-      readUtf8(METADATA_URL),
-      readUtf8(SOLVED_WALL_URL),
-      readUtf8(BUNDLE_URL),
-    ]);
+    const [schemaText, metadataText, solvedWallText, loadedBundleText, loadedBundleV2Text] =
+      await Promise.all([
+        readUtf8(SCHEMA_URL),
+        readUtf8(METADATA_URL),
+        readUtf8(SOLVED_WALL_URL),
+        readUtf8(BUNDLE_URL),
+        readUtf8(BUNDLE_V2_LSHAPE_URL),
+      ]);
     schema = JSON.parse(schemaText);
     metadata = JSON.parse(metadataText);
     solvedWallResponse = JSON.parse(solvedWallText);
     bundleText = loadedBundleText;
+    bundleV2LShapeText = loadedBundleV2Text;
     rawBundle = JSON.parse(loadedBundleText);
   });
 
@@ -263,5 +281,38 @@ describe('cross-tier golden schema contracts (v1)', () => {
     }
     expect(Number.isFinite(metadata.cameraPose.pitchDeg)).toBe(true);
     expect(Number.isFinite(metadata.cameraPose.rollDeg)).toBe(true);
+  });
+
+  it('validates room-scan-bundle-v2-lshape.json and produces 6 wallSegments via applyScanBundleToRoomV2', () => {
+    const bundle = parseAndValidateRoomScanJson(bundleV2LShapeText, DEFAULT_ROOM_CONFIG);
+
+    expect(bundle.schemaVersion).toBe(ROOM_SCAN_SCHEMA_VERSION_V2);
+    expect(bundle.sourceMode).toBe(ScanSourceMode.ARCORE_DEPTH_FUSED);
+    expect(bundle.deviceModel).toBe('Pixel 7 Pro');
+    expect(bundle.loopClosureErrorIn).toBe(1.2);
+    expect(bundle.tapeCalibrated).toBe(true);
+    expect(bundle.rawBoundsIn).toEqual({
+      width: 144,
+      length: 168,
+      ceilingH: 96,
+      kneeWallH: null,
+    });
+    expect(bundle.perimeterVerticesIn).toEqual([
+      { xIn: 0, zIn: 0 },
+      { xIn: 144, zIn: 0 },
+      { xIn: 144, zIn: 108 },
+      { xIn: 96, zIn: 108 },
+      { xIn: 96, zIn: 168 },
+      { xIn: 0, zIn: 168 },
+    ]);
+    expect(bundle.walls).toHaveLength(2);
+    expect(bundle.walls.map((w) => w.wallId)).toEqual([WallId.NORTH, WallId.WEST]);
+
+    const baseRoomV2 = createRoomFromPreset(RoomType.LIVING_ROOM);
+    const { nextRoomV2 } = applyScanBundleToRoomV2(bundle, baseRoomV2);
+
+    expect(nextRoomV2.perimeter.vertices).toEqual(bundle.perimeterVerticesIn);
+    expect(nextRoomV2.perimeter.isOrthogonalLocked).toBe(true);
+    expect(nextRoomV2.wallSegments).toHaveLength(6);
   });
 });

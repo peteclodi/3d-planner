@@ -445,8 +445,8 @@ object FirestoreHousePayloads {
     floorId: String,
     roomId: String,
     bundle: RoomScanBundle,
-    tapeCalibrated: Boolean = false,
-    loopClosureErrorIn: Double? = null,
+    tapeCalibrated: Boolean = bundle.tapeCalibrated == true,
+    loopClosureErrorIn: Double? = bundle.loopClosureErrorIn,
     serverTimestamp: Any,
   ): Map<String, Any?> {
     val safeUid = uid.trim().take(128)
@@ -457,6 +457,7 @@ object FirestoreHousePayloads {
     val sourceModeWire = (bundleMap["sourceMode"] as? String)?.take(40) ?: "arcore_depth_fused"
     val safeDeviceModel = sanitizeAuthDisplayName(bundle.deviceModel, fallback = "Android ARCore").take(80)
     val safeLoopClosure = loopClosureErrorIn?.takeIf { it.isFinite() && it in -10000.0..10000.0 }
+    val effectiveTapeCalibrated = tapeCalibrated || bundle.tapeCalibrated == true
 
     return mapOf(
       "roomId" to safeRoomId,
@@ -464,7 +465,7 @@ object FirestoreHousePayloads {
       "sourceMode" to sourceModeWire,
       "deviceModel" to safeDeviceModel,
       "loopClosureErrorIn" to safeLoopClosure,
-      "tapeCalibrated" to tapeCalibrated,
+      "tapeCalibrated" to effectiveTapeCalibrated,
       "bundle" to bundleMap,
       "createdByUid" to safeUid,
       "createdAt" to serverTimestamp,
@@ -481,8 +482,8 @@ object FirestoreHousePayloads {
     floorId: String,
     roomId: String,
     bundle: RoomScanBundle,
-    tapeCalibrated: Boolean = false,
-    loopClosureErrorIn: Double? = null,
+    tapeCalibrated: Boolean = bundle.tapeCalibrated == true,
+    loopClosureErrorIn: Double? = bundle.loopClosureErrorIn,
     serverTimestamp: Any,
   ): Map<String, Any?> {
     val safeFloorId = DeepLinkContract.sanitizeIdentifier(floorId, maxLength = 128) ?: DEFAULT_FLOOR_ID
@@ -491,6 +492,7 @@ object FirestoreHousePayloads {
     val sourceModeWire = (bundleMap["sourceMode"] as? String)?.take(40) ?: "arcore_depth_fused"
     val safeDeviceModel = sanitizeAuthDisplayName(bundle.deviceModel, fallback = "Android ARCore").take(80)
     val safeLoopClosure = loopClosureErrorIn?.takeIf { it.isFinite() && it in -10000.0..10000.0 }
+    val effectiveTapeCalibrated = tapeCalibrated || bundle.tapeCalibrated == true
 
     return mapOf(
       "roomId" to safeRoomId,
@@ -498,7 +500,7 @@ object FirestoreHousePayloads {
       "sourceMode" to sourceModeWire,
       "deviceModel" to safeDeviceModel,
       "loopClosureErrorIn" to safeLoopClosure,
-      "tapeCalibrated" to tapeCalibrated,
+      "tapeCalibrated" to effectiveTapeCalibrated,
       "bundle" to bundleMap,
       "updatedAt" to serverTimestamp,
     )
@@ -774,21 +776,22 @@ class FirestoreHouseSyncRepository(
         ?: FirestoreHousePayloads.DEFAULT_ROOM_ID
 
       val serverTs = FieldValue.serverTimestamp()
+      val effectiveTapeCalibrated = tapeCalibrated || bundle.tapeCalibrated == true
       val createPayload = FirestoreHousePayloads.buildScanDoc(
         uid = uid,
         floorId = safeFloorId,
         roomId = safeRoomId,
         bundle = bundle,
-        tapeCalibrated = tapeCalibrated,
-        loopClosureErrorIn = null,
+        tapeCalibrated = effectiveTapeCalibrated,
+        loopClosureErrorIn = bundle.loopClosureErrorIn,
         serverTimestamp = serverTs,
       )
       val updatePayload = FirestoreHousePayloads.buildScanUpdateDoc(
         floorId = safeFloorId,
         roomId = safeRoomId,
         bundle = bundle,
-        tapeCalibrated = tapeCalibrated,
-        loopClosureErrorIn = null,
+        tapeCalibrated = effectiveTapeCalibrated,
+        loopClosureErrorIn = bundle.loopClosureErrorIn,
         serverTimestamp = serverTs,
       )
 

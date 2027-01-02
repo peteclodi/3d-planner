@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.threedplanner.roomscanner.BuildConfig
+import com.threedplanner.roomscanner.ar.ArPerimeterTracker
 import com.threedplanner.roomscanner.ar.ArTelemetryState
 import com.threedplanner.roomscanner.ar.DepthFrameEncoder
 import com.threedplanner.roomscanner.ar.DepthWarmupStatus
+import com.threedplanner.roomscanner.ar.LiveRubberBandPreview
+import com.threedplanner.roomscanner.ar.PerimeterLoopSolver
+import com.threedplanner.roomscanner.ar.SolvedPerimeter
 import com.threedplanner.roomscanner.ar.SynchronizedArCapture
 import com.threedplanner.roomscanner.auth.AuthRepository
 import com.threedplanner.roomscanner.auth.AuthUserSummary
@@ -21,6 +25,7 @@ import com.threedplanner.roomscanner.data.RoomVisionApi
 import com.threedplanner.roomscanner.data.UploadedScanRecord
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.model.HandoffResponse
+import com.threedplanner.roomscanner.model.PerimeterVertexInDto
 import com.threedplanner.roomscanner.model.Point2DDto
 import com.threedplanner.roomscanner.model.RoomDimsIn
 import com.threedplanner.roomscanner.model.RoomScanBundle
@@ -54,8 +59,21 @@ enum class PerimeterField(val label: String) {
   KNEE_WALL("Knee Wall"),
 }
 
+enum class PerimeterInputMode(val label: String) {
+  GUIDED_AR_PERIMETER("Guided AR Perimeter"),
+  MANUAL_TAPE("Manual Tape Entry"),
+}
+
 data class WallScanUiState(
   val currentStep: ScanStep = ScanStep.PERIMETER_SETUP,
+  val perimeterInputMode: PerimeterInputMode = PerimeterInputMode.MANUAL_TAPE,
+  val pinnedCornersIn: List<PerimeterVertexInDto> = emptyList(),
+  val lastClosingResightIn: PerimeterVertexInDto? = null,
+  val pinnedCeilingHIn: Double? = null,
+  val pinnedKneeWallHIn: Double? = null,
+  val snapManhattanAngles: Boolean = true,
+  val solvedPerimeter: SolvedPerimeter? = null,
+  val selectedCalibrationEdgeIndex: Int = 0,
   val widthInput: String = "120",
   val lengthInput: String = "144",
   val ceilingHInput: String = "96",
@@ -119,6 +137,18 @@ data class WallScanUiState(
   val canCaptureNow: Boolean
     get() = !isSolvingWall && (!isDepthRequiredForCapture || arTelemetry.dfmWarmup.isReady)
 
+  val needsLiveArCamera: Boolean
+    get() = currentStep == ScanStep.AR_CAPTURE ||
+      (currentStep == ScanStep.PERIMETER_SETUP &&
+        perimeterInputMode == PerimeterInputMode.GUIDED_AR_PERIMETER &&
+        solvedPerimeter == null)
+
+  val liveRubberBandPreview: LiveRubberBandPreview?
+    get() = ArPerimeterTracker.computeLiveRubberBandPreview(
+      pinnedCornersIn = pinnedCornersIn,
+      liveFloorHitIn = arTelemetry.liveFloorHitIn,
+    )
+
   val effectiveSourceMode: ScanSourceMode
     get() = if (arTelemetry.isRawDepthSupported && !forcePhotoOnly) {
       ScanSourceMode.ARCORE_DEPTH_FUSED
@@ -136,6 +166,9 @@ data class WallScanUiState(
       deviceModel = lastDeviceModel,
       roomDimsIn = dims,
       walls = WallId.entries.mapNotNull { solvedWalls[it] },
+      perimeterVerticesIn = solvedPerimeter?.verticesIn,
+      loopClosureErrorIn = solvedPerimeter?.rawClosureErrorIn,
+      tapeCalibrated = solvedPerimeter?.tapeCalibrated,
     )
   }
 
@@ -336,6 +369,192 @@ class WallScanViewModel(
   fun updateLength(value: String) = updatePerimeterField { copy(lengthInput = value) }
   fun updateCeilingH(value: String) = updatePerimeterField { copy(ceilingHInput = value) }
   fun updateKneeWallH(value: String) = updatePerimeterField { copy(kneeWallHInput = value) }
+
+  fun setPerimeterInputMode(mode: PerimeterInputMode) {
+    _uiState.update { it.copy(perimeterInputMode = mode, errorMessage = null) }
+  }
+
+  fun pinPerimeterCorner() {
+    val hit = _uiState.value.arTelemetry.liveFloorHitIn
+    if (hit == null) {
+      _uiState.update {
+        it.copy(
+          errorMessage = if (it.arTelemetry.hasFloorPlane) {
+            "Aim the center reticle downward at a floor corner to pin it."
+          } else {
+            "Move phone slowly over the floor until the floor plane locks."
+          },
+        )
+      }
+      return
+    }
+    pinPerimeterCornerAt(hit)
+  }
+
+  fun pinPerimeterCornerAt(pointIn: PerimeterVertexInDto) {
+    _uiState.update { state ->
+      if (state.pinnedCornersIn.size >= com.threedplanner.roomscanner.model.RoomPerimeterLimits.MAX_PERIMETER_VERTICES) {
+        return@update state.copy(
+          errorMessage = "Maximum ${com.threedplanner.roomscanner.model.RoomPerimeterLimits.MAX_PERIMETER_VERTICES} corners reached; close the loop.",
+        )
+      }
+      val updated = state.pinnedCornersIn + pointIn
+      state.copy(
+        pinnedCornersIn = updated,
+        solvedPerimeter = null,
+        errorMessage = null,
+        statusMessage = "Pinned corner ${updated.size}.",
+      )
+    }
+  }
+
+  fun undoPerimeterCorner() {
+    _uiState.update { state ->
+      if (state.pinnedCornersIn.isEmpty()) return@update state
+      state.copy(
+        pinnedCornersIn = state.pinnedCornersIn.dropLast(1),
+        solvedPerimeter = null,
+        errorMessage = null,
+      )
+    }
+  }
+
+  fun resetGuidedPerimeter() {
+    _uiState.update {
+      it.copy(
+        pinnedCornersIn = emptyList(),
+        lastClosingResightIn = null,
+        pinnedCeilingHIn = null,
+        pinnedKneeWallHIn = null,
+        solvedPerimeter = null,
+        selectedCalibrationEdgeIndex = 0,
+        errorMessage = null,
+      )
+    }
+  }
+
+  fun pinPerimeterCeilingHeight() = pinWallHeightInternal(isKneeWall = false)
+
+  fun pinPerimeterKneeWallHeight() = pinWallHeightInternal(isKneeWall = true)
+
+  private fun pinWallHeightInternal(isKneeWall: Boolean) {
+    val state = _uiState.value
+    val pose = state.arTelemetry.liveCameraPose
+    val floorY = state.arTelemetry.floorYWorldMeters
+    val edge = when {
+      state.pinnedCornersIn.size >= 2 ->
+        state.pinnedCornersIn[state.pinnedCornersIn.size - 2] to state.pinnedCornersIn.last()
+      state.solvedPerimeter != null && state.solvedPerimeter.edges.isNotEmpty() ->
+        state.solvedPerimeter.edges.first().start to state.solvedPerimeter.edges.first().end
+      else -> null
+    }
+    if (pose == null || floorY == null || edge == null) {
+      _uiState.update {
+        it.copy(errorMessage = "Pin at least 2 floor corners along a wall before pinning wall height.")
+      }
+      return
+    }
+    val heightIn = ArPerimeterTracker.intersectCameraRayWithWallPlaneHeightIn(
+      pose = pose,
+      floorYWorldMeters = floorY,
+      edgeStartIn = edge.first,
+      edgeEndIn = edge.second,
+    )
+    if (heightIn == null) {
+      _uiState.update {
+        it.copy(errorMessage = "Aim directly at the ceiling or knee-wall line above the last wall.")
+      }
+      return
+    }
+    updatePerimeterField {
+      if (isKneeWall) {
+        copy(
+          pinnedKneeWallHIn = heightIn,
+          kneeWallHInput = DeepLinkContract.formatDimensionInput(heightIn),
+          statusMessage = "Pinned knee wall: ${DeepLinkContract.formatFeetAndInches(heightIn)}",
+        )
+      } else {
+        copy(
+          pinnedCeilingHIn = heightIn,
+          ceilingHInput = DeepLinkContract.formatDimensionInput(heightIn),
+          statusMessage = "Pinned ceiling: ${DeepLinkContract.formatFeetAndInches(heightIn)}",
+        )
+      }
+    }
+  }
+
+  fun closePerimeterLoop(explicitResightCorner0In: PerimeterVertexInDto? = null) {
+    val state = _uiState.value
+    val resight = explicitResightCorner0In ?: state.arTelemetry.liveFloorHitIn?.takeIf { hit ->
+      val first = state.pinnedCornersIn.firstOrNull() ?: return@takeIf false
+      kotlin.math.hypot(hit.xIn - first.xIn, hit.zIn - first.zIn) <= 36.0
+    }
+    val ceilingH = state.pinnedCeilingHIn
+      ?: state.ceilingHInput.toDoubleOrNull()
+      ?: 96.0
+    val kneeH = state.pinnedKneeWallHIn
+      ?: state.kneeWallHInput.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+
+    PerimeterLoopSolver.solve(
+      rawCornersIn = state.pinnedCornersIn,
+      closingResightCorner0In = resight,
+      ceilingHIn = ceilingH,
+      kneeWallHIn = kneeH,
+      snapManhattanAngles = state.snapManhattanAngles,
+    ).onSuccess { solved ->
+      updatePerimeterField {
+        copy(
+          lastClosingResightIn = resight,
+          solvedPerimeter = solved,
+          selectedCalibrationEdgeIndex = 0,
+          widthInput = DeepLinkContract.formatDimensionInput(solved.roomDimsIn.width),
+          lengthInput = DeepLinkContract.formatDimensionInput(solved.roomDimsIn.length),
+          ceilingHInput = DeepLinkContract.formatDimensionInput(solved.roomDimsIn.ceilingH),
+          kneeWallHInput = solved.roomDimsIn.kneeWallH?.let(DeepLinkContract::formatDimensionInput).orEmpty(),
+          statusMessage = "Solved ${solved.verticesIn.size}-corner perimeter (${solved.accuracyTier.label}).",
+        )
+      }
+    }.onFailure { err ->
+      _uiState.update {
+        it.copy(errorMessage = err.message ?: "Unable to close perimeter loop.")
+      }
+    }
+  }
+
+  fun setSnapManhattanAngles(enabled: Boolean) {
+    _uiState.update { it.copy(snapManhattanAngles = enabled) }
+    val state = _uiState.value
+    if (state.solvedPerimeter != null && state.pinnedCornersIn.size >= 3) {
+      closePerimeterLoop(explicitResightCorner0In = state.lastClosingResightIn)
+    }
+  }
+
+  fun selectCalibrationEdge(edgeIndex: Int) {
+    _uiState.update { it.copy(selectedCalibrationEdgeIndex = edgeIndex.coerceAtLeast(0)) }
+  }
+
+  fun calibratePerimeterWithTape(edgeIndex: Int, tapeLengthIn: Double) {
+    val currentSolved = _uiState.value.solvedPerimeter ?: return
+    PerimeterLoopSolver.calibrateWithSingleTapeMeasurement(
+      solved = currentSolved,
+      edgeIndex = edgeIndex,
+      tapeLengthIn = tapeLengthIn,
+    ).onSuccess { calibrated ->
+      updatePerimeterField {
+        copy(
+          solvedPerimeter = calibrated,
+          selectedCalibrationEdgeIndex = edgeIndex,
+          widthInput = DeepLinkContract.formatDimensionInput(calibrated.roomDimsIn.width),
+          lengthInput = DeepLinkContract.formatDimensionInput(calibrated.roomDimsIn.length),
+          statusMessage = "Calibrated wall ${edgeIndex + 1} to ${DeepLinkContract.formatFeetAndInches(tapeLengthIn)} (Excellent).",
+        )
+      }
+    }.onFailure { err ->
+      _uiState.update {
+        it.copy(errorMessage = err.message ?: "Invalid tape calibration measurement.")
+      }
+    }
+  }
 
   private fun updatePerimeterField(transform: WallScanUiState.() -> WallScanUiState) {
     _uiState.update { current ->
@@ -738,7 +957,7 @@ class WallScanViewModel(
         floorId = targetFloorId,
         roomId = targetRoomId,
         bundle = bundle,
-        tapeCalibrated = false,
+        tapeCalibrated = state.solvedPerimeter?.tapeCalibrated == true,
       ).onSuccess { record ->
         _uiState.update { current ->
           current.copy(
@@ -964,6 +1183,9 @@ class WallScanViewModel(
       depthCoverageRatio = capture.depthCoverageRatio,
       depthWidth = capture.frame.depthWidth,
       depthHeight = capture.frame.depthHeight,
+      perimeterVerticesIn = state.solvedPerimeter?.verticesIn,
+      loopClosureErrorIn = state.solvedPerimeter?.rawClosureErrorIn,
+      tapeCalibrated = state.solvedPerimeter?.tapeCalibrated,
     )
 
     _uiState.update {
@@ -1093,6 +1315,12 @@ class WallScanViewModel(
       // context and room selection, then re-resolve (auto-selecting only a sole room on the floor).
       val reset = current.copy(
         currentStep = ScanStep.PERIMETER_SETUP,
+        pinnedCornersIn = emptyList(),
+        lastClosingResightIn = null,
+        pinnedCeilingHIn = null,
+        pinnedKneeWallHIn = null,
+        solvedPerimeter = null,
+        selectedCalibrationEdgeIndex = 0,
         selectedWall = WallId.NORTH,
         isHintModeArmed = false,
         roughHints = emptyList(),
