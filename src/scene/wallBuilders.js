@@ -1,10 +1,14 @@
 import * as THREE from 'three';
+import { DEFAULT_ROOM_ARCHITECTURAL_CONFIG } from '../domain/architecturalCatalog.js';
 import {
   ClosetVisitor,
   ContextTargetKind,
   DoorHinge,
   DoorId,
+  DoorPanelStyle,
+  DoorStyle,
   FeatureId,
+  TrimProfile,
   WallId,
 } from '../domain/enums.js';
 import {
@@ -21,6 +25,7 @@ import {
   addRadiator,
 } from './builtinBuilders.js';
 import { addClosetEasterEgg } from './closetEasterEggBuilder.js';
+import { getSharedGeometryPool } from './parametricFurnitureBuilders.js';
 import { addWestWallClock } from './wallClockBuilder.js';
 import {
   addRectangularHole,
@@ -38,7 +43,28 @@ import {
  */
 
 /**
- * Adds a 3-piece hollow door jamb/casing frame spanning the wall thickness.
+ * Adds a pooled unit-box mesh to `parent`.
+ * @param {THREE.Object3D} parent
+ * @param {number} sx
+ * @param {number} sy
+ * @param {number} sz
+ * @param {number} x
+ * @param {number} y
+ * @param {number} z
+ * @param {THREE.Material} mat
+ * @returns {THREE.Mesh}
+ */
+function addPooledWallBox(parent, sx, sy, sz, x, y, z, mat) {
+  const mesh = new THREE.Mesh(getSharedGeometryPool().box, mat);
+  mesh.scale.set(Math.max(0.08, sx), Math.max(0.08, sy), Math.max(0.08, sz));
+  mesh.position.set(x, y, z);
+  parent.add(mesh);
+  return mesh;
+}
+
+/**
+ * Adds a 3-piece hollow door jamb/casing frame spanning the wall thickness,
+ * parameterized by `casingProfile` (`FLAT`, `SHAKER`, `COLONIAL`, `CROWN`).
  * @param {THREE.Group} doorGroup
  * @param {number} centerX
  * @param {number} zNorth
@@ -46,10 +72,21 @@ import {
  * @param {number} doorHeight
  * @param {number} wallT
  * @param {THREE.MeshStandardMaterial} trimMat
+ * @param {import('../domain/enums.js').TrimProfileValue} [casingProfile]
  */
-function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wallT, trimMat) {
+function addHollowDoorFrame(
+  doorGroup,
+  centerX,
+  zNorth,
+  zSouth,
+  doorHeight,
+  wallT,
+  trimMat,
+  casingProfile = TrimProfile.COLONIAL
+) {
   const frameDepth = wallT + 1.4;
-  const casingW = 2.4;
+  const casingW =
+    casingProfile === TrimProfile.FLAT ? 1.8 : casingProfile === TrimProfile.CROWN ? 2.8 : 2.4;
   const width = Math.max(1, zSouth - zNorth);
   const centerZ = (zNorth + zSouth) / 2;
 
@@ -59,6 +96,20 @@ function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wall
   );
   header.position.set(centerX, doorHeight + casingW / 2, centerZ);
   doorGroup.add(header);
+
+  if (casingProfile === TrimProfile.CROWN || casingProfile === TrimProfile.COLONIAL) {
+    const capH = casingProfile === TrimProfile.CROWN ? 1.4 : 0.8;
+    addPooledWallBox(
+      doorGroup,
+      frameDepth + 0.8,
+      capH,
+      width + casingW * 2 + 2.2,
+      centerX,
+      doorHeight + casingW + capH * 0.5,
+      centerZ,
+      trimMat
+    );
+  }
 
   const northJamb = new THREE.Mesh(new THREE.BoxGeometry(frameDepth, doorHeight, casingW), trimMat);
   northJamb.position.set(centerX, doorHeight / 2, zNorth - casingW / 2);
@@ -70,8 +121,69 @@ function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wall
 }
 
 /**
- * Builds a hinged door leaf angled slightly ajar toward its swing direction
- * so the real doorway opening is clearly visible.
+ * Adds decorative door panel moldings (`FLUSH`, `TWO_PANEL`, `FOUR_PANEL`, `SIX_PANEL`, `FRENCH_GRID`)
+ * onto a door leaf centered at `(0, centerY, centerZ)` inside `pivot`.
+ * @param {THREE.Group} pivot
+ * @param {import('../domain/enums.js').DoorPanelStyleValue} panelStyle
+ * @param {number} doorWidth
+ * @param {number} doorHeight
+ * @param {number} centerZ
+ * @param {number} leafColor
+ */
+function addDoorLeafPanelDetails(pivot, panelStyle, doorWidth, doorHeight, centerZ, leafColor) {
+  if (panelStyle === DoorPanelStyle.FLUSH) {
+    return;
+  }
+  const panelColor = new THREE.Color(leafColor).multiplyScalar(0.84);
+  const panelMat = new THREE.MeshStandardMaterial({ color: panelColor, roughness: 0.62 });
+
+  if (panelStyle === DoorPanelStyle.FRENCH_GRID) {
+    const liteW = Math.max(6, doorWidth - 7);
+    const liteH = Math.max(12, doorHeight * 0.62);
+    const liteY = doorHeight * 0.58;
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xdbeafe,
+      emissive: 0x93c5fd,
+      emissiveIntensity: 0.12,
+      roughness: 0.2,
+      transparent: true,
+      opacity: 0.55,
+    });
+    addPooledWallBox(pivot, 2.05, liteH, liteW, 0, liteY, centerZ, glassMat);
+    addPooledWallBox(pivot, 2.2, liteH, 0.7, 0, liteY, centerZ, panelMat);
+    addPooledWallBox(pivot, 2.2, 0.7, liteW, 0, liteY - liteH * 0.18, centerZ, panelMat);
+    addPooledWallBox(pivot, 2.2, 0.7, liteW, 0, liteY + liteH * 0.18, centerZ, panelMat);
+    return;
+  }
+
+  const cols = panelStyle === DoorPanelStyle.TWO_PANEL ? 1 : 2;
+  const rows = panelStyle === DoorPanelStyle.SIX_PANEL ? 3 : 2;
+  const innerW = Math.max(4, doorWidth - 6.5);
+  const innerH = Math.max(10, doorHeight - 11);
+  const cellW = innerW / cols;
+  const cellH = innerH / rows;
+
+  for (let r = 0; r < rows; r += 1) {
+    const py = 5.5 + cellH * (r + 0.5);
+    for (let c = 0; c < cols; c += 1) {
+      const pz = centerZ - innerW * 0.5 + cellW * (c + 0.5);
+      addPooledWallBox(
+        pivot,
+        2.05,
+        Math.max(2, cellH - 2.6),
+        Math.max(2, cellW - 2.0),
+        0,
+        py,
+        pz,
+        panelMat
+      );
+    }
+  }
+}
+
+/**
+ * Builds a hinged or styled door leaf (`SINGLE`, `DOUBLE`, `BIFOLD`, `POCKET`, `BARN`, `ARCHWAY`)
+ * keeping `pivot` as the primary `THREE.Group` child of `doorGroup`.
  * @param {Object} params
  * @param {THREE.Group} params.doorGroup
  * @param {import('../domain/enums.js').WallIdValue} params.wallSide
@@ -84,6 +196,8 @@ function addHollowDoorFrame(doorGroup, centerX, zNorth, zSouth, doorHeight, wall
  * @param {number} params.leafColor
  * @param {number} params.knobY
  * @param {number} [params.openAngleRad]
+ * @param {import('../domain/enums.js').DoorStyleValue} [params.doorStyle]
+ * @param {import('../domain/enums.js').DoorPanelStyleValue} [params.panelStyle]
  * @returns {DoorLeafController}
  */
 function addHingedDoorLeaf({
@@ -98,6 +212,8 @@ function addHingedDoorLeaf({
   leafColor,
   knobY,
   openAngleRad = DOOR_AJAR_RAD,
+  doorStyle = DoorStyle.SINGLE,
+  panelStyle = DoorPanelStyle.SIX_PANEL,
 }) {
   const tf = computeDoorLeafTransform({
     wallSide,
@@ -113,21 +229,70 @@ function addHingedDoorLeaf({
   const pivot = new THREE.Group();
   pivot.position.set(hingeX, 0, pivotZ);
   pivot.rotation.y = tf.rotationYRad;
+  pivot.userData.doorStyle = doorStyle;
+  pivot.userData.panelStyle = panelStyle;
 
+  if (doorStyle === DoorStyle.ARCHWAY) {
+    doorGroup.add(pivot);
+    return {
+      setOpenAngle(angleRad) {
+        pivot.rotation.y = leafDir * targetSignX * angleRad;
+      },
+    };
+  }
+
+  if (doorStyle === DoorStyle.BARN) {
+    const trackMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      metalness: 0.7,
+      roughness: 0.35,
+    });
+    addPooledWallBox(
+      doorGroup,
+      1.1,
+      1.5,
+      doorWidth * 1.85,
+      hingeX + (isXMaxWall ? -1.5 : 1.5),
+      doorHeight + 4.2,
+      pivotZ + leafDir * (doorWidth * 0.5),
+      trackMat
+    );
+  }
+
+  const leafCenterZ = leafDir * (doorWidth / 2);
   const leaf = new THREE.Mesh(
     new THREE.BoxGeometry(1.8, doorHeight - 0.5, doorWidth - 0.4),
     new THREE.MeshStandardMaterial({ color: leafColor, roughness: 0.65 })
   );
-  leaf.position.set(0, (doorHeight - 0.5) / 2, leafDir * (doorWidth / 2));
+  leaf.position.set(0, (doorHeight - 0.5) / 2, leafCenterZ);
   leaf.castShadow = true;
   pivot.add(leaf);
+
+  if (doorStyle === DoorStyle.DOUBLE || doorStyle === DoorStyle.BIFOLD) {
+    const seamMat = new THREE.MeshStandardMaterial({ color: 0x29170b, roughness: 0.8 });
+    addPooledWallBox(
+      pivot,
+      2.0,
+      doorHeight - 0.6,
+      0.45,
+      0,
+      (doorHeight - 0.5) / 2,
+      leafCenterZ,
+      seamMat
+    );
+  }
+
+  addDoorLeafPanelDetails(pivot, panelStyle, doorWidth, doorHeight, leafCenterZ, leafColor);
 
   const knobMat = new THREE.MeshStandardMaterial({
     color: 0xd97706,
     metalness: 0.7,
     roughness: 0.3,
   });
-  const knobZ = leafDir * Math.max(3, doorWidth - 3.5);
+  const knobZ =
+    doorStyle === DoorStyle.DOUBLE
+      ? leafCenterZ + leafDir * 1.8
+      : leafDir * Math.max(3, doorWidth - 3.5);
   const knobInner = new THREE.Mesh(new THREE.SphereGeometry(1.25, 12, 12), knobMat);
   knobInner.position.set(isXMaxWall ? -1.4 : 1.4, knobY, knobZ);
   pivot.add(knobInner);
@@ -159,6 +324,7 @@ function addHingedDoorLeaf({
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
  * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
+ * @param {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig} [params.archConfig]
  * @returns {{ wall: THREE.Mesh, radiatorGroup: THREE.Group, westWindowGroup: THREE.Group, wallClockGroup: THREE.Group, wallClock: import('./wallClockBuilder.js').WallClockController }}
  */
 export function buildWestWall({
@@ -173,6 +339,7 @@ export function buildWestWall({
   wallMat,
   trimMat,
   textureProvider,
+  archConfig = DEFAULT_ROOM_ARCHITECTURAL_CONFIG,
 }) {
   const shape = createGableWallShape(width, ceilingH, kneeWallH, slopeRun);
   const rawWinX = width - cfg.winFromEast - cfg.winWidth / 2;
@@ -221,7 +388,8 @@ export function buildWestWall({
     width,
     wallT,
     { minX, maxX, minY, maxY },
-    trimMat
+    trimMat,
+    archConfig.windows
   );
   const clockResult = addWestWallClock(wall, { cfg, minWinX: minX, textureProvider });
   tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.WEST });
@@ -240,7 +408,7 @@ export function buildWestWall({
 }
 
 /**
- * Builds the East drywall gable wall (Z=length, light blue) and white baseboard trim.
+ * Builds the East drywall gable wall (Z=length, light blue) and parametric baseboard/crown/wainscot trim.
  * @param {Object} params
  * @param {number} params.width
  * @param {number} params.length
@@ -250,6 +418,7 @@ export function buildWestWall({
  * @param {number} params.wallT
  * @param {THREE.MeshStandardMaterial} params.drywallMat
  * @param {THREE.MeshStandardMaterial} params.whiteTrimMat
+ * @param {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig} [params.archConfig]
  * @returns {THREE.Mesh}
  */
 export function buildEastWall({
@@ -261,6 +430,7 @@ export function buildEastWall({
   wallT,
   drywallMat,
   whiteTrimMat,
+  archConfig = DEFAULT_ROOM_ARCHITECTURAL_CONFIG,
 }) {
   const shape = createGableWallShape(width, ceilingH, kneeWallH, slopeRun);
   const geo = new THREE.ExtrudeGeometry(shape, { depth: wallT, bevelEnabled: false });
@@ -269,9 +439,29 @@ export function buildEastWall({
   const wall = new THREE.Mesh(geo, drywallMat);
   wall.receiveShadow = true;
 
-  const base = new THREE.Mesh(new THREE.BoxGeometry(width, 3.5, 0.8), whiteTrimMat);
-  base.position.set(width / 2, 1.75, length - 0.4);
+  const bbH = clamp(archConfig.trim?.baseboardHeightIn ?? 4.5, 2, 10);
+  const base = new THREE.Mesh(new THREE.BoxGeometry(width, bbH, 0.8), whiteTrimMat);
+  base.position.set(width / 2, bbH / 2, length - 0.4);
   wall.add(base);
+
+  if (archConfig.trim?.wainscotingEnabled) {
+    const chairY = Math.min(36, kneeWallH - 4);
+    addPooledWallBox(wall, width, 2.0, 1.0, width / 2, chairY, length - 0.5, whiteTrimMat);
+  }
+  if (archConfig.trim?.crownMoldingEnabled && width - slopeRun > 4) {
+    const flatSpan = width - slopeRun;
+    addPooledWallBox(
+      wall,
+      flatSpan,
+      3.0,
+      1.6,
+      slopeRun + flatSpan * 0.5,
+      ceilingH - 1.5,
+      length - 0.8,
+      whiteTrimMat
+    );
+  }
+
   tagContextTarget(wall, { kind: ContextTargetKind.WALL, wallId: WallId.EAST });
   tagFeatureTarget(wall, {
     kind: ContextTargetKind.FEATURE,
@@ -293,6 +483,7 @@ export function buildEastWall({
  * @param {THREE.MeshStandardMaterial} params.wallMat
  * @param {THREE.MeshStandardMaterial} params.trimMat
  * @param {number} [params.openAngleRad]
+ * @param {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig} [params.archConfig]
  * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, entryDoorGroup: THREE.Group, entryDoorController: DoorLeafController }}
  */
 export function buildNorthWall({
@@ -304,6 +495,7 @@ export function buildNorthWall({
   wallMat,
   trimMat,
   openAngleRad = cfg.doorOpen ? DOOR_AJAR_RAD : 0,
+  archConfig = DEFAULT_ROOM_ARCHITECTURAL_CONFIG,
 }) {
   const northWall = new THREE.Group();
   const doorSouthZ = clamp(length - cfg.doorFromSouth, 2, length - 0.5);
@@ -327,6 +519,12 @@ export function buildNorthWall({
   northWall.add(panel);
 
   addScallopedTrim(northWall, length, 4, 1, width - 0.5, ceilingH - 2, length / 2, Math.PI / 2, 0);
+  if (archConfig.trim?.crownMoldingEnabled) {
+    addPooledWallBox(northWall, 1.6, 3.0, length, width - 0.8, ceilingH - 1.5, length / 2, trimMat);
+  }
+  if (archConfig.trim?.wainscotingEnabled && doorNorthZ > 4) {
+    addPooledWallBox(northWall, 1.0, 2.0, doorNorthZ, width - 0.5, 34, doorNorthZ * 0.5, trimMat);
+  }
 
   const swing = computeDoorSwingGeometry({
     wallSide: WallId.NORTH,
@@ -345,7 +543,8 @@ export function buildNorthWall({
     doorSouthZ,
     doorH,
     wallT,
-    trimMat
+    trimMat,
+    archConfig.doors?.casingProfile ?? TrimProfile.COLONIAL
   );
   const entryDoorController = addHingedDoorLeaf({
     doorGroup: entryDoorGroup,
@@ -359,6 +558,8 @@ export function buildNorthWall({
     leafColor: 0xa66434,
     knobY: 36,
     openAngleRad,
+    doorStyle: archConfig.doors?.entryDoorStyle ?? DoorStyle.SINGLE,
+    panelStyle: archConfig.doors?.entryPanelStyle ?? DoorPanelStyle.SIX_PANEL,
   });
 
   const entryDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.ENTRY };
@@ -379,34 +580,12 @@ export function buildNorthWall({
 }
 
 /**
- * Builds the South knee wall (X=0) with real glass block window hole and closet doorway cutout,
- * normalized pine paneling UVs, hinged closet door, and built-in bookcase.
- * @param {Object} params
- * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
- * @param {number} params.length
- * @param {number} params.kneeWallH
- * @param {number} params.wallT
- * @param {THREE.MeshStandardMaterial} params.wallMat
- * @param {THREE.MeshStandardMaterial} params.trimMat
- * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
- * @param {import('../domain/enums.js').ClosetVisitorValue} [params.closetVisitor]
- * @param {boolean} [params.isNighttime]
- * @param {number} [params.openAngleRad]
- * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, closetDoorController: DoorLeafController, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null, closetPortal: import('./closetEasterEggBuilder.js').ClosetPortalController | null }}
+ * Computes clamped doorway and glass-block cutout bounds along the South knee wall.
+ * @param {import('../domain/roomConfig.js').RoomConfig} cfg
+ * @param {number} length
+ * @param {number} kneeWallH
  */
-export function buildSouthWall({
-  cfg,
-  length,
-  kneeWallH,
-  wallT,
-  wallMat,
-  trimMat,
-  textureProvider,
-  closetVisitor = ClosetVisitor.SULLEY,
-  isNighttime = false,
-  openAngleRad = cfg.closetOpen ? DOOR_AJAR_RAD : 0,
-}) {
-  const southWall = new THREE.Group();
+function computeSouthWallCutouts(cfg, length, kneeWallH) {
   const closetSouthZ = clamp(
     length - cfg.gbFromSouth - cfg.gbWidth - cfg.closetGapFromGB,
     2,
@@ -414,10 +593,6 @@ export function buildSouthWall({
   );
   const closetNorthZ = clamp(closetSouthZ - cfg.closetWidth, 0.5, closetSouthZ - 1);
   const clH = clamp(Math.min(cfg.closetHeight, kneeWallH - 2), 12, kneeWallH - 1);
-
-  const wallShape = createWallShapeWithDoorway(length, kneeWallH, closetNorthZ, closetSouthZ, clH);
-
-  // Punch glass block window hole strictly inside solid wall keeping >=0.25" web from closet doorway
   const gbMaxZ = clamp(length - cfg.gbFromSouth, closetSouthZ + 1.5, length - 0.5);
   const gbMinZ = clamp(
     gbMaxZ - cfg.gbWidth,
@@ -431,8 +606,75 @@ export function buildSouthWall({
     Math.max(gbMinY + 1, kneeWallH - 0.5)
   );
   const hasValidGbHole = gbMaxZ - gbMinZ >= 1 && gbMaxY - gbMinY >= 1;
-  if (hasValidGbHole) {
-    addRectangularHole(wallShape, gbMinZ, gbMinY, gbMaxZ, gbMaxY);
+  return {
+    closetNorthZ,
+    closetSouthZ,
+    clH,
+    gbMinZ,
+    gbMaxZ,
+    gbMinY,
+    gbMaxY,
+    hasValidGbHole,
+  };
+}
+
+/**
+ * Resolves architectural door style, panel style, casing profile, and monster toggle for the closet door.
+ * @param {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig} archConfig
+ */
+function resolveClosetArchOptions(archConfig) {
+  const doors = archConfig.doors;
+  return {
+    casingProfile: doors ? doors.casingProfile : TrimProfile.COLONIAL,
+    doorStyle: doors ? doors.closetDoorStyle : DoorStyle.SINGLE,
+    panelStyle: doors ? doors.closetPanelStyle : DoorPanelStyle.TWO_PANEL,
+    easterEggEnabled: doors ? doors.closetEasterEggEnabled !== false : true,
+  };
+}
+
+/**
+ * Builds the South knee wall (X=0) with real glass block window hole and closet doorway cutout,
+ * normalized pine paneling UVs, hinged closet door, optional closet-monster easter egg, and built-in bookcase.
+ * @param {Object} params
+ * @param {import('../domain/roomConfig.js').RoomConfig} params.cfg
+ * @param {number} params.length
+ * @param {number} params.kneeWallH
+ * @param {number} params.wallT
+ * @param {THREE.MeshStandardMaterial} params.wallMat
+ * @param {THREE.MeshStandardMaterial} params.trimMat
+ * @param {import('./textureProvider.js').TextureProvider} params.textureProvider
+ * @param {import('../domain/enums.js').ClosetVisitorValue} [params.closetVisitor]
+ * @param {boolean} [params.isNighttime]
+ * @param {number} [params.openAngleRad]
+ * @param {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig} [params.archConfig]
+ * @returns {{ group: THREE.Group, swing: import('../domain/geometryMath.js').DoorSwingGeometry, closetDoorGroup: THREE.Group, closetDoorController: DoorLeafController, glassBlockGroup: THREE.Group, bookcaseGroup: THREE.Group, closetEasterEggGroup: THREE.Group | null, closetPortal: import('./closetEasterEggBuilder.js').ClosetPortalController | null }}
+ */
+export function buildSouthWall({
+  cfg,
+  length,
+  kneeWallH,
+  wallT,
+  wallMat,
+  trimMat,
+  textureProvider,
+  closetVisitor = ClosetVisitor.SULLEY,
+  isNighttime = false,
+  openAngleRad = cfg.closetOpen ? DOOR_AJAR_RAD : 0,
+  archConfig = DEFAULT_ROOM_ARCHITECTURAL_CONFIG,
+}) {
+  const southWall = new THREE.Group();
+  const cuts = computeSouthWallCutouts(cfg, length, kneeWallH);
+  const closetArch = resolveClosetArchOptions(archConfig);
+  const wallShape = createWallShapeWithDoorway(
+    length,
+    kneeWallH,
+    cuts.closetNorthZ,
+    cuts.closetSouthZ,
+    cuts.clH
+  );
+
+  if (cuts.hasValidGbHole) {
+    addRectangularHole(wallShape, cuts.gbMinZ, cuts.gbMinY, cuts.gbMaxZ, cuts.gbMaxY);
   }
 
   const wallGeo = new THREE.ExtrudeGeometry(wallShape, { depth: wallT, bevelEnabled: false });
@@ -454,15 +696,15 @@ export function buildSouthWall({
     southWall,
     cfg,
     wallT,
-    { minZ: gbMinZ, maxZ: gbMaxZ, minY: gbMinY, maxY: gbMaxY },
+    { minZ: cuts.gbMinZ, maxZ: cuts.gbMaxZ, minY: cuts.gbMinY, maxY: cuts.gbMaxY },
     trimMat,
     textureProvider
   );
 
   const swing = computeDoorSwingGeometry({
     wallSide: WallId.SOUTH,
-    zSouth: closetSouthZ,
-    zNorth: closetNorthZ,
+    zSouth: cuts.closetSouthZ,
+    zNorth: cuts.closetNorthZ,
     hinge: cfg.closetHinge,
     swing: cfg.closetSwing,
     knobInset: 3,
@@ -472,24 +714,27 @@ export function buildSouthWall({
   addHollowDoorFrame(
     closetDoorGroup,
     -wallT / 2 + 0.1,
-    closetNorthZ,
-    closetSouthZ,
-    clH,
+    cuts.closetNorthZ,
+    cuts.closetSouthZ,
+    cuts.clH,
     wallT,
-    trimMat
+    trimMat,
+    closetArch.casingProfile
   );
   const closetDoorController = addHingedDoorLeaf({
     doorGroup: closetDoorGroup,
     wallSide: WallId.SOUTH,
     hingeX: -0.9,
     pivotZ: swing.pivotZ,
-    doorWidth: closetSouthZ - closetNorthZ,
-    doorHeight: clH,
+    doorWidth: cuts.closetSouthZ - cuts.closetNorthZ,
+    doorHeight: cuts.clH,
     hinge: cfg.closetHinge,
     swing: cfg.closetSwing,
     leafColor: 0x9c5a2b,
-    knobY: Math.min(34, clH * 0.55),
+    knobY: Math.min(34, cuts.clH * 0.55),
     openAngleRad,
+    doorStyle: closetArch.doorStyle,
+    panelStyle: closetArch.panelStyle,
   });
 
   const closetDoorTarget = { kind: ContextTargetKind.DOOR, doorId: DoorId.CLOSET };
@@ -507,20 +752,21 @@ export function buildSouthWall({
   southWall.add(closetDoorGroup);
 
   const peekDirZ = cfg.closetHinge === DoorHinge.LEFT ? -1 : 1;
-  const easterEggResult = cfg.closetOpen
-    ? addClosetEasterEgg(southWall, {
-        closetNorthZ,
-        closetSouthZ,
-        closetHeight: clH,
-        wallT,
-        visitor: closetVisitor,
-        isNighttime,
-        peekDirZ,
-        textureProvider,
-      })
-    : null;
+  const easterEggResult =
+    cfg.closetOpen && closetArch.easterEggEnabled
+      ? addClosetEasterEgg(southWall, {
+          closetNorthZ: cuts.closetNorthZ,
+          closetSouthZ: cuts.closetSouthZ,
+          closetHeight: cuts.clH,
+          wallT,
+          visitor: closetVisitor,
+          isNighttime,
+          peekDirZ,
+          textureProvider,
+        })
+      : null;
 
-  const bookcaseGroup = addBookcase(southWall, cfg, closetSouthZ);
+  const bookcaseGroup = addBookcase(southWall, cfg, cuts.closetSouthZ, archConfig.bookcase);
   return {
     group: southWall,
     swing,
@@ -528,8 +774,8 @@ export function buildSouthWall({
     closetDoorController,
     glassBlockGroup,
     bookcaseGroup,
-    closetEasterEggGroup: easterEggResult?.group ?? null,
-    closetPortal: easterEggResult?.controller ?? null,
+    closetEasterEggGroup: easterEggResult ? easterEggResult.group : null,
+    closetPortal: easterEggResult ? easterEggResult.controller : null,
   };
 }
 

@@ -17,7 +17,7 @@
  *   matching Three.js `Matrix4.makeRotationY(-rad)` identically.
  */
 
-import { clamp } from './geometryMath.js';
+import { clamp, getCompoundObbFootprints } from './geometryMath.js';
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -654,32 +654,50 @@ export function clampPointToPolygon(pt, vertices, marginIn = 0) {
 }
 
 /**
- * Computes the 4 rotated XZ corners of an oriented bounding box (matching `geometryMath.js` angle convention).
- * @param {{ x: number, z: number, w: number, d: number, angle: number }} item
+ * Computes the 4 rotated XZ corners of one oriented bounding box (matching `geometryMath.js` angle convention).
+ * @param {{ x: number, z: number, w: number, d: number, angle: number }} box
  * @returns {Point2D[]}
  */
-function getItemObbCorners(item) {
-  const rad = degToRad(Number.isFinite(item.angle) ? item.angle : 0);
+function getSingleObbCorners(box) {
+  const rad = degToRad(Number.isFinite(box.angle) ? box.angle : 0);
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   const axX = cos;
   const axZ = -sin;
   const azX = sin;
   const azZ = cos;
-  const hw = (Number.isFinite(item.w) ? Math.max(0, item.w) : 0) * 0.5;
-  const hd = (Number.isFinite(item.d) ? Math.max(0, item.d) : 0) * 0.5;
+  const hw = (Number.isFinite(box.w) ? Math.max(0, box.w) : 0) * 0.5;
+  const hd = (Number.isFinite(box.d) ? Math.max(0, box.d) : 0) * 0.5;
   return [
-    { x: item.x - axX * hw - azX * hd, z: item.z - axZ * hw - azZ * hd },
-    { x: item.x + axX * hw - azX * hd, z: item.z + axZ * hw - azZ * hd },
-    { x: item.x + axX * hw + azX * hd, z: item.z + axZ * hw + azZ * hd },
-    { x: item.x - axX * hw + azX * hd, z: item.z - axZ * hw + azZ * hd },
+    { x: box.x - axX * hw - azX * hd, z: box.z - axZ * hw - azZ * hd },
+    { x: box.x + axX * hw - azX * hd, z: box.z + axZ * hw - azZ * hd },
+    { x: box.x + axX * hw + azX * hd, z: box.z + axZ * hw + azZ * hd },
+    { x: box.x - axX * hw + azX * hd, z: box.z - axZ * hw + azZ * hd },
   ];
 }
 
 /**
- * Iteratively projects an item center so all 4 rotated OBB corners satisfy polygon containment
- * and per-segment margins.
- * @param {{ x: number, z: number, w: number, d: number, angle: number }} item
+ * Computes all rotated XZ corners for a standard or compound (L-sectional / L-desk) item.
+ * @param {{ x: number, z: number, w: number, d: number, angle: number, type?: string, parametricConfig?: Record<string, unknown> }} item
+ * @returns {Point2D[]}
+ */
+function getItemObbCorners(item) {
+  const parts = getCompoundObbFootprints(item);
+  if (parts.length === 1) {
+    return getSingleObbCorners(parts[0]);
+  }
+  /** @type {Point2D[]} */
+  const corners = [];
+  for (const part of parts) {
+    corners.push(...getSingleObbCorners(part));
+  }
+  return corners;
+}
+
+/**
+ * Iteratively projects an item center so all rotated OBB corners (4 for standard, 8 for L-shapes)
+ * satisfy polygon containment and per-segment margins.
+ * @param {{ x: number, z: number, w: number, d: number, angle: number, type?: string, parametricConfig?: Record<string, unknown> }} item
  * @param {Point2D} startCenter
  * @param {ReadonlyArray<Vertex2D>} vertices
  * @param {ReadonlyArray<WallSegmentGeometry2D & { margin: number }>} edges
@@ -724,11 +742,11 @@ function projectItemInsidePolygon(item, startCenter, vertices, edges) {
 }
 
 /**
- * Clamps a rotated OBB furniture item (`{ x, z, w, d, angle }`) into an arbitrary simple polygon
+ * Clamps a rotated OBB or compound L-shape furniture item into an arbitrary simple polygon
  * room with optional per-wall-segment inward margins (e.g. radiator or baseboard clearance).
  * Uses iterative inward projection with a safe interior centroid fallback if an item exceeds
  * a narrow alcove or the room footprint, guaranteeing finite results with zero NaN.
- * @param {{ x: number, z: number, w: number, d: number, angle: number }} item
+ * @param {{ x: number, z: number, w: number, d: number, angle: number, type?: string, parametricConfig?: Record<string, unknown> }} item
  * @param {ReadonlyArray<Vertex2D>} vertices
  * @param {ReadonlyArray<number>} [perSegmentMarginsIn=[]]
  * @returns {Point2D}

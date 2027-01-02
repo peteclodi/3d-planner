@@ -25,6 +25,12 @@ import {
   resolveFlooringKindForMaterial,
   validateInlineWebpBase64,
 } from './materialModel.js';
+import {
+  createScannedFurnitureBoxItem,
+  extractScannedFurnitureItemsFromBundle,
+  promoteScannedBoxToParametric,
+  suggestParametricTypesForBox,
+} from './parametricFurniture.js';
 import { clampRoomConfigValue, createRoomConfig, wallColorKeyFor } from './roomConfig.js';
 import {
   clampItemToPolygonRoom,
@@ -33,7 +39,14 @@ import {
   rectPerimeterVertices,
 } from './roomPolygonMath.js';
 
-export { ScanFeatureKind, ScanSourceMode };
+export {
+  createScannedFurnitureBoxItem,
+  extractScannedFurnitureItemsFromBundle,
+  promoteScannedBoxToParametric,
+  ScanFeatureKind,
+  ScanSourceMode,
+  suggestParametricTypesForBox,
+};
 
 export const ROOM_SCAN_SCHEMA_VERSION = 1;
 export const ROOM_SCAN_SCHEMA_VERSION_V2 = 2;

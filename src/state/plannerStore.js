@@ -10,7 +10,9 @@ import {
   createFurnitureItem,
   createPhotoLayoutItems,
   DIMENSION_LIMITS,
+  getCatalogItemByType,
   isDrawerFurnitureType,
+  isValidFurnitureType,
   sanitizeDrawerConfig,
   sanitizeHexColor,
 } from '../domain/furnitureCatalog.js';
@@ -20,6 +22,12 @@ import {
   resolveSolidPlacement,
   snapValue,
 } from '../domain/geometryMath.js';
+import {
+  promoteScannedBoxToParametric,
+  sanitizeMaterialSlots,
+  sanitizeParametricConfig,
+  syncDrawerConfigFromParametric,
+} from '../domain/parametricFurniture.js';
 import { clampItemToPolygonRoom } from '../domain/roomPolygonMath.js';
 import {
   createRoomConfig,
@@ -334,6 +342,8 @@ export class PlannerStore {
     this.furnitureItems = snapshot.furniture.map((item) => ({
       ...item,
       ...(item.drawerConfig ? { drawerConfig: { ...item.drawerConfig } } : {}),
+      ...(item.parametricConfig ? { parametricConfig: { ...item.parametricConfig } } : {}),
+      ...(item.materialSlots ? { materialSlots: { ...item.materialSlots } } : {}),
     }));
     if (Array.isArray(snapshot.savedColors)) {
       for (const color of snapshot.savedColors) {
@@ -751,7 +761,126 @@ export class PlannerStore {
     }
     const merged = { ...(selected.drawerConfig ?? {}), ...partial };
     const drawerConfig = sanitizeDrawerConfig(merged, selected.type);
-    this.replaceSelected({ ...selected, drawerConfig });
+    const parametricConfig = sanitizeParametricConfig(
+      {
+        ...(selected.parametricConfig ?? {}),
+        drawerLayout: drawerConfig.layout,
+        drawerSizeProfile: drawerConfig.sizeProfile,
+        drawerRows: drawerConfig.rows,
+        drawerCols: drawerConfig.cols,
+      },
+      selected.type,
+      drawerConfig
+    );
+    this.replaceSelected({ ...selected, drawerConfig, parametricConfig });
+  }
+
+  /**
+   * Updates parametric archetype options for the currently selected furniture item,
+   * keeping `drawerConfig` and compound-OBB room/collision placement synchronized.
+   * @param {Partial<import('../domain/parametricFurniture.js').ParametricConfig>} patch
+   */
+  updateSelectedParametricConfig(patch) {
+    if (this.readOnly || !patch || typeof patch !== 'object') {
+      return;
+    }
+    const selected = this.getSelectedItem();
+    if (!selected) {
+      return;
+    }
+    const merged = { ...(selected.parametricConfig ?? {}), ...patch };
+    const parametricConfig = sanitizeParametricConfig(merged, selected.type, selected.drawerConfig);
+    const nextItem = {
+      ...selected,
+      parametricConfig,
+      ...(isDrawerFurnitureType(selected.type)
+        ? { drawerConfig: syncDrawerConfigFromParametric(parametricConfig) }
+        : {}),
+    };
+    const pos = this.resolvePlacementInActivePerimeter(nextItem, this.furnitureItems, {
+      x: selected.x,
+      z: selected.z,
+    });
+    this.replaceSelected({ ...nextItem, x: pos.x, z: pos.z });
+  }
+
+  /**
+   * Updates material slots (`primaryMaterialId`, `accentColor`, `hardwareColor`) on the selected item.
+   * @param {Partial<import('../domain/parametricFurniture.js').MaterialSlots>} patch
+   */
+  updateSelectedMaterialSlots(patch) {
+    if (this.readOnly || !patch || typeof patch !== 'object') {
+      return;
+    }
+    const selected = this.getSelectedItem();
+    if (!selected) {
+      return;
+    }
+    const materialSlots = sanitizeMaterialSlots({ ...(selected.materialSlots ?? {}), ...patch });
+    if (materialSlots.accentColor) {
+      this.recordRoomColor(materialSlots.accentColor);
+    }
+    if (materialSlots.hardwareColor) {
+      this.recordRoomColor(materialSlots.hardwareColor);
+    }
+    this.replaceSelected({ ...selected, materialSlots });
+  }
+
+  /**
+   * Promotes the selected `SCANNED_FURNITURE_BOX` (or any selected item) into a parametric
+   * furniture item of `targetType`, preserving scanned dimensions and placement.
+   * @param {import('../domain/enums.js').FurnitureTypeValue} targetType
+   * @param {{ name?: string }} [options={}]
+   * @returns {import('../domain/furnitureCatalog.js').FurnitureItem | null}
+   */
+  promoteSelectedScannedBox(targetType, options = {}) {
+    if (this.readOnly || !isValidFurnitureType(targetType)) {
+      return null;
+    }
+    const selected = this.getSelectedItem();
+    if (!selected) {
+      return null;
+    }
+    const catalogEntry = getCatalogItemByType(targetType);
+    const resolvedName = options.name ?? catalogEntry?.name ?? selected.name;
+    const promoted = promoteScannedBoxToParametric(selected, targetType, { name: resolvedName });
+    const pos = this.resolvePlacementInActivePerimeter(promoted, this.furnitureItems, {
+      x: selected.x,
+      z: selected.z,
+    });
+    const finalItem = { ...promoted, x: pos.x, z: pos.z };
+    this.replaceSelected(finalItem);
+    return finalItem;
+  }
+
+  /**
+   * Appends pre-built furniture items (e.g. `SCANNED_FURNITURE_BOX` detections from a room scan)
+   * safely clamped and collision-resolved inside the active room perimeter.
+   * @param {ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>} items
+   * @returns {import('../domain/furnitureCatalog.js').FurnitureItem[]}
+   */
+  appendImportedFurnitureItems(items) {
+    if (this.readOnly || !Array.isArray(items) || items.length === 0) {
+      return [];
+    }
+    /** @type {import('../domain/furnitureCatalog.js').FurnitureItem[]} */
+    const working = [...this.furnitureItems];
+    /** @type {import('../domain/furnitureCatalog.js').FurnitureItem[]} */
+    const added = [];
+    for (const rawItem of items) {
+      const pos = this.resolvePlacementInActivePerimeter(rawItem, working, {
+        x: rawItem.x,
+        z: rawItem.z,
+      });
+      const placed = { ...rawItem, x: pos.x, z: pos.z };
+      this.recordRoomColor(placed.color);
+      working.push(placed);
+      added.push(placed);
+    }
+    this.furnitureItems = working;
+    this.emit(StoreEvent.FURNITURE_CHANGED);
+    this.recomputeWarnings();
+    return added;
   }
 
   /**

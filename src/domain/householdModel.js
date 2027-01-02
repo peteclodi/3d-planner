@@ -6,13 +6,14 @@
  */
 
 import { sanitizeReturnOrigin } from './androidHandoffModel.js';
-import { HouseRole, SyncStatus } from './enums.js';
+import { FurnitureType, HouseRole, SyncStatus } from './enums.js';
 import {
   createFurnitureItem,
   getCatalogItemByType,
   isValidFurnitureType,
 } from './furnitureCatalog.js';
 import { clamp, clampItemToRoomBounds } from './geometryMath.js';
+import { sanitizeMaterialSlots, sanitizeParametricConfig } from './parametricFurniture.js';
 import { createRoomConfig } from './roomConfig.js';
 
 export const DEFAULT_HOUSE_NAME = 'My House';
@@ -330,6 +331,29 @@ export function serializeRoomForCloud(roomConfig, furnitureItems) {
         cols: item.drawerConfig.cols,
       };
     }
+    if (item.parametricConfig) {
+      const safeParametric = sanitizeParametricConfig(
+        item.parametricConfig,
+        item.type,
+        item.drawerConfig
+      );
+      /** @type {Record<string, unknown>} */
+      const cleanParametric = {};
+      for (const [k, v] of Object.entries(safeParametric)) {
+        if (v !== undefined) {
+          cleanParametric[k] = v;
+        }
+      }
+      clean.parametricConfig = cleanParametric;
+    }
+    if (item.materialSlots) {
+      const slots = sanitizeMaterialSlots(item.materialSlots);
+      clean.materialSlots = {
+        primaryMaterialId: slots.primaryMaterialId,
+        accentColor: slots.accentColor,
+        hardwareColor: slots.hardwareColor,
+      };
+    }
     return clean;
   });
 
@@ -346,6 +370,21 @@ function finiteNumberOrFallback(value, fallback) {
 }
 
 /**
+ * @param {import('./enums.js').FurnitureTypeValue} type
+ * @returns {{ name: string, w: number, d: number, h: number, color: string } | null}
+ */
+function resolveCloudFurnitureFallback(type) {
+  const catalogDef = getCatalogItemByType(type);
+  if (catalogDef) {
+    return catalogDef;
+  }
+  if (type === FurnitureType.SCANNED_FURNITURE_BOX) {
+    return { name: 'Scanned Furniture', w: 30, d: 20, h: 30, color: '#cbd5e1' };
+  }
+  return null;
+}
+
+/**
  * @param {unknown} rawEntry
  * @param {import('./roomConfig.js').RoomConfig} cfg
  * @returns {import('./furnitureCatalog.js').FurnitureItem | null}
@@ -354,8 +393,8 @@ function deserializeCloudFurnitureEntry(rawEntry, cfg) {
   if (!isPlainObject(rawEntry) || !isValidFurnitureType(rawEntry.type)) {
     return null;
   }
-  const catalogDef = getCatalogItemByType(rawEntry.type);
-  if (!catalogDef) {
+  const fallback = resolveCloudFurnitureFallback(rawEntry.type);
+  if (!fallback) {
     return null;
   }
   const rawId = typeof rawEntry.id === 'string' ? rawEntry.id.trim() : '';
@@ -363,13 +402,20 @@ function deserializeCloudFurnitureEntry(rawEntry, cfg) {
   const item = createFurnitureItem(
     {
       type: rawEntry.type,
-      name: typeof rawEntry.name === 'string' ? rawEntry.name : catalogDef.name,
-      w: finiteNumberOrFallback(rawEntry.w, catalogDef.w),
-      d: finiteNumberOrFallback(rawEntry.d, catalogDef.d),
-      h: finiteNumberOrFallback(rawEntry.h, catalogDef.h),
-      color: typeof rawEntry.color === 'string' ? rawEntry.color : catalogDef.color,
+      name: typeof rawEntry.name === 'string' ? rawEntry.name : fallback.name,
+      w: finiteNumberOrFallback(rawEntry.w, fallback.w),
+      d: finiteNumberOrFallback(rawEntry.d, fallback.d),
+      h: finiteNumberOrFallback(rawEntry.h, fallback.h),
+      color: typeof rawEntry.color === 'string' ? rawEntry.color : fallback.color,
       drawerConfig: /** @type {import('./furnitureCatalog.js').DrawerConfig | undefined} */ (
         rawEntry.drawerConfig
+      ),
+      parametricConfig:
+        /** @type {import('./parametricFurniture.js').ParametricConfig | undefined} */ (
+          rawEntry.parametricConfig
+        ),
+      materialSlots: /** @type {import('./parametricFurniture.js').MaterialSlots | undefined} */ (
+        rawEntry.materialSlots
       ),
     },
     {

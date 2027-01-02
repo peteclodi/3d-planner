@@ -52,13 +52,17 @@ import { WarningBannerView } from './ui/warningBannerView.js';
  * Generates a lightweight visual signature for detecting when a furniture mesh
  * must be rebuilt versus simply repositioned or rotated.
  * @param {import('./domain/furnitureCatalog.js').FurnitureItem} item
+ * @param {number} [materialRevision=0]
  * @returns {string}
  */
-function getMeshSignature(item) {
+function getMeshSignature(item, materialRevision = 0) {
   const dc = item.drawerConfig
     ? `${item.drawerConfig.layout}:${item.drawerConfig.sizeProfile}:${item.drawerConfig.rows}x${item.drawerConfig.cols}`
     : '';
-  return `${item.type}|${item.w}|${item.d}|${item.h}|${item.color}|${dc}`;
+  const pc = item.parametricConfig ? JSON.stringify(item.parametricConfig) : '';
+  const ms = item.materialSlots ? JSON.stringify(item.materialSlots) : '';
+  const matRev = item.materialSlots?.primaryMaterialId ? materialRevision : 0;
+  return `${item.type}|${item.w}|${item.d}|${item.h}|${item.color}|${dc}|${pc}|${ms}|${matRev}`;
 }
 
 /**
@@ -166,7 +170,7 @@ function bootstrap() {
     textureProvider,
     materialProvider
   );
-  const furnitureRegistry = new FurnitureMeshRegistry();
+  const furnitureRegistry = new FurnitureMeshRegistry({ materialProvider });
   const floorSceneCoordinator = new FloorSceneCoordinator({
     scene: sceneManager.scene,
     singleRoomGroup: sceneManager.roomGroup,
@@ -230,6 +234,7 @@ function bootstrap() {
 
   const featurePopupView = new FeaturePopupView({
     store,
+    houseStore,
     onActiveFeatureChange: () => syncSelectionBox(),
   });
   const contextMenuView = new ContextMenuView({
@@ -375,7 +380,7 @@ function bootstrap() {
     },
   });
 
-  const selectionBarView = new SelectionBarView({ store });
+  const selectionBarView = new SelectionBarView({ store, houseStore });
   const helpPopoverView = new HelpPopoverView();
   const scanImportModalView = new ScanImportModalView({
     store,
@@ -513,10 +518,12 @@ function bootstrap() {
     if (!currentRoom) {
       return;
     }
+    const easterEggOn =
+      houseStore.getActiveRoomArchitecturalConfig().doors.closetEasterEggEnabled !== false;
     const angles = computeRoomDoorOpenAngles(
       store.getRoomConfig(),
       store.getFurnitureItems(),
-      store.isNighttime()
+      store.isNighttime() && easterEggOn
     );
     currentRoom.doorControllers.entry.setOpenAngle(angles.entryAngleRad);
     currentRoom.doorControllers.closet.setOpenAngle(angles.closetAngleRad);
@@ -547,17 +554,19 @@ function bootstrap() {
   const reconcileFurnitureMeshes = () => {
     const items = store.getFurnitureItems();
     const activeIds = new Set(items.map((item) => item.id));
+    const sharedTextures = materialProvider.getSharedTextures();
+    const matRev = materialProvider.getRevision();
 
     for (const [id, entry] of meshEntries.entries()) {
       if (!activeIds.has(id)) {
         sceneManager.furnitureGroup.remove(entry.group);
-        disposeObject3D(entry.group);
+        disposeObject3D(entry.group, sharedTextures);
         meshEntries.delete(id);
       }
     }
 
     for (const item of items) {
-      const signature = getMeshSignature(item);
+      const signature = getMeshSignature(item, matRev);
       const existing = meshEntries.get(item.id);
       if (!existing) {
         const group = furnitureRegistry.createMesh(item);
@@ -565,7 +574,7 @@ function bootstrap() {
         meshEntries.set(item.id, { group, signature });
       } else if (existing.signature !== signature) {
         sceneManager.furnitureGroup.remove(existing.group);
-        disposeObject3D(existing.group);
+        disposeObject3D(existing.group, sharedTextures);
         const replacement = furnitureRegistry.createMesh(item);
         sceneManager.furnitureGroup.add(replacement);
         meshEntries.set(item.id, { group: replacement, signature });
@@ -579,9 +588,14 @@ function bootstrap() {
     syncSelectionBox();
   };
 
+  const refreshMaterialsAndScene = () => {
+    rebuildRoom();
+    reconcileFurnitureMeshes();
+  };
+
   onMaterialTextureReady = () => {
     if (!destroyed) {
-      rebuildRoom();
+      refreshMaterialsAndScene();
     }
   };
 
@@ -593,7 +607,7 @@ function bootstrap() {
     store.subscribe(StoreEvent.FURNITURE_CHANGED, reconcileFurnitureMeshes),
     store.subscribe(StoreEvent.SELECTION_CHANGED, syncSelectionBox),
     houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncMultiRoomScene),
-    houseStore.subscribe(StoreEvent.MATERIALS_CHANGED, rebuildRoom),
+    houseStore.subscribe(StoreEvent.MATERIALS_CHANGED, refreshMaterialsAndScene),
   ];
 
   // Mount UI Views

@@ -1,122 +1,125 @@
 # Deployment & Operations Runbook — `3d-planner`
 
-This runbook covers verification, automated OIDC/WIF deployment, manual Firebase Hosting deployment, post-deploy smoke testing, and rollback for `three-d-planner-c9d93` (`https://three-d-planner-c9d93.web.app/`).
+This runbook documents pre-deploy verification, Firebase (Hosting, Firestore, Cloud Storage), Cloud Run (`room-vision-solver`), GitHub Actions signed Android APK releases, post-deploy smoke verification, and rollback procedures for project `three-d-planner-c9d93` (`https://three-d-planner-c9d93.web.app/`).
 
 ## 1. Prerequisites
 
-1. **Node.js 24+** and clean dependencies:
+1. **Node.js 24+** and locked dependencies:
    ```bash
    npm ci
    ```
-2. **Git hooks** (enforces `node scripts/verify-ports.mjs` on commit):
+2. **Native Git hooks** (enforces `node scripts/verify-ports.mjs` on commit):
    ```bash
    make install-hooks
    ```
-3. **Firebase CLI access** (only needed for manual local deploys; CI uses keyless OIDC/WIF):
-   - Authenticate via `FIREBASE_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`, or local `firebase` CLI login.
-   - Never log or commit `.env.local` or `public/bug-smasher-config.json` keys.
+3. **CLI Authentication** (for manual deploys only; CI uses keyless OIDC/WIF):
+   - Authenticate locally via `firebase` CLI login or `gcloud auth login` / `GOOGLE_APPLICATION_CREDENTIALS`.
+   - Never commit or echo `.env.local`, `public/bug-smasher-config.json`, keystores, or secret values.
 
 ## 2. Pre-Deploy Verification Gate
 
-Run the full local check suite and headless E2E tests before opening or merging a PR:
+Run across the tiers touched by a change:
 
 ```bash
-make check
-npm run test:e2e
+make check                                                        # verify-ports, lint, typecheck, test, format-check, audit, build
+AGENT=1 npm run test:e2e                                          # Headless Playwright + axe WCAG 2.2 AA on AI port 4601
+cd services/room-vision-solver && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cd android/room-scanner && ./gradlew testDebugUnitTest lintDebug --no-daemon
 ```
 
-`make check` executes:
+## 3. Automated CI/CD Pipelines (`.github/workflows/`)
 
-1. `node scripts/verify-ports.mjs` (`ports.json`: `4301` normal / `4601` AI)
-2. `npm run lint` (`eslint .` + `stylelint "src/**/*.css"`)
-3. `npm run typecheck` (`tsc --noEmit`)
-4. `npm run test` (`vitest run`)
-5. `npm run format:check` (`prettier --check .`)
-6. `npm run audit` (`npm audit --omit=dev`)
-7. `npm run build` (`vite build`)
+- **`ci.yml`**: Runs web verification (`make check`), headless E2E, Rust solver checks, Android unit tests/lint, and deterministic release APK builds when signing secrets are configured:
+  - `ANDROID_KEYSTORE_BASE64`
+  - `ANDROID_KEYSTORE_PASSWORD`
+  - `ANDROID_KEY_ALIAS`
+  - `ANDROID_KEY_PASSWORD`
+    When all four secrets are present, CI decodes the keystore to a temporary file, sets `ANDROID_KEYSTORE_PATH`, and signs `assembleRelease`. Never store keystores in the repository.
+- **`deploy.yml`**: Runs on pushes to `main` using keyless OIDC/WIF (`id-token: write`) to build and deploy Firebase Hosting (`three-d-planner-c9d93`).
 
-## 3. Automated CI/CD Pipeline (`.github/workflows/ci.yml`)
+## 4. Firebase Hosting, `assetlinks.json` & Manual Deploy
 
-1. **Pull Requests & Pushes to `main`**: Runs the `verify` job (`verify-ports`, `lint`, `typecheck`, `test`, `format:check`, `npm audit --omit=dev`, `build`).
-2. **Hosting Deploy (`deploy-dev`)**: Runs on pushes to `main` when repository variables `GCP_WORKLOAD_IDENTITY_PROVIDER` and `GCP_DEPLOY_SERVICE_ACCOUNT` are configured. Authenticates via `google-github-actions/auth` (keyless OIDC/WIF, `id-token: write`), builds `dist/`, and deploys to Firebase Hosting (`three-d-planner-c9d93`).
+`firebase.json` configures:
 
-## 4. Manual Deploy & Preview Channel
+- Static output from `dist/` with `cleanUrls: true` and `trailingSlash: false`.
+- `ignore` rule preserving `!**/.well-known/**` so `/.well-known/assetlinks.json` is deployed with `Content-Type: application/json; charset=utf-8` and `Cache-Control: public, max-age=3600` for Android App Link verification.
+- `302` redirect from `/downloads/files/:file` to GitHub Releases `latest` assets.
+- Reverse proxy rewrite `/api/vision/**` to Cloud Run service `room-vision-solver` (`us-central1`) **above** the `"**"` SPA fallback.
+- Security headers including strict CSP, `Cross-Origin-Opener-Policy: same-origin-allow-popups` (Google SSO popup support), `Strict-Transport-Security`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
 
-When deploying manually from a clean, up-to-date `main` checkout:
-
-- **Production/Dev Hosting**:
-  ```bash
-  npm run deploy
-  ```
-  This builds `dist/`, writes `dist/bug-smasher-config.json` (with `BUG_SMASHER_ENVIRONMENT=production` via `--out dist/bug-smasher-config.json`, leaving local `public/bug-smasher-config.json` untouched), and runs:
-  ```bash
-  npx -y firebase-tools@latest deploy --only hosting --project three-d-planner-c9d93 --non-interactive
-  ```
-- **Temporary Preview Channel**:
-  ```bash
-  npm run deploy:preview
-  ```
-
-## 5. Post-Deploy Smoke Verification
-
-Run the automated smoke probe after every deployment:
+Manual deploy commands (from a clean, verified `main` checkout):
 
 ```bash
-make smoke
+npm run deploy           # Builds dist/, writes dist/bug-smasher-config.json (production), deploys Hosting
+npm run deploy:preview   # Builds staging config and deploys a temporary preview channel
 ```
 
-Expected result: HTTP `200` on `https://three-d-planner-c9d93.web.app/` with `Cache-Control: no-cache, no-store, must-revalidate`, `Cross-Origin-Opener-Policy: same-origin`, `Content-Security-Policy`, `Strict-Transport-Security`, and `X-Frame-Options: DENY`.
+## 5. Cloud Firestore Standard (`us-central1`) & Cloud Storage (`storage.rules`)
 
-## 6. Rollback & Troubleshooting
+Deploy database rules, composite indexes, and Storage rules non-interactively:
 
-- **Rollback**: Redeploy the previous known-good commit from `main` using `npm run deploy`, or clone the prior release in Firebase Hosting (`npx -y firebase-tools@latest hosting:clone three-d-planner-c9d93:live <VERSION_ID>` — verify the target version via `hosting:releases:list`).
-- **Stale HTML / Cache Headers**: Confirm `firebase.json` keeps `Cache-Control: no-cache, no-store, must-revalidate` on `/`, `**/*.html`, `/bug-smasher-config.json`, and `/theme-init.js`.
-- **Port Collisions**: Run `make verify-ports` (`node scripts/verify-ports.mjs`) to verify `ports.json` does not collide with sibling repos.
-- **Bug Smasher Dormant**: Ensure `BUG_SMASHER_ENDPOINT` and `BUG_SMASHER_INGEST_KEY` are set in `.env.local` (or environment) and `allowedOrigins` on the Bug Smasher project includes the active origin (`https://127.0.0.1:4301`, `https://127.0.0.1:4601`, `https://three-d-planner-c9d93.web.app`).
+```bash
+npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes --project three-d-planner-c9d93 --non-interactive
+npx -y firebase-tools@latest deploy --only storage --project three-d-planner-c9d93 --non-interactive
+```
 
-## 7. Activating Cloud Run `room-vision-solver` & Native Android Scanner
+If updating CORS on the Cloud Storage bucket for Web Three.js `fetch()` swatch loading, apply an explicit allow-list containing only the deployed Hosting origin and local dev origins (never `*` with credentials) via `gcloud storage buckets update gs://three-d-planner-c9d93.firebasestorage.app --cors-file=<cors.json>`.
 
-### Local Development (Zero Cloud Cost — Works Immediately)
+> [!NOTE]
+> `storage.rules` enforces cross-service RBAC via `firestore.get()` and accepts only `<= 64 KB` `image/webp` swatches under `houses/{houseId}/swatches/{swatchFile}`. No room photos are allowed in Cloud Storage.
 
-1. Start the Rust solver locally on port `5004` (registered in `ports.json`):
+## 6. Cloud Run `room-vision-solver` (`us-central1`)
+
+First deploy (or source update):
+
+```bash
+gcloud run deploy room-vision-solver \
+  --source services/room-vision-solver \
+  --project three-d-planner-c9d93 \
+  --region us-central1 \
+  --min-instances 0 --max-instances 5 --cpu 1 --memory 512Mi \
+  --allow-unauthenticated \
+  --update-env-vars "FIREBASE_PROJECT_NUMBER=<PROJECT_NUMBER>,GEMINI_MODEL=gemini-3-flash-preview,ALLOW_UNVERIFIED_LOCAL_DEV=false"
+```
+
+Use `--update-env-vars` (rather than `--set-env-vars`) on subsequent updates so unrelated runtime variables remain preserved. Optional `GEMINI_API_KEY` should be mounted exclusively via Secret Manager (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest`).
+
+## 7. Local Multi-Tier Development
+
+1. Start the Rust Vision Solver on the registered `ports.json` backend port (`5004`):
    ```bash
    cd services/room-vision-solver
    ALLOW_UNVERIFIED_LOCAL_DEV=true PORT=5004 cargo run
    ```
-2. Start the Web app (`npm run dev` — Vite automatically proxies `/api/vision/**` to `http://127.0.0.1:5004`).
-3. Build/install the Native Android ARCore Scanner onto a connected **Pixel 10a** or **Pixel 7 Pro**:
+2. Start the Web dev server (`make dev` — proxies `/api/vision/**` to `http://127.0.0.1:5004`).
+3. Install the Android **debug** build (`com.threedplanner.roomscanner.debug` coexists side-by-side with signed release `com.threedplanner.roomscanner`):
    ```bash
    cd android/room-scanner
    ./gradlew assembleDebug
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    adb reverse tcp:5004 tcp:5004
    ```
-   Or share exported `.json` scan files directly into the Web app's **Import Room Scan -> Upload Scan JSON** tab (100% offline capable).
 
-### Production Cloud Run Deployment (Requires Blaze Plan on `three-d-planner-c9d93`)
+## 8. Post-Deploy Smoke Verification
 
-1. Upgrade `three-d-planner-c9d93` to Blaze and enable required APIs:
-   ```bash
-   gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com secretmanager.googleapis.com --project three-d-planner-c9d93
-   ```
-2. Deploy `room-vision-solver` to `us-central1` (`min-instances: 0` → `$0/mo` idle):
-   ```bash
-   gcloud run deploy room-vision-solver \
-     --source services/room-vision-solver \
-     --project three-d-planner-c9d93 \
-     --region us-central1 \
-     --min-instances 0 --max-instances 5 --cpu 1 --memory 512Mi \
-     --allow-unauthenticated \
-     --set-env-vars "FIREBASE_PROJECT_NUMBER=1066749991133,GEMINI_MODEL=gemini-3-flash-preview,ALLOW_UNVERIFIED_LOCAL_DEV=false"
-   ```
-   _(Optional)_ Mount `GEMINI_API_KEY` from Secret Manager to enable Gemini 3 Flash semantic feature proposals (`--set-secrets GEMINI_API_KEY=GEMINI_API_KEY:latest`).
-3. Add the same-origin rewrite **above** the `"**"` catch-all in `firebase.json` and re-run `npm run deploy`:
-   ```json
-   {
-     "source": "/api/vision/**",
-     "run": {
-       "serviceId": "room-vision-solver",
-       "region": "us-central1"
-     }
-   }
-   ```
+Run after every Hosting or Cloud Run deployment:
+
+```bash
+make smoke
+curl -fsS https://three-d-planner-c9d93.web.app/api/vision/healthz
+curl -fsSI https://three-d-planner-c9d93.web.app/.well-known/assetlinks.json | head -n 10
+```
+
+Expected results:
+
+- `make smoke`: HTTP `200` on `https://three-d-planner-c9d93.web.app/` with `Cache-Control: no-cache, no-store, must-revalidate`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Content-Security-Policy`, `Strict-Transport-Security`, and `X-Frame-Options: DENY`.
+- `/api/vision/healthz`: HTTP `200` JSON health payload from `room-vision-solver`.
+- `/.well-known/assetlinks.json`: HTTP `200` with `Content-Type: application/json; charset=utf-8`.
+
+## 9. Rollback & Troubleshooting
+
+- **Hosting Rollback**: Redeploy the previous known-good commit with `npm run deploy`, or clone the prior release (`npx -y firebase-tools@latest hosting:clone three-d-planner-c9d93:live <VERSION_ID>` after inspecting `hosting:releases:list`).
+- **Cloud Run Rollback**: Shift traffic to the prior healthy revision via `gcloud run services update-traffic room-vision-solver --to-revisions=<REVISION_NAME>=100 --region=us-central1 --project=three-d-planner-c9d93`.
+- **Port Collisions**: Run `make verify-ports` (`node scripts/verify-ports.mjs`) to verify `ports.json` has zero conflicts.
+- **Storage `403` / Firestore `PERMISSION_DENIED`**: Confirm the signed-in user exists in `houses/{houseId}.members` with an allowed role (`owner`/`editor` for writes, any of `owner`/`editor`/`viewer` for reads and comments), and confirm swatch uploads are `image/webp` strictly under `65536` bytes.
+- **Bug Smasher Dormant**: Ensure `BUG_SMASHER_ENDPOINT` and `BUG_SMASHER_INGEST_KEY` are configured in `.env.local` (or CI env) and the active origin is allow-listed on the Bug Smasher project.

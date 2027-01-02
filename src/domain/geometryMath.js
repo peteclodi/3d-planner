@@ -1,4 +1,11 @@
-import { DoorHinge, DoorSwingDirection, FurnitureType, WallId } from './enums.js';
+import {
+  ChaiseSide,
+  DoorHinge,
+  DoorSwingDirection,
+  FurnitureType,
+  TableTopShape,
+  WallId,
+} from './enums.js';
 
 /** Physical projection of the north radiator louver beyond `radDepth` (matches builtinBuilders.js). */
 export const NORTH_RADIATOR_LOUVER_PROJECTION = 0.3;
@@ -100,37 +107,94 @@ export function isSolidFurniture(item) {
 }
 
 /**
- * Computes world-space half extents of a rotated rectangular footprint.
- * @param {{ w: number, d: number, angle: number }} item
+ * @typedef {{ x: number, z: number, w: number, d: number, angle: number }} ObbFootprint2D
+ */
+
+/**
+ * @typedef {ObbFootprint2D & {
+ *   type?: import('./enums.js').FurnitureTypeValue | string,
+ *   parametricConfig?: Record<string, unknown>,
+ * }} CompoundObbCandidate
+ */
+
+/**
+ * Computes world-space half extents of a rotated rectangular footprint (or compound footprint).
+ * @param {{ x?: number, z?: number, w: number, d: number, angle: number, type?: string, parametricConfig?: Record<string, unknown> }} item
  * @returns {{ halfW: number, halfD: number }}
  */
 export function computeItemHalfExtents(item) {
-  const rad = (item.angle * Math.PI) / 180;
-  const cosA = Math.abs(Math.cos(rad));
-  const sinA = Math.abs(Math.sin(rad));
-  return {
-    halfW: (item.w * cosA + item.d * sinA) / 2,
-    halfD: (item.w * sinA + item.d * cosA) / 2,
-  };
+  const parts = getCompoundObbFootprints({
+    x: item.x ?? 0,
+    z: item.z ?? 0,
+    w: item.w,
+    d: item.d,
+    angle: item.angle,
+    type: item.type,
+    parametricConfig: item.parametricConfig,
+  });
+  if (parts.length === 1) {
+    const part = parts[0];
+    const rad = (part.angle * Math.PI) / 180;
+    const cosA = Math.abs(Math.cos(rad));
+    const sinA = Math.abs(Math.sin(rad));
+    return {
+      halfW: (part.w * cosA + part.d * sinA) / 2,
+      halfD: (part.w * sinA + part.d * cosA) / 2,
+    };
+  }
+  const cx = item.x ?? 0;
+  const cz = item.z ?? 0;
+  let maxAbsX = 0;
+  let maxAbsZ = 0;
+  for (const part of parts) {
+    for (const corner of getObbCorners(part)) {
+      maxAbsX = Math.max(maxAbsX, Math.abs(corner.x - cx));
+      maxAbsZ = Math.max(maxAbsZ, Math.abs(corner.z - cz));
+    }
+  }
+  return { halfW: maxAbsX, halfD: maxAbsZ };
 }
 
 /**
- * Computes the world-space axis-aligned bounding box of a rotated rectangular item
+ * Computes the world-space axis-aligned bounding box of a rotated rectangular or compound item
  * sitting on the floor (y = 0).
- * @param {{ x: number, z: number, w: number, d: number, h: number, angle: number }} item
+ * @param {{ x: number, z: number, w: number, d: number, h: number, angle: number, type?: string, parametricConfig?: Record<string, unknown> }} item
  * @returns {ItemBounds}
  */
 export function computeItemBounds(item) {
-  const { halfW, halfD } = computeItemHalfExtents(item);
-
-  return {
-    minX: item.x - halfW,
-    maxX: item.x + halfW,
-    minY: 0,
-    maxY: item.h,
-    minZ: item.z - halfD,
-    maxZ: item.z + halfD,
-  };
+  const parts = getCompoundObbFootprints(item);
+  if (parts.length === 1) {
+    const { halfW, halfD } = computeItemHalfExtents(item);
+    return {
+      minX: item.x - halfW,
+      maxX: item.x + halfW,
+      minY: 0,
+      maxY: item.h,
+      minZ: item.z - halfD,
+      maxZ: item.z + halfD,
+    };
+  }
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+  for (const part of parts) {
+    for (const c of getObbCorners(part)) {
+      if (c.x < minX) {
+        minX = c.x;
+      }
+      if (c.x > maxX) {
+        maxX = c.x;
+      }
+      if (c.z < minZ) {
+        minZ = c.z;
+      }
+      if (c.z > maxZ) {
+        maxZ = c.z;
+      }
+    }
+  }
+  return { minX, maxX, minY: 0, maxY: item.h, minZ, maxZ };
 }
 
 /**
@@ -254,16 +318,129 @@ function projectPolygon(corners, axis) {
 }
 
 /**
- * Computes the 2D SAT minimum translation vector (MTV) to push `itemA` out of `itemB`.
+ * Transforms a local offset `(lx, lz)` relative to an item's center and angle into world XZ.
+ * @param {number} cx
+ * @param {number} cz
+ * @param {number} angleDeg
+ * @param {number} lx
+ * @param {number} lz
+ * @returns {Vec2}
+ */
+function itemLocalOffsetToWorld(cx, cz, angleDeg, lx, lz) {
+  const [axisX, axisZ] = getObbAxes(angleDeg);
+  return {
+    x: cx + axisX.x * lx + axisZ.x * lz,
+    z: cz + axisX.z * lx + axisZ.z * lz,
+  };
+}
+
+/**
+ * Builds the 2 world-space oriented OBBs for an L-shaped item (`L_SECTIONAL` or `L_DESK`),
+ * leaving the interior L-pocket completely free for nested furniture (e.g. a coffee table or chair).
+ * @param {CompoundObbCandidate} item
+ * @param {number} bodyDepthIn
+ * @param {number} wingWidthIn
+ * @param {number} totalDepthIn
+ * @param {'left' | 'right'} wingSide
+ * @returns {ObbFootprint2D[]}
+ */
+function buildLShapeCompoundObbs(item, bodyDepthIn, wingWidthIn, totalDepthIn, wingSide) {
+  const projDepth = totalDepthIn - bodyDepthIn;
+  if (projDepth <= 1 || wingWidthIn <= 1) {
+    return [{ x: item.x, z: item.z, w: item.w, d: totalDepthIn, angle: item.angle }];
+  }
+  const halfTotalD = totalDepthIn * 0.5;
+  const barLocalZ = -halfTotalD + bodyDepthIn * 0.5;
+  const wingLocalZ = -halfTotalD + bodyDepthIn + projDepth * 0.5;
+  const wingLocalX =
+    wingSide === ChaiseSide.LEFT
+      ? -item.w * 0.5 + wingWidthIn * 0.5
+      : item.w * 0.5 - wingWidthIn * 0.5;
+
+  const barCenter = itemLocalOffsetToWorld(item.x, item.z, item.angle, 0, barLocalZ);
+  const wingCenter = itemLocalOffsetToWorld(item.x, item.z, item.angle, wingLocalX, wingLocalZ);
+  return [
+    { x: barCenter.x, z: barCenter.z, w: item.w, d: bodyDepthIn, angle: item.angle },
+    { x: wingCenter.x, z: wingCenter.z, w: wingWidthIn, d: projDepth, angle: item.angle },
+  ];
+}
+
+/**
+ * @param {unknown} value
+ * @param {number} fallback
+ * @returns {number}
+ */
+function finiteNum(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Decomposes an `L_SECTIONAL` into 1 or 2 world-space oriented OBBs.
+ * @param {CompoundObbCandidate} item
+ * @param {Record<string, unknown> | null} cfg
+ * @returns {ObbFootprint2D[]}
+ */
+function buildSectionalObbs(item, cfg) {
+  const rawSide = cfg?.chaiseSide;
+  if (rawSide === ChaiseSide.NONE) {
+    return [{ x: item.x, z: item.z, w: item.w, d: item.d, angle: item.angle }];
+  }
+  const chaiseSide = rawSide === ChaiseSide.LEFT ? ChaiseSide.LEFT : ChaiseSide.RIGHT;
+  const chaiseDepthIn = Math.max(item.d, finiteNum(cfg?.chaiseDepthIn, item.d));
+  const bodyDepthIn = Math.min(item.d, 38);
+  const chaiseWidthIn = clamp(finiteNum(cfg?.chaiseWidthIn, 34), 24, Math.max(24, item.w * 0.55));
+  return buildLShapeCompoundObbs(item, bodyDepthIn, chaiseWidthIn, chaiseDepthIn, chaiseSide);
+}
+
+/**
+ * Decomposes an `L_DESK` (or `topShape === 'l_shape'`) into 2 world-space oriented OBBs.
+ * @param {CompoundObbCandidate} item
+ * @param {Record<string, unknown> | null} cfg
+ * @returns {ObbFootprint2D[]}
+ */
+function buildLDeskObbs(item, cfg) {
+  const rawSide = cfg?.returnSide ?? cfg?.chaiseSide;
+  const returnSide = rawSide === ChaiseSide.LEFT ? ChaiseSide.LEFT : ChaiseSide.RIGHT;
+  const bodyDepthIn = clamp(finiteNum(cfg?.mainDepthIn, 24), 16, Math.min(item.d, 36));
+  const wingWidthIn = clamp(finiteNum(cfg?.returnWidthIn, 24), 16, Math.max(16, item.w * 0.55));
+  return buildLShapeCompoundObbs(item, bodyDepthIn, wingWidthIn, item.d, returnSide);
+}
+
+/**
+ * Decomposes a furniture item into 1 or 2 world-space oriented bounding boxes (`ObbFootprint2D[]`).
+ * - Standard items return `[{ x, z, w, d, angle }]`.
+ * - `L_SECTIONAL` with `chaiseSide: 'left' | 'right'` decomposes into main sofa bar
+ *   (`w × min(d, 38)`) + projecting chaise wing (`chaiseWidthIn × (chaiseDepthIn - bodyDepthIn)`).
+ * - `L_DESK` (or `topShape === 'l_shape'`) decomposes into main desk bar + projecting return wing.
+ * @param {CompoundObbCandidate} item
+ * @returns {ObbFootprint2D[]}
+ */
+export function getCompoundObbFootprints(item) {
+  const cfg =
+    item.parametricConfig && typeof item.parametricConfig === 'object'
+      ? item.parametricConfig
+      : null;
+
+  if (item.type === FurnitureType.L_SECTIONAL) {
+    return buildSectionalObbs(item, cfg);
+  }
+  if (item.type === FurnitureType.L_DESK || cfg?.topShape === TableTopShape.L_SHAPE) {
+    return buildLDeskObbs(item, cfg);
+  }
+  return [{ x: item.x, z: item.z, w: item.w, d: item.d, angle: item.angle }];
+}
+
+/**
+ * Computes the 2D SAT minimum translation vector (MTV) to push a single OBB `boxA` out of `boxB`.
  * Returns `null` when the footprints are separated or only touching within epsilon.
- * @param {{ x: number, z: number, w: number, d: number, angle: number }} itemA
- * @param {{ x: number, z: number, w: number, d: number, angle: number }} itemB
+ * @param {ObbFootprint2D} boxA
+ * @param {ObbFootprint2D} boxB
  * @returns {{ dx: number, dz: number } | null}
  */
-export function computeObbOverlapMtv(itemA, itemB) {
-  const cornersA = getObbCorners(itemA);
-  const cornersB = getObbCorners(itemB);
-  const axes = [...getObbAxes(itemA.angle), ...getObbAxes(itemB.angle)];
+function computeSingleObbOverlapMtv(boxA, boxB) {
+  const cornersA = getObbCorners(boxA);
+  const cornersB = getObbCorners(boxB);
+  const axes = [...getObbAxes(boxA.angle), ...getObbAxes(boxB.angle)];
 
   let minOverlap = Number.POSITIVE_INFINITY;
   /** @type {Vec2} */
@@ -282,8 +459,8 @@ export function computeObbOverlapMtv(itemA, itemB) {
     }
   }
 
-  const centerDx = itemA.x - itemB.x;
-  const centerDz = itemA.z - itemB.z;
+  const centerDx = boxA.x - boxB.x;
+  const centerDz = boxA.z - boxB.z;
   const mag = minOverlap + OBB_SEPARATION_EPSILON;
   if (Math.abs(centerDx) < 1e-9 && Math.abs(centerDz) < 1e-9) {
     return { dx: mag, dz: 0 };
@@ -294,6 +471,40 @@ export function computeObbOverlapMtv(itemA, itemB) {
     dx: bestAxis.x * mag * sign,
     dz: bestAxis.z * mag * sign,
   };
+}
+
+/**
+ * Computes the 2D SAT minimum translation vector (MTV) to push `itemA` out of `itemB`,
+ * decomposing compound L-sectionals and L-desks via `getCompoundObbFootprints` so nested
+ * furniture in open L-pockets never triggers false overlaps.
+ * Returns `null` when all footprint parts are separated or only touching within epsilon.
+ * @param {CompoundObbCandidate} itemA
+ * @param {CompoundObbCandidate} itemB
+ * @returns {{ dx: number, dz: number } | null}
+ */
+export function computeObbOverlapMtv(itemA, itemB) {
+  const partsA = getCompoundObbFootprints(itemA);
+  const partsB = getCompoundObbFootprints(itemB);
+  if (partsA.length === 1 && partsB.length === 1) {
+    return computeSingleObbOverlapMtv(partsA[0], partsB[0]);
+  }
+
+  /** @type {{ dx: number, dz: number } | null} */
+  let deepestMtv = null;
+  let deepestMagSq = -1;
+  for (const pA of partsA) {
+    for (const pB of partsB) {
+      const mtv = computeSingleObbOverlapMtv(pA, pB);
+      if (mtv) {
+        const magSq = mtv.dx * mtv.dx + mtv.dz * mtv.dz;
+        if (magSq > deepestMagSq) {
+          deepestMagSq = magSq;
+          deepestMtv = mtv;
+        }
+      }
+    }
+  }
+  return deepestMtv;
 }
 
 /**

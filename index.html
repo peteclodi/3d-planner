@@ -327,6 +327,14 @@
         </div>
 
         <div class="selection-quick-right">
+          <button
+            type="button"
+            id="btn-quick-promote-scan"
+            class="btn btn-compact btn-accent"
+            hidden
+          >
+            Convert Box…
+          </button>
           <label class="field-label selection-color-field" for="sel-color">
             <span class="selection-color-label">Color</span>
             <input id="sel-color" type="color" value="#f5b8c2" class="color-input" />
@@ -344,18 +352,41 @@
       </div>
 
       <div id="selection-details-body" class="selection-details-body scroller">
+        <div id="sel-scan-promote-card" class="glass-light scan-promote-card" hidden>
+          <h3 class="drawer-config-heading">Convert Scanned Box to Parametric Furniture</h3>
+          <p class="helper-copy">
+            Replace this scanned bounding volume with a 3D parametric piece keeping its measured
+            size and position.
+          </p>
+          <div
+            id="sel-promote-suggestions"
+            class="scan-promote-suggestions"
+            role="group"
+            aria-label="Recommended parametric furniture types"
+          ></div>
+          <div class="scan-promote-picker-row">
+            <label class="field-label scan-promote-select-label" for="sel-promote-target-type">
+              Furniture Type
+              <select id="sel-promote-target-type" class="select-input"></select>
+            </label>
+            <button type="button" id="btn-promote-scanned-box" class="btn btn-compact btn-primary">
+              Convert
+            </button>
+          </div>
+        </div>
+
         <div class="field-grid">
           <label class="field-label" for="sel-w">
             W (in)
-            <input id="sel-w" type="number" min="4" max="140" step="1" class="number-input" />
+            <input id="sel-w" type="number" min="4" max="180" step="1" class="number-input" />
           </label>
           <label class="field-label" for="sel-d">
             D/L (in)
-            <input id="sel-d" type="number" min="4" max="160" step="1" class="number-input" />
+            <input id="sel-d" type="number" min="4" max="180" step="1" class="number-input" />
           </label>
           <label class="field-label" for="sel-h">
             H (in)
-            <input id="sel-h" type="number" min="0.5" max="96" step="0.5" class="number-input" />
+            <input id="sel-h" type="number" min="0.4" max="108" step="0.5" class="number-input" />
           </label>
         </div>
 
@@ -449,6 +480,8 @@
             </label>
           </div>
         </div>
+
+        <div id="sel-parametric-controls" class="drawer-config-section" hidden></div>
       </div>
     </section>
 
@@ -553,6 +586,13 @@
             </select>
           </div>
 
+          <div
+            id="catalog-category-pills"
+            class="catalog-category-pills"
+            role="group"
+            aria-label="Filter furniture catalog by category"
+          ></div>
+
           <div id="catalog-grid" class="catalog-grid"></div>
 
           <div class="section-divider">
@@ -656,6 +696,35 @@
                   <option value="south">South Knee Wall</option>
                 </select>
               </label>
+              <label class="field-label" for="room-floor-lay-angle">
+                Lay Angle
+                <select id="room-floor-lay-angle" class="select-input">
+                  <option value="0">0° (Straight)</option>
+                  <option value="45">45° (Diagonal)</option>
+                  <option value="90">90° (Crosswise)</option>
+                </select>
+              </label>
+              <label class="field-label" for="room-floor-unit-width">
+                <span id="room-floor-unit-label">Plank / Tile W (in)</span>
+                <input
+                  id="room-floor-unit-width"
+                  type="number"
+                  min="2.25"
+                  max="36"
+                  step="0.25"
+                  value="5"
+                  class="number-input"
+                />
+              </label>
+            </div>
+            <div class="wall-color-row floor-grout-row">
+              <label class="slider-label" for="room-floor-grout-color">Tile Grout Color</label>
+              <input
+                id="room-floor-grout-color"
+                type="color"
+                value="#cbd5e1"
+                class="wall-color-input"
+              />
             </div>
             <div
               id="room-material-library"
@@ -738,6 +807,157 @@
                 <option value="bordered">Bordered</option>
               </select>
             </label>
+          </div>
+          <div id="arch-customization-section" class="section-divider">
+            <h2 class="section-heading">Architectural Customization</h2>
+            <div class="door-config-grid">
+              <label class="field-label" for="arch-entry-door-style">
+                Entry Door Style
+                <select id="arch-entry-door-style" class="select-input">
+                  <option value="single">Single Hinged</option>
+                  <option value="double">Double French</option>
+                  <option value="bifold">Bifold</option>
+                  <option value="pocket">Pocket</option>
+                  <option value="barn">Sliding Barn</option>
+                  <option value="archway">Open Archway</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-entry-panel-style">
+                Entry Door Panels
+                <select id="arch-entry-panel-style" class="select-input">
+                  <option value="six_panel">6-Panel</option>
+                  <option value="four_panel">4-Panel</option>
+                  <option value="two_panel">2-Panel</option>
+                  <option value="flush">Flush Slab</option>
+                  <option value="french_grid">French Glass Grid</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-closet-door-style">
+                Closet Door Style
+                <select id="arch-closet-door-style" class="select-input">
+                  <option value="single">Single Hinged</option>
+                  <option value="double">Double</option>
+                  <option value="bifold">Bifold</option>
+                  <option value="pocket">Pocket</option>
+                  <option value="barn">Sliding Barn</option>
+                  <option value="archway">Open Archway</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-closet-panel-style">
+                Closet Door Panels
+                <select id="arch-closet-panel-style" class="select-input">
+                  <option value="two_panel">2-Panel</option>
+                  <option value="four_panel">4-Panel</option>
+                  <option value="six_panel">6-Panel</option>
+                  <option value="flush">Flush Slab</option>
+                  <option value="french_grid">French Glass Grid</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-door-casing">
+                Door Casing
+                <select id="arch-door-casing" class="select-input">
+                  <option value="colonial">Colonial</option>
+                  <option value="shaker">Shaker</option>
+                  <option value="flat">Flat Modern</option>
+                  <option value="crown">Crown Header</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-win-treatment">
+                Window Treatment
+                <select id="arch-win-treatment" class="select-input">
+                  <option value="none">None</option>
+                  <option value="blinds">Venetian Blinds</option>
+                  <option value="roller_shade">Roller Shade</option>
+                  <option value="curtains">Draped Curtains</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-win-muntin-cols">
+                Window Muntin Cols
+                <input
+                  id="arch-win-muntin-cols"
+                  type="number"
+                  min="1"
+                  max="8"
+                  step="1"
+                  value="2"
+                  class="number-input"
+                />
+              </label>
+              <label class="field-label" for="arch-win-muntin-rows">
+                Window Muntin Rows
+                <input
+                  id="arch-win-muntin-rows"
+                  type="number"
+                  min="1"
+                  max="8"
+                  step="1"
+                  value="2"
+                  class="number-input"
+                />
+              </label>
+              <label class="field-label" for="arch-bc-shelves">
+                Bookcase Shelves
+                <input
+                  id="arch-bc-shelves"
+                  type="number"
+                  min="1"
+                  max="8"
+                  step="1"
+                  value="3"
+                  class="number-input"
+                />
+              </label>
+              <label class="field-label" for="arch-bc-bays">
+                Bookcase Bays
+                <input
+                  id="arch-bc-bays"
+                  type="number"
+                  min="1"
+                  max="4"
+                  step="1"
+                  value="1"
+                  class="number-input"
+                />
+              </label>
+              <label class="field-label" for="arch-bc-valance">
+                Bookcase Valance
+                <select id="arch-bc-valance" class="select-input">
+                  <option value="scalloped">Scalloped</option>
+                  <option value="flat">Flat Board</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+              <label class="field-label" for="arch-trim-baseboard-h">
+                Baseboard H (in)
+                <input
+                  id="arch-trim-baseboard-h"
+                  type="number"
+                  min="2"
+                  max="10"
+                  step="0.5"
+                  value="4.5"
+                  class="number-input"
+                />
+              </label>
+            </div>
+            <div class="toggle-list arch-toggle-list">
+              <label class="toggle-row" for="arch-closet-easter-egg">
+                <span>Closet Monster Easter Egg</span>
+                <input type="checkbox" id="arch-closet-easter-egg" checked />
+              </label>
+              <label class="toggle-row" for="arch-bc-doors">
+                <span>Bookcase Base Doors</span>
+                <input type="checkbox" id="arch-bc-doors" />
+              </label>
+              <label class="toggle-row" for="arch-trim-crown">
+                <span>Crown Molding</span>
+                <input type="checkbox" id="arch-trim-crown" />
+              </label>
+              <label class="toggle-row" for="arch-trim-wainscoting">
+                <span>Wainscoting Chair Rail</span>
+                <input type="checkbox" id="arch-trim-wainscoting" />
+              </label>
+            </div>
           </div>
           <div id="feature-sliders" class="slider-list"></div>
         </div>

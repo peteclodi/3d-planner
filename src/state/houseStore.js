@@ -7,6 +7,13 @@
  */
 
 import {
+  addWallSegmentFeature,
+  removeWallSegmentFeature,
+  sanitizeExtendedFloorFinish,
+  sanitizeRoomArchitecturalConfig,
+  updateWallSegmentFeature,
+} from '../domain/architecturalCatalog.js';
+import {
   canDeleteComment,
   canEditCommentText,
   canToggleCommentStatus,
@@ -63,7 +70,10 @@ import {
   computePolygonBounds,
   computeWallSegmentGeometry,
 } from '../domain/roomPolygonMath.js';
-import { applyScanBundleToRoomV2 } from '../domain/roomScan.js';
+import {
+  applyScanBundleToRoomV2,
+  extractScannedFurnitureItemsFromBundle,
+} from '../domain/roomScan.js';
 
 const VALID_VIEW_MODES = new Set(Object.values(HouseViewMode));
 const VALID_CARDINAL_WALLS = new Set(Object.values(WallId));
@@ -129,20 +139,22 @@ export function decodeValidatedWebpBase64(rawBase64) {
 }
 
 /**
- * Preserves existing `materialId` / `materialRef` on wall segments whose `finishColor` did not change.
+ * Preserves existing `materialId` / `materialRef` and multi-feature `features` on wall segments.
  * @param {import('../domain/houseModel.js').WallSegmentModel[]} nextSegments
  * @param {ReadonlyArray<import('../domain/houseModel.js').WallSegmentModel>} prevSegments
  */
 function preserveWallSegmentMaterials(nextSegments, prevSegments) {
   for (const seg of nextSegments) {
     const prevSeg = prevSegments.find((s) => s.wallId === seg.wallId);
-    if (
-      prevSeg &&
-      (prevSeg.materialId || prevSeg.materialRef) &&
-      seg.finishColor === prevSeg.finishColor
-    ) {
+    if (!prevSeg) {
+      continue;
+    }
+    if ((prevSeg.materialId || prevSeg.materialRef) && seg.finishColor === prevSeg.finishColor) {
       seg.materialId = prevSeg.materialId ?? prevSeg.materialRef ?? null;
       seg.materialRef = prevSeg.materialRef ?? prevSeg.materialId ?? null;
+    }
+    if (Array.isArray(prevSeg.features) && prevSeg.features.length > 0) {
+      seg.features = prevSeg.features.map((f) => ({ ...f }));
     }
   }
 }
@@ -166,14 +178,20 @@ function resolveMaterialOptionWebpBytes(options) {
  * @returns {import('../domain/houseModel.js').FloorFinishModel}
  */
 function buildFloorFinishWithKind(prevFinish, flooringKind) {
-  const matId = prevFinish?.materialId ?? prevFinish?.materialRef ?? null;
-  return {
-    materialId: matId,
-    ...(matId ? { materialRef: matId } : {}),
+  const extended = sanitizeExtendedFloorFinish({
+    ...(prevFinish ?? {}),
     baseColorHex: prevFinish?.baseColorHex ?? '#c49a6c',
     roughness: prevFinish?.roughness ?? 0.68,
     flooringKind,
-  };
+  });
+  return (
+    extended ?? {
+      materialId: null,
+      baseColorHex: '#c49a6c',
+      roughness: 0.68,
+      flooringKind,
+    }
+  );
 }
 
 /**
@@ -420,6 +438,7 @@ export class HouseStore {
         floorTransform: current.floorTransform,
         floorFinish: current.floorFinish,
       });
+      updated.architecturalConfig = sanitizeRoomArchitecturalConfig(current.architecturalConfig);
 
       const keepCustomPolygon =
         isNonRectangularPolygon(current.perimeter.vertices) &&
@@ -1035,6 +1054,7 @@ export class HouseStore {
    * @param {boolean} [includePerimeter=true]
    * @param {boolean} [includeColorsAndMaterials=true]
    * @param {ReadonlySet<string> | null} [selectedMaterialIds=null]
+   * @param {boolean} [importFurnitureBoxes=false]
    * @returns {RoomModelV2 | null}
    */
   applyScanBundle(
@@ -1042,7 +1062,8 @@ export class HouseStore {
     selectedFeatureIds = null,
     includePerimeter = true,
     includeColorsAndMaterials = true,
-    selectedMaterialIds = null
+    selectedMaterialIds = null,
+    importFurnitureBoxes = false
   ) {
     if (this.plannerStore.isReadOnly()) {
       return null;
@@ -1068,9 +1089,18 @@ export class HouseStore {
     );
     this.rooms.set(nextRoomV2.id, nextRoomV2);
     this.loadRoomIntoPlanner(nextRoomV2);
+    if (importFurnitureBoxes) {
+      const boxes = extractScannedFurnitureItemsFromBundle(
+        bundle,
+        this.plannerStore.getRoomConfig()
+      );
+      if (boxes.length > 0) {
+        this.plannerStore.appendImportedFurnitureItems(boxes);
+      }
+    }
     this.emit(StoreEvent.HOUSE_CHANGED);
     this.notifyStructureMutation({ kind: 'room_upsert', roomId: nextRoomV2.id });
-    return nextRoomV2;
+    return this.getActiveRoom();
   }
 
   // =========================================================================
@@ -1274,19 +1304,176 @@ export class HouseStore {
         FlooringKind.VINYL;
     }
 
+    const nextFloorFinish = sanitizeExtendedFloorFinish({
+      ...(activeRoom.floorFinish ?? {}),
+      materialId: mat.id,
+      materialRef: mat.id,
+      baseColorHex: mat.baseColorHex,
+      roughness: mat.roughness,
+      flooringKind: nextKind,
+    });
+
     const updatedRoom = {
       ...activeRoom,
-      floorFinish: {
-        materialId: mat.id,
-        materialRef: mat.id,
-        baseColorHex: mat.baseColorHex,
-        roughness: mat.roughness,
-        flooringKind: nextKind,
-      },
+      floorFinish: nextFloorFinish,
     };
     this.rooms.set(updatedRoom.id, updatedRoom);
     this.emit(StoreEvent.HOUSE_CHANGED);
     this.notifyStructureMutation({ kind: 'room_upsert', roomId: updatedRoom.id });
+    return true;
+  }
+
+  /**
+   * Updates extended flooring parameters (`plankWidthIn`, `tileWidthIn`, `tileLengthIn`,
+   * `groutColorHex`, `layAngleDeg`, `flooringKind`, `baseColorHex`, `roughness`) on the active room.
+   * @param {Partial<import('../domain/architecturalCatalog.js').ExtendedFloorFinishModel>} patch
+   * @returns {import('../domain/architecturalCatalog.js').ExtendedFloorFinishModel | null}
+   */
+  updateActiveRoomFloorFinish(patch) {
+    if (this.plannerStore.isReadOnly() || !patch || typeof patch !== 'object') {
+      return null;
+    }
+    const activeRoom = this.getActiveRoom();
+    const nextFinish = sanitizeExtendedFloorFinish({
+      ...(activeRoom.floorFinish ?? {}),
+      ...patch,
+    });
+    if (!nextFinish) {
+      return null;
+    }
+    const updatedRoom = {
+      ...activeRoom,
+      floorFinish: nextFinish,
+    };
+    this.rooms.set(updatedRoom.id, updatedRoom);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: updatedRoom.id });
+    return nextFinish;
+  }
+
+  /**
+   * Returns the sanitized `RoomArchitecturalConfig` for the active room.
+   * @returns {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig}
+   */
+  getActiveRoomArchitecturalConfig() {
+    const activeRoom = this.getActiveRoom();
+    const rawFromCeiling = /** @type {Record<string, unknown> | undefined} */ (
+      /** @type {unknown} */ (activeRoom.ceilingProfile)
+    )?.architecturalConfig;
+    return sanitizeRoomArchitecturalConfig(activeRoom.architecturalConfig ?? rawFromCeiling);
+  }
+
+  /**
+   * Updates one or more sections (`doors`, `windows`, `bookcase`, `trim`) of the active room's
+   * `RoomArchitecturalConfig` (`Owner`/`Editor`/Guest only).
+   * @param {{
+   *   doors?: Partial<import('../domain/architecturalCatalog.js').RoomDoorsArchConfig>,
+   *   windows?: Partial<import('../domain/architecturalCatalog.js').RoomWindowsArchConfig>,
+   *   bookcase?: Partial<import('../domain/architecturalCatalog.js').RoomBookcaseArchConfig>,
+   *   trim?: Partial<import('../domain/architecturalCatalog.js').RoomTrimArchConfig>,
+   * }} sectionPatch
+   * @returns {import('../domain/architecturalCatalog.js').RoomArchitecturalConfig | null}
+   */
+  updateActiveRoomArchitecturalConfig(sectionPatch) {
+    if (this.plannerStore.isReadOnly() || !sectionPatch || typeof sectionPatch !== 'object') {
+      return null;
+    }
+    const activeRoom = this.getActiveRoom();
+    const cur = this.getActiveRoomArchitecturalConfig();
+    const nextArch = sanitizeRoomArchitecturalConfig({
+      doors: { ...cur.doors, ...(sectionPatch.doors ?? {}) },
+      windows: { ...cur.windows, ...(sectionPatch.windows ?? {}) },
+      bookcase: { ...cur.bookcase, ...(sectionPatch.bookcase ?? {}) },
+      trim: { ...cur.trim, ...(sectionPatch.trim ?? {}) },
+    });
+    const updatedRoom = {
+      ...activeRoom,
+      architecturalConfig: nextArch,
+      ceilingProfile: /** @type {import('../domain/houseModel.js').CeilingProfile} */ ({
+        ...activeRoom.ceilingProfile,
+        architecturalConfig: nextArch,
+      }),
+    };
+    this.rooms.set(updatedRoom.id, updatedRoom);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: updatedRoom.id });
+    return nextArch;
+  }
+
+  /**
+   * Adds a `WallFeatureSpec` onto `wallId` of the active room (`Owner`/`Editor`/Guest only).
+   * @param {string} wallId
+   * @param {Record<string, unknown>} featureInput
+   * @returns {import('../domain/architecturalCatalog.js').WallFeatureSpec | null}
+   */
+  addWallSegmentFeature(wallId, featureInput) {
+    if (this.plannerStore.isReadOnly()) {
+      return null;
+    }
+    const activeRoom = this.getActiveRoom();
+    const { wallSegments, added } = addWallSegmentFeature(
+      activeRoom.wallSegments,
+      wallId,
+      featureInput
+    );
+    if (!added) {
+      return null;
+    }
+    this.rooms.set(activeRoom.id, { ...activeRoom, wallSegments });
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: activeRoom.id });
+    return added;
+  }
+
+  /**
+   * Updates an existing `WallFeatureSpec` on `wallId` of the active room (`Owner`/`Editor`/Guest only).
+   * @param {string} wallId
+   * @param {string} featureId
+   * @param {Record<string, unknown>} patch
+   * @returns {import('../domain/architecturalCatalog.js').WallFeatureSpec | null}
+   */
+  updateWallSegmentFeature(wallId, featureId, patch) {
+    if (this.plannerStore.isReadOnly()) {
+      return null;
+    }
+    const activeRoom = this.getActiveRoom();
+    const { wallSegments, updated } = updateWallSegmentFeature(
+      activeRoom.wallSegments,
+      wallId,
+      featureId,
+      patch
+    );
+    if (!updated) {
+      return null;
+    }
+    this.rooms.set(activeRoom.id, { ...activeRoom, wallSegments });
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: activeRoom.id });
+    return updated;
+  }
+
+  /**
+   * Removes a `WallFeatureSpec` by `featureId` from `wallId` of the active room (`Owner`/`Editor`/Guest only).
+   * @param {string} wallId
+   * @param {string} featureId
+   * @returns {boolean}
+   */
+  removeWallSegmentFeature(wallId, featureId) {
+    if (this.plannerStore.isReadOnly()) {
+      return false;
+    }
+    const activeRoom = this.getActiveRoom();
+    const { wallSegments, removed } = removeWallSegmentFeature(
+      activeRoom.wallSegments,
+      wallId,
+      featureId
+    );
+    if (!removed) {
+      return false;
+    }
+    this.rooms.set(activeRoom.id, { ...activeRoom, wallSegments });
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: activeRoom.id });
     return true;
   }
 

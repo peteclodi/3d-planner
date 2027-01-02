@@ -6,7 +6,7 @@
  */
 
 import * as THREE from 'three';
-import { FlooringKind, MaterialCategory } from '../domain/enums.js';
+import { FlooringKind, MaterialCategory, RugPattern } from '../domain/enums.js';
 import { clamp } from '../domain/geometryMath.js';
 import {
   createMaterialSpec,
@@ -334,6 +334,126 @@ function synthesizeSoftSurfaceRgba(style, base, secondary, rand) {
     }
   }
   return out;
+}
+
+/**
+ * Synthesizes a `256×256` procedural area-rug pattern RGBA buffer (`SOLID`, `BORDERED`, `STRIPED`, `TRELLIS`).
+ * @param {import('../domain/enums.js').RugPatternValue} pattern
+ * @param {{ r: number, g: number, b: number }} base
+ * @param {{ r: number, g: number, b: number }} secondary
+ * @param {number} borderRatio
+ * @param {() => number} rand
+ * @returns {Uint8Array}
+ */
+function synthesizeRugPatternRgba(pattern, base, secondary, borderRatio, rand) {
+  const out = new Uint8Array(SIZE * SIZE * 4);
+  const borderPx = Math.round(clamp(borderRatio, 0.03, 0.32) * SIZE);
+  const innerInset = Math.max(borderPx + 4, Math.round(borderPx * 1.35));
+
+  for (let y = 0; y < SIZE; y += 1) {
+    for (let x = 0; x < SIZE; x += 1) {
+      const idx = (y * SIZE + x) * 4;
+      const weave = ((x + y) & 1 ? 4 : -4) + (rand() - 0.5) * 10;
+      let useSecondary = false;
+      if (pattern === RugPattern.BORDERED) {
+        const dEdge = Math.min(x, y, SIZE - 1 - x, SIZE - 1 - y);
+        useSecondary =
+          (dEdge >= Math.max(3, Math.round(borderPx * 0.35)) && dEdge <= borderPx) ||
+          (dEdge >= innerInset && dEdge <= innerInset + 3);
+      } else if (pattern === RugPattern.STRIPED) {
+        useSecondary = Math.floor(y / 24) % 2 === 1;
+      } else if (pattern === RugPattern.TRELLIS) {
+        const gx = Math.abs(((x % 48) - 24) / 24);
+        const gy = Math.abs(((y % 48) - 24) / 24);
+        const diamond = Math.abs(gx + gy - 1);
+        useSecondary = diamond < 0.14;
+      }
+      const src = useSecondary ? secondary : base;
+      out[idx] = clampByte(src.r + weave);
+      out[idx + 1] = clampByte(src.g + weave);
+      out[idx + 2] = clampByte(src.b + weave);
+      out[idx + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves tile repeat and grout color overrides from an extended `floorFinish` record.
+ * @param {import('../domain/materialModel.js').MaterialSpec} baseSpec
+ * @param {Record<string, unknown>} ext
+ * @returns {{ repeatWidthIn: number, repeatHeightIn: number, secondaryColorHex: string | null }}
+ */
+function resolveTileFloorOverrides(baseSpec, ext) {
+  const repeatWidthIn =
+    typeof ext.tileWidthIn === 'number' && Number.isFinite(ext.tileWidthIn)
+      ? clamp(ext.tileWidthIn, 4, 36) * 2
+      : baseSpec.repeatWidthIn;
+  const repeatHeightIn =
+    typeof ext.tileLengthIn === 'number' && Number.isFinite(ext.tileLengthIn)
+      ? clamp(ext.tileLengthIn, 4, 48) * 2
+      : baseSpec.repeatHeightIn;
+  const secondaryColorHex =
+    typeof ext.groutColorHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(ext.groutColorHex)
+      ? ext.groutColorHex.toLowerCase()
+      : baseSpec.secondaryColorHex;
+  return { repeatWidthIn, repeatHeightIn, secondaryColorHex };
+}
+
+/**
+ * Resolves plank repeat overrides from an extended `floorFinish` record.
+ * @param {import('../domain/materialModel.js').MaterialSpec} baseSpec
+ * @param {Record<string, unknown>} ext
+ * @returns {{ repeatWidthIn: number, repeatHeightIn: number, secondaryColorHex: string | null }}
+ */
+function resolvePlankFloorOverrides(baseSpec, ext) {
+  if (typeof ext.plankWidthIn !== 'number' || !Number.isFinite(ext.plankWidthIn)) {
+    return {
+      repeatWidthIn: baseSpec.repeatWidthIn,
+      repeatHeightIn: baseSpec.repeatHeightIn,
+      secondaryColorHex: baseSpec.secondaryColorHex,
+    };
+  }
+  const repeatHeightIn = clamp(ext.plankWidthIn, 2.25, 9) * 4;
+  return {
+    repeatWidthIn: Math.max(18, Math.round(repeatHeightIn * 1.6)),
+    repeatHeightIn,
+    secondaryColorHex: baseSpec.secondaryColorHex,
+  };
+}
+
+/**
+ * Applies extended flooring dimensional overrides (`plankWidthIn`, `tileWidthIn`, `tileLengthIn`,
+ * `groutColorHex`) onto a base `MaterialSpec` when configured on `floorFinish`.
+ * @param {import('../domain/materialModel.js').MaterialSpec} baseSpec
+ * @param {import('../domain/architecturalCatalog.js').ExtendedFloorFinishModel | import('../domain/houseModel.js').FloorFinishModel | null | undefined} floorFinish
+ * @param {import('../domain/enums.js').FlooringKindValue} kind
+ * @returns {import('../domain/materialModel.js').MaterialSpec}
+ */
+function applyExtendedFloorOverrides(baseSpec, floorFinish, kind) {
+  if (!floorFinish) {
+    return baseSpec;
+  }
+  const ext = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (floorFinish));
+  let resolved = {
+    repeatWidthIn: baseSpec.repeatWidthIn,
+    repeatHeightIn: baseSpec.repeatHeightIn,
+    secondaryColorHex: baseSpec.secondaryColorHex,
+  };
+  if (kind === FlooringKind.TILE) {
+    resolved = resolveTileFloorOverrides(baseSpec, ext);
+  } else if (kind === FlooringKind.HARDWOOD_PLANK || kind === FlooringKind.VINYL) {
+    resolved = resolvePlankFloorOverrides(baseSpec, ext);
+  }
+
+  if (
+    resolved.repeatWidthIn === baseSpec.repeatWidthIn &&
+    resolved.repeatHeightIn === baseSpec.repeatHeightIn &&
+    resolved.secondaryColorHex === baseSpec.secondaryColorHex
+  ) {
+    return baseSpec;
+  }
+  return createMaterialSpec({ ...baseSpec, ...resolved });
 }
 
 /**
@@ -709,8 +829,19 @@ export class MaterialProvider {
     this.ownedTextures = new Set();
     /** @type {Map<string, Promise<boolean>>} */
     this.inFlightSwatchLoads = new Map();
+    /** @type {number} */
+    this.revision = 0;
     /** @type {boolean} */
     this.disposed = false;
+  }
+
+  /**
+   * Monotonic revision counter incremented whenever swatch textures load or evict,
+   * allowing furniture mesh caches to invalidate cleanly.
+   * @returns {number}
+   */
+  getRevision() {
+    return this.revision;
   }
 
   /**
@@ -782,12 +913,13 @@ export class MaterialProvider {
     }
     this.#evictVariantsOnly(materialId);
     this.decodedSwatchCache.set(materialId, decoded);
+    this.revision += 1;
     return true;
   }
 
   /**
    * Resolves a `MaterialSpec` (or `#rrggbb` hex string) + surface span `(spanUIn, spanVIn)` +
-   * optional `FlooringKind` into a PBR `THREE.MeshStandardMaterial`.
+   * optional `FlooringKind` and UV rotation into a PBR `THREE.MeshStandardMaterial`.
    * @param {Object} params
    * @param {import('../domain/materialModel.js').MaterialSpec | string} params.materialOrHex
    * @param {number} params.spanUIn
@@ -797,6 +929,7 @@ export class MaterialProvider {
    * @param {boolean} [params.doubleSide=false]
    * @param {boolean} [params.transparent=false]
    * @param {number} [params.opacity=1]
+   * @param {number} [params.rotationDeg=0]
    * @returns {THREE.MeshStandardMaterial}
    */
   resolveSurfaceMaterial({
@@ -808,6 +941,7 @@ export class MaterialProvider {
     doubleSide = false,
     transparent = false,
     opacity = 1,
+    rotationDeg = 0,
   }) {
     const validFloorKind = isValidFlooringKind(flooringKind) ? flooringKind : null;
     const spec = coerceToMaterialSpec(materialOrHex, validFloorKind);
@@ -826,12 +960,18 @@ export class MaterialProvider {
     const useDecodedSwatch =
       this.decodedSwatchCache.has(spec.id) && (!validFloorKind || validFloorKind === nativeKind);
 
+    const safeRotDeg =
+      typeof rotationDeg === 'number' && Number.isFinite(rotationDeg)
+        ? Math.round(rotationDeg) % 360
+        : 0;
+
     const pair = this.#getOrCreateTextureVariant(
       spec,
       validFloorKind,
       useDecodedSwatch,
       repeatU,
-      repeatV
+      repeatV,
+      safeRotDeg
     );
 
     return new THREE.MeshStandardMaterial({
@@ -853,13 +993,22 @@ export class MaterialProvider {
    * @param {boolean} useDecodedSwatch
    * @param {number} repeatU
    * @param {number} repeatV
+   * @param {number} [rotationDeg=0]
    * @returns {{ map: THREE.Texture, bumpMap: THREE.Texture, ownerMaterialId: string }}
    */
-  #getOrCreateTextureVariant(spec, validFloorKind, useDecodedSwatch, repeatU, repeatV) {
+  #getOrCreateTextureVariant(
+    spec,
+    validFloorKind,
+    useDecodedSwatch,
+    repeatU,
+    repeatV,
+    rotationDeg = 0
+  ) {
     const sourceTag = useDecodedSwatch
       ? `swatch:${spec.id}`
       : `proc:${spec.id}:${spec.baseColorHex}:${spec.secondaryColorHex ?? ''}:${validFloorKind ?? spec.category}`;
-    const variantKey = `${sourceTag}@${repeatU}x${repeatV}`;
+    const rotSuffix = rotationDeg !== 0 ? `@rot${rotationDeg}` : '';
+    const variantKey = `${sourceTag}@${repeatU}x${repeatV}${rotSuffix}`;
 
     let pair = this.textureVariantCache.get(variantKey);
     if (!pair) {
@@ -873,6 +1022,13 @@ export class MaterialProvider {
       map.repeat.set(repeatU, repeatV);
       const bumpMap = createThreeTextureFromRgba(rgbaPair.bumpRgba, false);
       bumpMap.repeat.set(repeatU, repeatV);
+      if (rotationDeg !== 0) {
+        const rad = (rotationDeg * Math.PI) / 180;
+        map.center.set(0.5, 0.5);
+        map.rotation = rad;
+        bumpMap.center.set(0.5, 0.5);
+        bumpMap.rotation = rad;
+      }
 
       this.ownedTextures.add(map);
       this.ownedTextures.add(bumpMap);
@@ -883,9 +1039,10 @@ export class MaterialProvider {
   }
 
   /**
-   * Builds a PBR floor `MeshStandardMaterial` from a `RoomModelV2.floorFinish` descriptor.
+   * Builds a PBR floor `MeshStandardMaterial` from a `RoomModelV2.floorFinish` descriptor
+   * (including extended `plankWidthIn`, `tileWidthIn`, `tileLengthIn`, `groutColorHex`, `layAngleDeg`).
    * @param {Object} params
-   * @param {import('../domain/houseModel.js').FloorFinishModel | null | undefined} params.floorFinish
+   * @param {import('../domain/architecturalCatalog.js').ExtendedFloorFinishModel | import('../domain/houseModel.js').FloorFinishModel | null | undefined} params.floorFinish
    * @param {number} params.spanUIn
    * @param {number} params.spanVIn
    * @returns {THREE.MeshStandardMaterial}
@@ -897,13 +1054,160 @@ export class MaterialProvider {
       ? floorFinish.flooringKind
       : (lookedUp?.flooringKind ?? FlooringKind.CARPET);
 
-    const spec = lookedUp ?? buildFallbackFloorMaterialSpec(floorFinish, kind);
+    const baseSpec = lookedUp ?? buildFallbackFloorMaterialSpec(floorFinish, kind);
+    const spec = applyExtendedFloorOverrides(baseSpec, floorFinish, kind);
+    const ext = /** @type {Record<string, unknown> | null | undefined} */ (
+      /** @type {unknown} */ (floorFinish)
+    );
+    const rawLayAngle = typeof ext?.layAngleDeg === 'number' ? Math.round(ext.layAngleDeg) : 0;
+    const rotationDeg = rawLayAngle === 45 || rawLayAngle === 90 ? rawLayAngle : 0;
 
     return this.resolveSurfaceMaterial({
       materialOrHex: spec,
       spanUIn,
       spanVIn,
       flooringKind: kind,
+      rotationDeg,
+    });
+  }
+
+  /**
+   * Alias for `createFloorMaterial` resolving extended `FloorFinishModel` descriptors.
+   * @param {{ floorFinish: import('../domain/architecturalCatalog.js').ExtendedFloorFinishModel | import('../domain/houseModel.js').FloorFinishModel | null | undefined, spanUIn: number, spanVIn: number }} params
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  resolveFloorMaterial(params) {
+    return this.createFloorMaterial(params);
+  }
+
+  /**
+   * Resolves a furniture item's primary surface PBR material from `primaryMaterialId`,
+   * falling back cleanly to a solid `MeshStandardMaterial` tinted with `fallbackColorHex`.
+   * @param {Object} params
+   * @param {string | null | undefined} [params.primaryMaterialId]
+   * @param {string} [params.fallbackColorHex]
+   * @param {number} [params.spanUIn=36]
+   * @param {number} [params.spanVIn=24]
+   * @param {number} [params.roughness=0.65]
+   * @param {number} [params.metalness=0.04]
+   * @param {boolean} [params.doubleSide=false]
+   * @param {boolean} [params.transparent=false]
+   * @param {number} [params.opacity=1]
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  resolveFurnitureMaterial({
+    primaryMaterialId = null,
+    fallbackColorHex = DEFAULT_MATERIAL_HEX,
+    spanUIn = 36,
+    spanVIn = 24,
+    roughness = 0.65,
+    metalness = 0.04,
+    doubleSide = false,
+    transparent = false,
+    opacity = 1,
+  } = {}) {
+    const spec = primaryMaterialId ? this.getMaterialById(primaryMaterialId) : null;
+    if (spec) {
+      return this.resolveSurfaceMaterial({
+        materialOrHex: spec,
+        spanUIn,
+        spanVIn,
+        doubleSide,
+        transparent,
+        opacity,
+      });
+    }
+    return new THREE.MeshStandardMaterial({
+      color: new THREE.Color(normalizeHexColor(fallbackColorHex)),
+      roughness: clamp(roughness, 0, 1),
+      metalness: clamp(metalness, 0, 1),
+      side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+      transparent,
+      opacity,
+    });
+  }
+
+  /**
+   * Alias for `resolveFurnitureMaterial`.
+   * @param {Parameters<MaterialProvider['resolveFurnitureMaterial']>[0]} params
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  buildPbrMaterial(params) {
+    return this.resolveFurnitureMaterial(params);
+  }
+
+  /**
+   * Builds a cached procedural or swatch-backed PBR material for parametric `AREA_RUG` meshes.
+   * @param {Object} params
+   * @param {string} params.baseColorHex
+   * @param {string} [params.secondaryColorHex='#ffffff']
+   * @param {import('../domain/enums.js').RugPatternValue} [params.pattern]
+   * @param {number} [params.borderWidthIn=4]
+   * @param {number} [params.spanUIn=60]
+   * @param {number} [params.spanVIn=84]
+   * @param {string | null} [params.primaryMaterialId=null]
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  createRugPatternMaterial({
+    baseColorHex,
+    secondaryColorHex = '#ffffff',
+    pattern = RugPattern.BORDERED,
+    borderWidthIn = 4,
+    spanUIn = 60,
+    spanVIn = 84,
+    primaryMaterialId = null,
+  }) {
+    if (pattern === RugPattern.SWATCH && primaryMaterialId) {
+      const swatchSpec = this.getMaterialById(primaryMaterialId);
+      if (swatchSpec) {
+        return this.resolveSurfaceMaterial({
+          materialOrHex: swatchSpec,
+          spanUIn,
+          spanVIn,
+        });
+      }
+    }
+    const cleanBase = normalizeHexColor(baseColorHex, '#fbcfe8');
+    const cleanSec = normalizeHexColor(secondaryColorHex, '#ffffff');
+    const minSpan = Math.max(12, Math.min(spanUIn, spanVIn));
+    const borderRatio = Math.round((clamp(borderWidthIn, 1, 18) / minSpan) * 100) / 100;
+    const repeatU = pattern === RugPattern.BORDERED ? 1 : Math.max(1, Math.round(spanUIn / 24));
+    const repeatV = pattern === RugPattern.BORDERED ? 1 : Math.max(1, Math.round(spanVIn / 24));
+    const sourceTag = `proc:rug:${pattern}:${cleanBase}:${cleanSec}:${borderRatio}`;
+    const variantKey = `${sourceTag}@${repeatU}x${repeatV}`;
+
+    let pair = this.textureVariantCache.get(variantKey);
+    if (!pair) {
+      let rgbaPair = this.proceduralRgbaCache.get(sourceTag);
+      if (!rgbaPair) {
+        const rand = createSeededRandom(hashSeed(sourceTag));
+        const colorRgba = synthesizeRugPatternRgba(
+          pattern,
+          hexToRgbBytes(cleanBase),
+          hexToRgbBytes(cleanSec),
+          borderRatio,
+          rand
+        );
+        rgbaPair = { colorRgba, bumpRgba: buildLuminanceBumpRgba(colorRgba) };
+        this.proceduralRgbaCache.set(sourceTag, rgbaPair);
+      }
+      const map = createThreeTextureFromRgba(rgbaPair.colorRgba, true);
+      map.repeat.set(repeatU, repeatV);
+      const bumpMap = createThreeTextureFromRgba(rgbaPair.bumpRgba, false);
+      bumpMap.repeat.set(repeatU, repeatV);
+      this.ownedTextures.add(map);
+      this.ownedTextures.add(bumpMap);
+      pair = { map, bumpMap, ownerMaterialId: `rug-${pattern}` };
+      this.textureVariantCache.set(variantKey, pair);
+    }
+
+    return new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: pair.map,
+      bumpMap: pair.bumpMap,
+      bumpScale: 0.14,
+      roughness: 0.94,
+      metalness: 0,
     });
   }
 
@@ -965,6 +1269,7 @@ export class MaterialProvider {
       }
     }
     this.#evictVariantsOnly(materialId);
+    this.revision += 1;
   }
 
   /**

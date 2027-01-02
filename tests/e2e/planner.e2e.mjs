@@ -1739,3 +1739,190 @@ test('Phase 5 PBR Material Swatch Import & Flooring Library: imports sampled wal
 
   expect(errors).toEqual([]);
 });
+
+test('Phase 6 Parametric Whole-House Catalog, L-Sectional Pocket Nesting, Architecture/Flooring Customizers, Scan Box Promotion & Axe WCAG 2.2 AA', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const errors = attachErrorCollector(page);
+  const screenshotDir = process.env.PLANNER_SCREENSHOT_DIR;
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  });
+
+  // Default catalog filter is "All" with Pink House Bed strictly at index 0
+  await expect(
+    page.locator('#catalog-category-pills button[data-category-filter="All"]')
+  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#catalog-grid .catalog-card').first()).toContainText('Pink House Bed');
+
+  // Clear starter layout and widen room to 156" × 168" (13' × 14') for living-room sectional + coffee table + rug
+  await page.click('#btn-clear-furniture');
+  await page.click('#tab-room');
+  await page.fill('#slider-input-width', '156');
+  await expect(page.locator('#slider-width')).toHaveValue('156');
+  await page.click('button[data-camera-preset="perspective"]');
+
+  // 1. Filter Furniture catalog by Seating -> add L-Shaped Sectional and customize it
+  await page.click('#tab-furniture');
+  await page.click('#catalog-category-pills button[data-category-filter="Seating"]');
+  await expect(
+    page.locator('#catalog-grid .catalog-card[data-furniture-type="house_bed"]')
+  ).toBeHidden();
+  await expect(
+    page.locator('#catalog-grid .catalog-card[data-furniture-type="l_sectional"]')
+  ).toBeVisible();
+
+  await page.click('#catalog-grid .catalog-card[data-furniture-type="l_sectional"]');
+  await expect(page.locator('#sel-name')).toHaveText('L-Shaped Sectional');
+  await expect(page.locator('#sel-parametric-controls')).toBeVisible();
+
+  // Position L-Shaped Sectional (104" × 68", right chaise) and customize Tufted Back
+  await page.locator('#sel-x').fill('84');
+  await page.locator('#sel-x').dispatchEvent('change');
+  await page.locator('#sel-z').fill('54');
+  await page.locator('#sel-z').dispatchEvent('change');
+  await page.check('#sel-param-tufted');
+
+  // Filter by Tables & Desks -> add Coffee Table and place directly inside the open L-pocket (X=62, Z=72)
+  await page.click('#catalog-category-pills button[data-category-filter="Tables & Desks"]');
+  await page.click('#catalog-grid .catalog-card[data-furniture-type="coffee_table"]');
+  await expect(page.locator('#sel-name')).toHaveText('Coffee Table');
+  await page.locator('#sel-x').fill('62');
+  await page.locator('#sel-x').dispatchEvent('change');
+  await page.locator('#sel-z').fill('72');
+  await page.locator('#sel-z').dispatchEvent('change');
+  // Compound-OBB leaves the interior L-pocket completely collision-free (no false push-out!)
+  await expect(page.locator('#sel-x')).toHaveValue('62');
+  await expect(page.locator('#sel-z')).toHaveValue('72');
+
+  // Filter by Rugs & Lighting -> add Area Rug and customize Oval + Trellis Lattice + Surface Swatch
+  await page.click('#catalog-category-pills button[data-category-filter="Rugs & Lighting"]');
+  await page.click('#catalog-grid .catalog-card[data-furniture-type="rug"]');
+  await expect(page.locator('#sel-name')).toHaveText('Area Rug');
+  await page.selectOption('#sel-param-rug-shape', 'oval');
+  await page.selectOption('#sel-param-rug-pattern', 'trellis');
+  await page.locator('#sel-x').fill('72');
+  await page.locator('#sel-x').dispatchEvent('change');
+  await page.locator('#sel-z').fill('92');
+  await page.locator('#sel-z').dispatchEvent('change');
+
+  await captureOptionalScreenshot(page, screenshotDir, 'phase6-sectional-rug-customizer.png');
+
+  // 2. Customize Flooring Lay Angle (45°) + Window Muntins & Venetian Blinds + Crown Molding & Wainscoting
+  await page.click('#btn-deselect-item');
+  await page.click('#tab-room');
+  await page.selectOption('#room-flooring-kind', 'hardwood_plank');
+  await page.selectOption('#room-floor-lay-angle', '45');
+  await expect(page.locator('#room-floor-lay-angle')).toHaveValue('45');
+
+  await page.click('#tab-features');
+  await page.selectOption('#arch-win-treatment', 'blinds');
+  await page.locator('#arch-win-muntin-cols').fill('3');
+  await page.locator('#arch-win-muntin-cols').dispatchEvent('change');
+  await page.locator('#arch-win-muntin-rows').fill('3');
+  await page.locator('#arch-win-muntin-rows').dispatchEvent('change');
+  await page.check('#arch-trim-crown');
+  await page.check('#arch-trim-wainscoting');
+  await page.selectOption('#arch-entry-panel-style', 'french_grid');
+
+  await captureOptionalScreenshot(page, screenshotDir, 'phase6-architecture-window-trim.png');
+
+  // 3. Import scan JSON containing a FURNITURE_BOX -> creates Scanned Furniture -> 1-tap promote to 6-Drawer Double Dresser
+  await page.route('**/api/vision/v1/handoff/6PR8M9', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schemaVersion: 2,
+        scanId: 'scan_phase6_furn_box',
+        createdAt: '2027-01-02T02:00:00Z',
+        sourceMode: 'arcore_depth_fused',
+        deviceModel: 'Pixel 7 Pro',
+        loopClosureErrorIn: 0.8,
+        tapeCalibrated: true,
+        roomDimsIn: { width: 156, length: 168, ceilingH: 96, kneeWallH: 60 },
+        walls: [
+          {
+            wallId: 'east',
+            wallWidthIn: 156,
+            wallHeightIn: 96,
+            scalePxPerIn: 10.2,
+            reprojectionErrorPx: 0.5,
+            depthCoverageRatio: 0.92,
+            detectorUsed: 'edge_depth',
+            baseboard: { heightIn: 4.5, protrusionIn: 0.6, confidence: 0.93 },
+            sampledWallColorHex: '#cbd5e1',
+            features: [
+              {
+                id: 'feat_scan_dresser_box',
+                kind: 'furniture_box',
+                label: 'Detected Bedroom Dresser',
+                offsetIn: 44,
+                widthIn: 56,
+                heightIn: 34,
+                bottomIn: 0,
+                depthDeltaIn: -19,
+                confidence: 0.93,
+              },
+            ],
+            warnings: [],
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.click('#tab-room');
+  await page.click('#btn-import-room-scan');
+  await expect(page.locator('#scan-import-modal')).toBeVisible();
+  await page.fill('#scan-handoff-code', '6PR8M9');
+  await page.click('#btn-fetch-scan');
+
+  await expect(page.locator('#scan-import-furniture-boxes')).toBeVisible();
+  await expect(page.locator('#scan-import-furniture-boxes')).toBeChecked();
+  await page.click('#btn-scan-apply');
+  await expect(page.locator('#scan-import-modal')).toBeHidden();
+
+  // Select the imported SCANNED_FURNITURE_BOX and 1-tap convert it to 6-Drawer Double Dresser
+  await page.click('#tab-furniture');
+  await page.click('#catalog-category-pills button[data-category-filter="All"]');
+  await page
+    .locator('#placed-items-list button.placed-item-select', {
+      hasText: 'Detected Bedroom Dresser',
+    })
+    .click();
+
+  await expect(page.locator('#sel-scan-promote-card')).toBeVisible();
+  const savedX = await page.locator('#sel-x').inputValue();
+  const savedZ = await page.locator('#sel-z').inputValue();
+
+  await page.locator('#sel-promote-suggestions button[data-promote-type="double_dresser"]').click();
+
+  await expect(page.locator('#sel-name')).toHaveText('6-Drawer Double Dresser');
+  await expect(page.locator('#sel-dims-text')).toHaveText('56" × 19" × 34"');
+  await expect(page.locator('#sel-x')).toHaveValue(savedX);
+  await expect(page.locator('#sel-z')).toHaveValue(savedZ);
+  await expect(page.locator('#sel-scan-promote-card')).toBeHidden();
+  await expect(page.locator('#btn-quick-promote-scan')).toBeHidden();
+  await expect(page.locator('#sel-drawer-config')).toBeVisible();
+  await expect(page.locator('#sel-parametric-controls')).toBeVisible();
+
+  await page.click('#btn-rotate-selected');
+  await page.click('#btn-rotate-selected');
+  await captureOptionalScreenshot(page, screenshotDir, 'phase6-scan-box-promoted.png');
+
+  // 4. Axe WCAG 2.2 AA (color-contrast enabled) at 1280×800 desktop AND 412×915 mobile across dark & light themes
+  await assertAxeDarkAndLight(page, 'Phase 6 desktop 1280x800 parametric customizers');
+
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.click('#close-sidebar-btn');
+  await page.click('#btn-toggle-selection-details');
+  await expect(page.locator('#selection-details-body')).toBeVisible();
+  await assertAxeDarkAndLight(page, 'Phase 6 mobile 412x915 parametric customizer expanded');
+
+  expect(errors).toEqual([]);
+});

@@ -6,7 +6,13 @@
  * Zero DOM, Three.js, or Firebase SDK dependencies.
  */
 
-import { CeilingMode, FlooringKind, FurnitureType, RoomType, WallId } from './enums.js';
+import {
+  DEFAULT_FLOOR_FINISH_EXTRAS,
+  sanitizeExtendedFloorFinish,
+  sanitizeRoomArchitecturalConfig,
+  sanitizeWallFeatureList,
+} from './architecturalCatalog.js';
+import { CeilingMode, FurnitureType, RoomType, WallId } from './enums.js';
 import {
   createFurnitureItem,
   getCatalogItemByType,
@@ -54,7 +60,6 @@ const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_ROOM_TYPES = new Set(Object.values(RoomType));
 const VALID_CEILING_MODES = new Set(Object.values(CeilingMode));
-const VALID_FLOORING_KINDS = new Set(Object.values(FlooringKind));
 
 /**
  * @typedef {import('./roomPolygonMath.js').Vertex2D} Vertex2D
@@ -87,6 +92,7 @@ const VALID_FLOORING_KINDS = new Set(Object.values(FlooringKind));
  * @property {string | null} materialId
  * @property {string | null} [materialRef]
  * @property {boolean} isExterior
+ * @property {import('./architecturalCatalog.js').WallFeatureSpec[]} [features]
  */
 
 /**
@@ -96,6 +102,11 @@ const VALID_FLOORING_KINDS = new Set(Object.values(FlooringKind));
  * @property {string} baseColorHex
  * @property {number} roughness
  * @property {import('./enums.js').FlooringKindValue} [flooringKind]
+ * @property {number} [plankWidthIn]
+ * @property {number} [tileWidthIn]
+ * @property {number} [tileLengthIn]
+ * @property {string} [groutColorHex]
+ * @property {0 | 45 | 90} [layAngleDeg]
  */
 
 /**
@@ -137,6 +148,7 @@ const VALID_FLOORING_KINDS = new Set(Object.values(FlooringKind));
  * @property {CeilingProfile} ceilingProfile
  * @property {WallSegmentModel[]} wallSegments
  * @property {FloorFinishModel | null} floorFinish
+ * @property {import('./architecturalCatalog.js').RoomArchitecturalConfig} [architecturalConfig]
  * @property {import('./furnitureCatalog.js').FurnitureItem[]} furniture
  * @property {import('./roomConfig.js').RoomConfig} legacyRoomConfig
  */
@@ -721,44 +733,19 @@ function sanitizeWallSegments(rawSegments, vertices, fallbackColors) {
       materialId,
       materialRef: materialId,
       isExterior: typeof seg.isExterior === 'boolean' ? seg.isExterior : false,
+      ...(Array.isArray(seg.features) ? { features: sanitizeWallFeatureList(seg.features) } : {}),
     });
   }
   return out;
 }
 
 /**
- * Sanitizes a nullable `FloorFinishModel`.
+ * Sanitizes a nullable `FloorFinishModel` (preserving extended flooring dimensions & lay angle).
  * @param {unknown} raw
  * @returns {FloorFinishModel | null}
  */
 function sanitizeFloorFinish(raw) {
-  if (!isPlainObject(raw)) {
-    return null;
-  }
-  const baseColorHex =
-    typeof raw.baseColorHex === 'string' && HEX_COLOR_PATTERN.test(raw.baseColorHex.trim())
-      ? raw.baseColorHex.trim().toLowerCase()
-      : '#c49a6c';
-  const materialId =
-    typeof raw.materialId === 'string' && SAFE_ID_PATTERN.test(raw.materialId.trim())
-      ? raw.materialId.trim()
-      : typeof raw.materialRef === 'string' && SAFE_ID_PATTERN.test(raw.materialRef.trim())
-        ? raw.materialRef.trim()
-        : null;
-  const flooringKind =
-    typeof raw.flooringKind === 'string' &&
-    VALID_FLOORING_KINDS.has(
-      /** @type {import('./enums.js').FlooringKindValue} */ (raw.flooringKind)
-    )
-      ? /** @type {import('./enums.js').FlooringKindValue} */ (raw.flooringKind)
-      : undefined;
-  return {
-    materialId,
-    ...(materialId ? { materialRef: materialId } : {}),
-    baseColorHex,
-    roughness: clamp(finiteOr(raw.roughness, 0.7), 0, 1),
-    ...(flooringKind ? { flooringKind } : {}),
-  };
+  return sanitizeExtendedFloorFinish(raw);
 }
 
 /**
@@ -820,6 +807,74 @@ export function sanitizeWallOpeningLinks(rawOpenings) {
 }
 
 /**
+ * @param {import('./enums.js').FurnitureTypeValue} type
+ * @returns {{ name: string, w: number, d: number, h: number, color: string } | null}
+ */
+function resolveRoomFurnitureFallback(type) {
+  const catalogDef = getCatalogItemByType(type);
+  if (catalogDef) {
+    return catalogDef;
+  }
+  if (type === FurnitureType.SCANNED_FURNITURE_BOX) {
+    return { name: 'Scanned Furniture', w: 30, d: 20, h: 30, color: '#cbd5e1' };
+  }
+  return null;
+}
+
+/**
+ * Sanitizes one raw furniture entry against room bounds and polygon vertices.
+ * @param {unknown} rawEntry
+ * @param {ReadonlyArray<Vertex2D>} vertices
+ * @param {{ centerX: number, centerZ: number }} bounds
+ * @returns {import('./furnitureCatalog.js').FurnitureItem | null}
+ */
+function sanitizeRoomFurnitureEntry(rawEntry, vertices, bounds) {
+  if (!isPlainObject(rawEntry) || !isValidFurnitureType(rawEntry.type)) {
+    return null;
+  }
+  const fallback = resolveRoomFurnitureFallback(rawEntry.type);
+  if (!fallback) {
+    return null;
+  }
+  const preservedId =
+    typeof rawEntry.id === 'string' && rawEntry.id.trim().length > 0
+      ? rawEntry.id.trim().slice(0, 64)
+      : null;
+  const created = createFurnitureItem(
+    {
+      type: rawEntry.type,
+      name: typeof rawEntry.name === 'string' ? rawEntry.name : fallback.name,
+      w: finiteOr(rawEntry.w, fallback.w),
+      d: finiteOr(rawEntry.d, fallback.d),
+      h: finiteOr(rawEntry.h, fallback.h),
+      color: typeof rawEntry.color === 'string' ? rawEntry.color : fallback.color,
+      drawerConfig: /** @type {import('./furnitureCatalog.js').DrawerConfig | undefined} */ (
+        rawEntry.drawerConfig
+      ),
+      parametricConfig:
+        /** @type {import('./parametricFurniture.js').ParametricConfig | undefined} */ (
+          rawEntry.parametricConfig
+        ),
+      materialSlots: /** @type {import('./parametricFurniture.js').MaterialSlots | undefined} */ (
+        rawEntry.materialSlots
+      ),
+    },
+    {
+      x: finiteOr(rawEntry.x, bounds.centerX),
+      z: finiteOr(rawEntry.z, bounds.centerZ),
+      angle: finiteOr(rawEntry.angle, 0),
+    }
+  );
+  const clamped = clampItemToPolygonRoom(created, vertices);
+  return {
+    ...created,
+    ...(preservedId ? { id: preservedId } : {}),
+    x: clamped.x,
+    z: clamped.z,
+  };
+}
+
+/**
  * Sanitizes a furniture list against a room polygon, capping at `MAX_FURNITURE_PER_ROOM` (200).
  * @param {unknown} rawFurniture
  * @param {ReadonlyArray<Vertex2D>} vertices
@@ -833,42 +888,10 @@ function sanitizeRoomFurnitureList(rawFurniture, vertices) {
   /** @type {import('./furnitureCatalog.js').FurnitureItem[]} */
   const out = [];
   for (const rawEntry of rawFurniture.slice(0, MAX_FURNITURE_PER_ROOM)) {
-    if (!isPlainObject(rawEntry) || !isValidFurnitureType(rawEntry.type)) {
-      continue;
+    const clean = sanitizeRoomFurnitureEntry(rawEntry, vertices, bounds);
+    if (clean) {
+      out.push(clean);
     }
-    const catalogDef = getCatalogItemByType(rawEntry.type);
-    if (!catalogDef) {
-      continue;
-    }
-    const preservedId =
-      typeof rawEntry.id === 'string' && rawEntry.id.trim().length > 0
-        ? rawEntry.id.trim().slice(0, 64)
-        : null;
-    const created = createFurnitureItem(
-      {
-        type: rawEntry.type,
-        name: typeof rawEntry.name === 'string' ? rawEntry.name : catalogDef.name,
-        w: finiteOr(rawEntry.w, catalogDef.w),
-        d: finiteOr(rawEntry.d, catalogDef.d),
-        h: finiteOr(rawEntry.h, catalogDef.h),
-        color: typeof rawEntry.color === 'string' ? rawEntry.color : catalogDef.color,
-        drawerConfig: /** @type {import('./furnitureCatalog.js').DrawerConfig | undefined} */ (
-          rawEntry.drawerConfig
-        ),
-      },
-      {
-        x: finiteOr(rawEntry.x, bounds.centerX),
-        z: finiteOr(rawEntry.z, bounds.centerZ),
-        angle: finiteOr(rawEntry.angle, 0),
-      }
-    );
-    const clamped = clampItemToPolygonRoom(created, vertices);
-    out.push({
-      ...created,
-      ...(preservedId ? { id: preservedId } : {}),
-      x: clamped.x,
-      z: clamped.z,
-    });
   }
   return out;
 }
@@ -1030,10 +1053,13 @@ export function legacyRoomConfigToRoomV2(roomConfig, furnitureItems = [], meta =
     floorFinish:
       meta.floorFinish !== undefined
         ? sanitizeFloorFinish(meta.floorFinish)
-        : { ...preset.floorFinish },
+        : { ...DEFAULT_FLOOR_FINISH_EXTRAS, ...preset.floorFinish },
+    architecturalConfig: sanitizeRoomArchitecturalConfig(null),
     furniture: furnitureItems.slice(0, MAX_FURNITURE_PER_ROOM).map((item) => ({
       ...item,
       ...(item.drawerConfig ? { drawerConfig: { ...item.drawerConfig } } : {}),
+      ...(item.parametricConfig ? { parametricConfig: { ...item.parametricConfig } } : {}),
+      ...(item.materialSlots ? { materialSlots: { ...item.materialSlots } } : {}),
     })),
     legacyRoomConfig: cfg,
   };
@@ -1216,7 +1242,8 @@ export function createRoomFromPreset(roomType, overrides = {}) {
     },
     ceilingProfile,
     wallSegments,
-    floorFinish: { ...preset.floorFinish },
+    floorFinish: { ...DEFAULT_FLOOR_FINISH_EXTRAS, ...preset.floorFinish },
+    architecturalConfig: sanitizeRoomArchitecturalConfig(null),
     furniture,
     legacyRoomConfig,
   };
@@ -1370,6 +1397,68 @@ export function parseFirestoreFloorDoc(floorId, rawData) {
 }
 
 /**
+ * Extracts a raw architectural config object from top-level room data or nested `ceilingProfile`.
+ * @param {Record<string, unknown>} rawData
+ * @returns {unknown}
+ */
+function extractRawArchitecturalConfig(rawData) {
+  if (isPlainObject(rawData.architecturalConfig)) {
+    return rawData.architecturalConfig;
+  }
+  if (isPlainObject(rawData.ceilingProfile)) {
+    return rawData.ceilingProfile.architecturalConfig;
+  }
+  return null;
+}
+
+/**
+ * Serializes a single `WallSegmentModel` into a Firestore-safe plain object.
+ * @param {WallSegmentModel} seg
+ * @returns {Record<string, unknown>}
+ */
+function serializeWallSegmentForCloud(seg) {
+  const matId = seg.materialId ?? seg.materialRef ?? null;
+  return {
+    id: seg.id,
+    wallId: seg.wallId,
+    startVertexIdx: seg.startVertexIdx,
+    endVertexIdx: seg.endVertexIdx,
+    thicknessIn: seg.thicknessIn,
+    finishColor: seg.finishColor,
+    materialId: matId,
+    materialRef: matId,
+    isExterior: seg.isExterior,
+    ...(Array.isArray(seg.features) && seg.features.length > 0
+      ? { features: sanitizeWallFeatureList(seg.features) }
+      : {}),
+  };
+}
+
+/**
+ * Serializes a nullable `FloorFinishModel` into a Firestore-safe plain object (`<= 10` keys).
+ * @param {FloorFinishModel | null} floorFinish
+ * @returns {Record<string, unknown> | null}
+ */
+function serializeFloorFinishForCloud(floorFinish) {
+  if (!floorFinish) {
+    return null;
+  }
+  const matId = floorFinish.materialId ?? floorFinish.materialRef ?? null;
+  return {
+    materialId: matId,
+    materialRef: matId,
+    baseColorHex: floorFinish.baseColorHex,
+    roughness: floorFinish.roughness,
+    ...(floorFinish.flooringKind ? { flooringKind: floorFinish.flooringKind } : {}),
+    plankWidthIn: floorFinish.plankWidthIn ?? DEFAULT_FLOOR_FINISH_EXTRAS.plankWidthIn,
+    tileWidthIn: floorFinish.tileWidthIn ?? DEFAULT_FLOOR_FINISH_EXTRAS.tileWidthIn,
+    tileLengthIn: floorFinish.tileLengthIn ?? DEFAULT_FLOOR_FINISH_EXTRAS.tileLengthIn,
+    groutColorHex: floorFinish.groutColorHex ?? DEFAULT_FLOOR_FINISH_EXTRAS.groutColorHex,
+    layAngleDeg: floorFinish.layAngleDeg ?? DEFAULT_FLOOR_FINISH_EXTRAS.layAngleDeg,
+  };
+}
+
+/**
  * Parses and sanitizes a Firestore `/houses/{houseId}/rooms/{roomId}` document (v2 or legacy Phase 2)
  * into a typed `RoomModelV2`. Returns `null` if `rawData` is not a plain object or `roomId` is invalid.
  * @param {string} roomId
@@ -1434,7 +1523,11 @@ export function parseFirestoreRoomV2Doc(roomId, rawData) {
       ? null
       : isPlainObject(rawData.floorFinish)
         ? sanitizeFloorFinish(rawData.floorFinish)
-        : { ...preset.floorFinish };
+        : { ...DEFAULT_FLOOR_FINISH_EXTRAS, ...preset.floorFinish };
+
+  const architecturalConfig = sanitizeRoomArchitecturalConfig(
+    extractRawArchitecturalConfig(rawData)
+  );
 
   const furniture = sanitizeRoomFurnitureList(rawData.furniture, perimeter.vertices);
 
@@ -1448,6 +1541,7 @@ export function parseFirestoreRoomV2Doc(roomId, rawData) {
     ceilingProfile,
     wallSegments,
     floorFinish,
+    architecturalConfig,
     furniture,
     legacyRoomConfig,
   };
@@ -1686,6 +1780,7 @@ export function rebuildNGonWallSegments(vertices, existingSegments) {
       materialId: prev ? prev.materialId : null,
       materialRef: prev ? (prev.materialRef ?? prev.materialId) : null,
       isExterior: prev ? prev.isExterior : false,
+      ...(prev && Array.isArray(prev.features) ? { features: [...prev.features] } : {}),
     });
   }
   return segments;
@@ -1726,6 +1821,7 @@ export function buildFirestoreRoomV2Payload(
     west: legacyCfg.westWallColor,
   });
   const floorFinish = room.floorFinish === null ? null : sanitizeFloorFinish(room.floorFinish);
+  const architecturalConfig = sanitizeRoomArchitecturalConfig(room.architecturalConfig);
   const { legacyRoomConfig, furniture } = serializeRoomForCloud(
     legacyCfg,
     (room.furniture ?? []).slice(0, MAX_FURNITURE_PER_ROOM)
@@ -1751,27 +1847,12 @@ export function buildFirestoreRoomV2Payload(
       kneeWallHIn: ceilingProfile.kneeWallHIn,
       slopeRunIn: ceilingProfile.slopeRunIn,
       slopeWallId: ceilingProfile.slopeWallId,
+      architecturalConfig,
     },
-    wallSegments: wallSegments.slice(0, MAX_WALL_SEGMENTS_PER_ROOM).map((seg) => ({
-      id: seg.id,
-      wallId: seg.wallId,
-      startVertexIdx: seg.startVertexIdx,
-      endVertexIdx: seg.endVertexIdx,
-      thicknessIn: seg.thicknessIn,
-      finishColor: seg.finishColor,
-      materialId: seg.materialId ?? seg.materialRef ?? null,
-      materialRef: seg.materialRef ?? seg.materialId ?? null,
-      isExterior: seg.isExterior,
-    })),
-    floorFinish: floorFinish
-      ? {
-          materialId: floorFinish.materialId ?? floorFinish.materialRef ?? null,
-          materialRef: floorFinish.materialRef ?? floorFinish.materialId ?? null,
-          baseColorHex: floorFinish.baseColorHex,
-          roughness: floorFinish.roughness,
-          ...(floorFinish.flooringKind ? { flooringKind: floorFinish.flooringKind } : {}),
-        }
-      : null,
+    wallSegments: wallSegments
+      .slice(0, MAX_WALL_SEGMENTS_PER_ROOM)
+      .map(serializeWallSegmentForCloud),
+    floorFinish: serializeFloorFinishForCloud(floorFinish),
     furniture,
     legacyRoomConfig,
     updatedByUid: safeUid,
