@@ -32,6 +32,7 @@ import com.threedplanner.roomscanner.security.DebugLoopbackTokenProvider
 import com.threedplanner.roomscanner.security.DeepLinkContract
 import com.threedplanner.roomscanner.security.IdTokenProvider
 import com.threedplanner.roomscanner.security.PlayIntegrityAppCheckProvider
+import com.threedplanner.roomscanner.ui.PerimeterInputMode
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanUiState
 import com.threedplanner.roomscanner.ui.WallScanViewModel
@@ -107,7 +108,7 @@ class MainActivity : ComponentActivity() {
 
     lifecycleScope.launch {
       viewModel.uiState
-        .map { it.currentStep to it.hasCameraPermission }
+        .map { it.needsLiveArCamera to it.hasCameraPermission }
         .distinctUntilChanged()
         .collect {
           syncArSessionState()
@@ -129,6 +130,21 @@ class MainActivity : ComponentActivity() {
           onUpdateCeilingH = viewModel::updateCeilingH,
           onUpdateKneeWallH = viewModel::updateKneeWallH,
           onNudgeDimension = viewModel::nudgeDimension,
+          onSetPerimeterMode = { mode ->
+            viewModel.setPerimeterInputMode(mode)
+            if (mode == PerimeterInputMode.GUIDED_AR_PERIMETER && !hasCameraPermission()) {
+              cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+          },
+          onPinPerimeterCorner = viewModel::pinPerimeterCorner,
+          onUndoPerimeterCorner = viewModel::undoPerimeterCorner,
+          onClosePerimeterLoop = { viewModel.closePerimeterLoop() },
+          onPinPerimeterCeiling = viewModel::pinPerimeterCeilingHeight,
+          onPinPerimeterKneeWall = viewModel::pinPerimeterKneeWallHeight,
+          onResetGuidedPerimeter = viewModel::resetGuidedPerimeter,
+          onSetSnapManhattan = viewModel::setSnapManhattanAngles,
+          onSelectCalibrationEdge = viewModel::selectCalibrationEdge,
+          onCalibrateWithTape = viewModel::calibratePerimeterWithTape,
           onClearLinkedRoom = viewModel::clearLinkedWebContext,
           onSelectWall = viewModel::selectWall,
           onSetAllowGemini = viewModel::setAllowGemini,
@@ -244,7 +260,7 @@ class MainActivity : ComponentActivity() {
       PackageManager.PERMISSION_GRANTED
 
   private fun syncArSessionState(state: WallScanUiState = viewModel.uiState.value) {
-    if (isActivityResumed && state.currentStep == ScanStep.AR_CAPTURE && hasCameraPermission()) {
+    if (isActivityResumed && state.needsLiveArCamera && hasCameraPermission()) {
       resumeArIfReady()
     } else {
       arSessionManager.pause()

@@ -12,6 +12,7 @@ import {
   createFloorLevel,
   createRoomFromPreset,
   deserializeHouseEnvelope,
+  isOrthogonalPolygon,
   legacyRoomConfigToRoomV2,
   MAX_FURNITURE_PER_ROOM,
   MAX_OPENINGS_PER_FLOOR,
@@ -19,6 +20,7 @@ import {
   migrateV1LayoutToHouse,
   parseFirestoreFloorDoc,
   parseFirestoreRoomV2Doc,
+  rebuildNGonWallSegments,
   ROOM_TYPE_PRESETS,
   roomV2ToLegacyRoomConfig,
   serializeHouseEnvelopeV2,
@@ -339,5 +341,40 @@ describe('houseModel presets, v1<->v2 migration, and firestore.rules parity', ()
     expect(hydratedLegacy?.perimeter.vertices).toHaveLength(4);
     expect(hydratedLegacy?.wallSegments).toHaveLength(4);
     expect(hydratedLegacy?.ceilingProfile.mode).toBe(CeilingMode.KNEE_WALL_SLOPE);
+  });
+
+  it('detects orthogonal vs oblique N-gons and rebuilds N-gon wallSegments preserving finishes', () => {
+    const lShape = [
+      { xIn: 0, zIn: 0 },
+      { xIn: 140, zIn: 0 },
+      { xIn: 140, zIn: 70 },
+      { xIn: 70, zIn: 70 },
+      { xIn: 70, zIn: 140 },
+      { xIn: 0, zIn: 140 },
+    ];
+    const bayWindow = [
+      { xIn: 0, zIn: 0 },
+      { xIn: 100, zIn: 0 },
+      { xIn: 140, zIn: 40 },
+      { xIn: 140, zIn: 120 },
+      { xIn: 0, zIn: 120 },
+    ];
+    expect(isOrthogonalPolygon(lShape)).toBe(true);
+    expect(isOrthogonalPolygon(bayWindow)).toBe(false);
+
+    const existing = createRoomFromPreset(RoomType.OFFICE, { wallColor: '#dbeafe' }).wallSegments;
+    const rebuilt = rebuildNGonWallSegments(lShape, existing);
+    expect(rebuilt).toHaveLength(6);
+    expect(rebuilt.map((s) => s.wallId)).toEqual([
+      'wall-0',
+      'wall-1',
+      'wall-2',
+      'wall-3',
+      'wall-4',
+      'wall-5',
+    ]);
+    expect(rebuilt[0].finishColor).toBe('#dbeafe');
+    expect(rebuilt[5].startVertexIdx).toBe(5);
+    expect(rebuilt[5].endVertexIdx).toBe(0);
   });
 });

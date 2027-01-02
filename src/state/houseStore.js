@@ -46,9 +46,12 @@ import {
   serializeHouseEnvelopeV2,
 } from '../domain/houseModel.js';
 import {
+  clampItemToPolygonRoom,
   computeDoorwaySnapTransform,
+  computePolygonBounds,
   computeWallSegmentGeometry,
 } from '../domain/roomPolygonMath.js';
+import { applyScanBundleToRoomV2 } from '../domain/roomScan.js';
 
 const VALID_VIEW_MODES = new Set(Object.values(HouseViewMode));
 const GUEST_AUTHOR_UID = 'guest-local';
@@ -126,6 +129,32 @@ function sanitizeLabel(raw, maxLen, fallback) {
   }
   const trimmed = out.trim();
   return trimmed.length > 0 ? trimmed : fallback;
+}
+
+/**
+ * Returns `true` when `vertices` represents a non-rectangular N-gon (for example, a 6-corner L-shaped
+ * room or angled bay alcove) rather than a 4-corner axis-aligned `[0..w] × [0..l]` rectangle.
+ * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D> | null | undefined} vertices
+ * @returns {boolean}
+ */
+export function isNonRectangularPolygon(vertices) {
+  if (!Array.isArray(vertices) || vertices.length < 3) {
+    return false;
+  }
+  if (vertices.length !== 4) {
+    return true;
+  }
+  const b = computePolygonBounds(vertices);
+  const expected = [
+    { x: b.minX, z: b.minZ },
+    { x: b.maxX, z: b.minZ },
+    { x: b.maxX, z: b.maxZ },
+    { x: b.minX, z: b.maxZ },
+  ];
+  return !expected.every(
+    (exp, idx) =>
+      Math.abs(vertices[idx].xIn - exp.x) <= 0.5 && Math.abs(vertices[idx].zIn - exp.z) <= 0.5
+  );
 }
 
 /**
@@ -258,18 +287,40 @@ export class HouseStore {
       if (!current) {
         return;
       }
-      const updated = legacyRoomConfigToRoomV2(
-        this.plannerStore.getRoomConfig(),
-        this.plannerStore.getFurnitureItems(),
-        {
-          id: current.id,
-          floorId: current.floorId,
-          name: current.name,
-          roomType: current.roomType,
-          floorTransform: current.floorTransform,
-          floorFinish: current.floorFinish,
-        }
-      );
+      const nextCfg = this.plannerStore.getRoomConfig();
+      const nextItems = this.plannerStore.getFurnitureItems();
+      const updated = legacyRoomConfigToRoomV2(nextCfg, nextItems, {
+        id: current.id,
+        floorId: current.floorId,
+        name: current.name,
+        roomType: current.roomType,
+        floorTransform: current.floorTransform,
+        floorFinish: current.floorFinish,
+      });
+
+      const keepCustomPolygon =
+        isNonRectangularPolygon(current.perimeter.vertices) &&
+        nextCfg.width === current.legacyRoomConfig.width &&
+        nextCfg.length === current.legacyRoomConfig.length;
+
+      if (keepCustomPolygon) {
+        updated.perimeter = {
+          vertices: current.perimeter.vertices.map((v) => ({ xIn: v.xIn, zIn: v.zIn })),
+          isOrthogonalLocked: current.perimeter.isOrthogonalLocked,
+        };
+        updated.wallSegments = current.wallSegments.map((seg, idx) => ({
+          ...seg,
+          finishColor:
+            updated.wallSegments[idx % updated.wallSegments.length]?.finishColor ?? seg.finishColor,
+        }));
+        updated.furniture = updated.furniture.map((item) => {
+          const clamped = clampItemToPolygonRoom(item, updated.perimeter.vertices);
+          return { ...item, x: clamped.x, z: clamped.z };
+        });
+      } else {
+        this.plannerStore.setActivePolygonVertices(null);
+      }
+
       this.rooms.set(current.id, updated);
       this.emit(StoreEvent.HOUSE_CHANGED);
       if (!this.isApplyingRemote) {
@@ -537,6 +588,9 @@ export class HouseStore {
     this.activeRoomId = room.id;
     this.isSyncingPlannerStore = true;
     try {
+      this.plannerStore.setActivePolygonVertices(
+        isNonRectangularPolygon(room.perimeter.vertices) ? room.perimeter.vertices : null
+      );
       this.plannerStore.applyActiveRoomState({
         cfg: roomV2ToLegacyRoomConfig(room),
         furniture: room.furniture,
@@ -849,6 +903,32 @@ export class HouseStore {
   }
 
   /**
+   * Applies a validated v1 or v2 `RoomScanBundle` (including N-gon `perimeterVerticesIn`)
+   * atomically onto the active `RoomModelV2` and `PlannerStore` (`Owner`/`Editor`/Guest only).
+   * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+   * @param {Set<string> | null} [selectedFeatureIds=null]
+   * @param {boolean} [includePerimeter=true]
+   * @returns {RoomModelV2 | null}
+   */
+  applyScanBundle(bundle, selectedFeatureIds = null, includePerimeter = true) {
+    if (this.plannerStore.isReadOnly()) {
+      return null;
+    }
+    const activeRoom = this.getActiveRoom();
+    const { nextRoomV2 } = applyScanBundleToRoomV2(
+      bundle,
+      activeRoom,
+      selectedFeatureIds,
+      includePerimeter
+    );
+    this.rooms.set(nextRoomV2.id, nextRoomV2);
+    this.loadRoomIntoPlanner(nextRoomV2);
+    this.emit(StoreEvent.HOUSE_CHANGED);
+    this.notifyStructureMutation({ kind: 'room_upsert', roomId: nextRoomV2.id });
+    return nextRoomV2;
+  }
+
+  /**
    * Builds a complete `HouseModelV2` snapshot suitable for `serializeHouseEnvelopeV2` or cloud promotion.
    * @returns {HouseModelV2}
    */
@@ -949,6 +1029,11 @@ export class HouseStore {
         this.activeRoomId = nextRoom.id;
         this.isSyncingPlannerStore = true;
         try {
+          this.plannerStore.setActivePolygonVertices(
+            isNonRectangularPolygon(nextRoom.perimeter.vertices)
+              ? nextRoom.perimeter.vertices
+              : null
+          );
           if (isRemote) {
             this.plannerStore.applyRemoteCloudSnapshot({
               cfg: roomV2ToLegacyRoomConfig(nextRoom),
@@ -984,6 +1069,7 @@ export class HouseStore {
     this.commentPinArmed = false;
     this.pendingCommentDraft = null;
     this.viewMode = HouseViewMode.FOCUSED_ROOM;
+    this.plannerStore.setActivePolygonVertices(null);
     const defaultFloor = createFloorLevel({
       id: DEFAULT_FLOOR_ID,
       name: 'Main Floor',

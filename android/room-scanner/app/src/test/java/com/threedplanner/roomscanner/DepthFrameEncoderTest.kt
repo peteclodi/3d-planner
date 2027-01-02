@@ -107,9 +107,10 @@ class DepthFrameEncoderTest {
   @Test
   fun validatePerimeter_enforcesRoomVisionV1Bounds() {
     assertTrue(DepthFrameEncoder.validatePerimeter(120.0, 144.0, 96.0, 60.0).isEmpty())
-    assertTrue(DepthFrameEncoder.validatePerimeter(120.0, 144.0, 96.0, null).isEmpty())
+    assertTrue(DepthFrameEncoder.validatePerimeter(48.0, 72.0, 96.0, null).isEmpty())
+    assertTrue(DepthFrameEncoder.validatePerimeter(300.0, 420.0, 144.0, 48.0).isEmpty())
 
-    val errors = DepthFrameEncoder.validatePerimeter(60.0, 260.0, 70.0, 90.0)
+    val errors = DepthFrameEncoder.validatePerimeter(20.0, 500.0, 48.0, 200.0)
     assertEquals(4, errors.size)
   }
 

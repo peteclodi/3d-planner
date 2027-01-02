@@ -1617,6 +1617,61 @@ export function buildFirestoreFloorPayload(floor, serverTimestampValue, includeC
 }
 
 /**
+ * Determines whether every edge of a polygon is axis-aligned (orthogonal) within epsilon.
+ * @param {ReadonlyArray<Vertex2D>} vertices
+ * @returns {boolean}
+ */
+export function isOrthogonalPolygon(vertices) {
+  if (!Array.isArray(vertices) || vertices.length < 3) {
+    return true;
+  }
+  const n = vertices.length;
+  for (let i = 0; i < n; i += 1) {
+    const a = vertices[i];
+    const b = vertices[(i + 1) % n];
+    const dx = Math.abs(b.xIn - a.xIn);
+    const dz = Math.abs(b.zIn - a.zIn);
+    if (dx > 0.25 && dz > 0.25) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Rebuilds `wallSegments` for an N-gon perimeter (`wall-0..wall-(N-1)`), preserving existing
+ * wall finish colors, material IDs, thickness, and exterior flags where possible.
+ * @param {ReadonlyArray<Vertex2D>} vertices
+ * @param {ReadonlyArray<WallSegmentModel>} existingSegments
+ * @returns {WallSegmentModel[]}
+ */
+export function rebuildNGonWallSegments(vertices, existingSegments) {
+  const count = Math.min(vertices.length, MAX_WALL_SEGMENTS_PER_ROOM);
+  /** @type {Map<string, WallSegmentModel>} */
+  const byWallId = new Map();
+  for (const seg of existingSegments ?? []) {
+    byWallId.set(seg.wallId, seg);
+  }
+  /** @type {WallSegmentModel[]} */
+  const segments = [];
+  for (let i = 0; i < count; i += 1) {
+    const wallId = `wall-${i}`;
+    const prev = byWallId.get(wallId) ?? existingSegments?.[i] ?? null;
+    segments.push({
+      id: wallId,
+      wallId,
+      startVertexIdx: i,
+      endVertexIdx: (i + 1) % vertices.length,
+      thicknessIn: prev ? prev.thicknessIn : DEFAULT_SHARED_WALL_THICKNESS_IN,
+      finishColor: prev ? prev.finishColor : '',
+      materialId: prev ? prev.materialId : null,
+      isExterior: prev ? prev.isExterior : false,
+    });
+  }
+  return segments;
+}
+
+/**
  * Builds the exact Firestore `/houses/{houseId}/rooms/{roomId}` v2 write payload strictly matching
  * `firestore.rules` `isValidRoom` (`hasOnly` keys, `<= 32` map-key limits, `<= 24` wallSegments,
  * `<= 200` furniture, zero `undefined`).

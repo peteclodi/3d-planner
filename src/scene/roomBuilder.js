@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { ClosetVisitor, FeatureId } from '../domain/enums.js';
 import { computeRoomDoorOpenAngles, formatDecimalFeet } from '../domain/geometryMath.js';
+import { computePolygonBounds, computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
+import { isNonRectangularPolygon } from '../state/houseStore.js';
 import { disposeObject3D } from './disposeUtils.js';
 import { addSwingArc, buildFloorGrid, createWallMaterial } from './roomHelpersBuilder.js';
 import {
@@ -48,14 +50,25 @@ export class RoomBuilder {
   }
 
   /**
-   * Clears previous room geometry and builds a new room matching `cfg`.
+   * Clears previous room geometry and builds a new room matching `cfg` (or an N-gon polygon
+   * room when `polygonRoom` has non-rectangular `perimeter.vertices`).
    * @param {import('../domain/roomConfig.js').RoomConfig} cfg
    * @param {import('../domain/enums.js').ClosetVisitorValue} [closetVisitor]
    * @param {boolean} [isNighttime]
    * @param {ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>} [furnitureItems]
+   * @param {import('../domain/houseModel.js').RoomModelV2 | null} [polygonRoom]
    * @returns {RoomBuildResult}
    */
-  build(cfg, closetVisitor = ClosetVisitor.SULLEY, isNighttime = false, furnitureItems = []) {
+  build(
+    cfg,
+    closetVisitor = ClosetVisitor.SULLEY,
+    isNighttime = false,
+    furnitureItems = [],
+    polygonRoom = null
+  ) {
+    if (polygonRoom && isNonRectangularPolygon(polygonRoom.perimeter?.vertices)) {
+      return this.buildPolygonRoom(cfg, polygonRoom);
+    }
     this.clearGroups();
     const doorAngles = computeRoomDoorOpenAngles(cfg, furnitureItems, isNighttime);
 
@@ -248,6 +261,153 @@ export class RoomBuilder {
         entry: northResult.entryDoorController,
         closet: southResult.closetDoorController,
       },
+    };
+  }
+
+  /**
+   * Builds an exact N-gon polygon room (for example, a 6-corner L-shaped room or bay alcove)
+   * with extruded polygon floor slab, per-segment full-height walls + baseboards, polygon ceiling,
+   * and dimension anchors.
+   * @private
+   * @param {import('../domain/roomConfig.js').RoomConfig} cfg
+   * @param {import('../domain/houseModel.js').RoomModelV2} roomV2
+   * @returns {RoomBuildResult}
+   */
+  buildPolygonRoom(cfg, roomV2) {
+    this.clearGroups();
+    const vertices = roomV2.perimeter.vertices;
+    const bounds = computePolygonBounds(vertices);
+    const ceilingH = roomV2.ceilingProfile?.ceilingHIn ?? cfg.ceilingH;
+
+    const shape = new THREE.Shape();
+    shape.moveTo(vertices[0].xIn, vertices[0].zIn);
+    for (let i = 1; i < vertices.length; i += 1) {
+      shape.lineTo(vertices[i].xIn, vertices[i].zIn);
+    }
+    shape.closePath();
+
+    const floorGeo = new THREE.ExtrudeGeometry(shape, { depth: 2, bevelEnabled: false });
+    floorGeo.rotateX(Math.PI * 0.5);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: roomV2.floorFinish?.baseColorHex ?? '#c49a6c',
+      map: this.textureProvider.getCarpetTexture(),
+      roughness: roomV2.floorFinish?.roughness ?? 0.88,
+    });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.receiveShadow = true;
+    this.roomGroup.add(floorMesh);
+
+    const gridHelper = buildFloorGrid(Math.max(24, bounds.width), Math.max(24, bounds.length));
+    this.helpersGroup.add(gridHelper);
+
+    const pineMat = new THREE.MeshStandardMaterial({
+      map: this.textureProvider.getPineTexture(),
+      roughness: 0.68,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x7c441c, roughness: 0.65 });
+
+    const northGroup = new THREE.Group();
+    const southGroup = new THREE.Group();
+    const eastGroup = new THREE.Group();
+    const westGroup = new THREE.Group();
+    this.roomGroup.add(northGroup, southGroup, eastGroup, westGroup);
+
+    /** @type {Map<string, THREE.Object3D>} */
+    const featureGroups = new Map();
+
+    for (const seg of roomV2.wallSegments) {
+      const geom = computeWallSegmentGeometry(vertices, seg.startVertexIdx, seg.endVertexIdx);
+      if (geom.lengthIn < 1) {
+        continue;
+      }
+      const wallT = Math.max(2, seg.thicknessIn || 4);
+      const wallMat = createWallMaterial(seg.finishColor, pineMat, Boolean(seg.finishColor));
+      const segGroup = new THREE.Group();
+
+      const wallMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(geom.lengthIn, ceilingH, wallT),
+        wallMat
+      );
+      const midX = (geom.start.xIn + geom.end.xIn) * 0.5;
+      const midZ = (geom.start.zIn + geom.end.zIn) * 0.5;
+      const rotY = -Math.atan2(geom.tangent.z, geom.tangent.x);
+      wallMesh.position.set(
+        midX + geom.outwardNormal.x * (wallT * 0.5),
+        ceilingH * 0.5,
+        midZ + geom.outwardNormal.z * (wallT * 0.5)
+      );
+      wallMesh.rotation.y = rotY;
+      wallMesh.castShadow = true;
+      wallMesh.receiveShadow = true;
+      segGroup.add(wallMesh);
+
+      const bbH = 4.25;
+      const bbT = 0.65;
+      const bbMesh = new THREE.Mesh(new THREE.BoxGeometry(geom.lengthIn, bbH, bbT), trimMat);
+      bbMesh.position.set(
+        midX + geom.inwardNormal.x * (bbT * 0.5),
+        bbH * 0.5,
+        midZ + geom.inwardNormal.z * (bbT * 0.5)
+      );
+      bbMesh.rotation.y = rotY;
+      segGroup.add(bbMesh);
+
+      const ox = geom.outwardNormal.x;
+      const oz = geom.outwardNormal.z;
+      if (Math.abs(ox) >= Math.abs(oz)) {
+        (ox >= 0 ? northGroup : southGroup).add(segGroup);
+      } else {
+        (oz >= 0 ? eastGroup : westGroup).add(segGroup);
+      }
+      featureGroups.set(seg.wallId, segGroup);
+    }
+
+    const ceilGeo = new THREE.ShapeGeometry(shape);
+    ceilGeo.rotateX(Math.PI * 0.5);
+    const ceilMesh = new THREE.Mesh(
+      ceilGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xf4f4f0,
+        roughness: 0.85,
+        side: THREE.DoubleSide,
+      })
+    );
+    ceilMesh.position.y = ceilingH;
+    this.roomGroup.add(ceilMesh);
+
+    const noopDoor = { setOpenAngle() {} };
+    /** @type {DimensionAnchor[]} */
+    const dimensionAnchors = [
+      {
+        text: `${vertices.length}-Corner Polygon (${formatDecimalFeet(bounds.width)} × ${formatDecimalFeet(bounds.length)})`,
+        pos: new THREE.Vector3(bounds.centerX, 2, bounds.maxZ + 12),
+      },
+      {
+        text: `Ceiling: ${formatDecimalFeet(ceilingH)}`,
+        pos: new THREE.Vector3(bounds.maxX - 6, ceilingH + 6, bounds.minZ + 8),
+      },
+    ];
+
+    return {
+      wallMeshes: {
+        north: northGroup,
+        south: southGroup,
+        east: eastGroup,
+        west: westGroup,
+        ceiling: ceilMesh,
+        slope: null,
+      },
+      gridHelper,
+      swingObjects: [],
+      dimensionAnchors,
+      featureGroups,
+      closetEasterEggGroup: null,
+      closetPortal: null,
+      wallClockGroup: new THREE.Group(),
+      wallClock: null,
+      doorControllers: { entry: noopDoor, closet: noopDoor },
     };
   }
 

@@ -67,7 +67,7 @@ class WallScanViewModelTest {
   fun perimeterValidation_gatesTransitionToCaptureAndFormatsFeetInches() {
     assertEquals("10' 0\" × 12' 0\" • Ceil 8' 0\" • Knee 5' 0\"", viewModel.uiState.value.liveFeetInchesSummary)
 
-    viewModel.updateWidth("40") // below 84 in min
+    viewModel.updateWidth("20") // below 36 in min
     viewModel.proceedToCapture()
     assertEquals(ScanStep.PERIMETER_SETUP, viewModel.uiState.value.currentStep)
     assertTrue(viewModel.uiState.value.perimeterErrors.isNotEmpty())

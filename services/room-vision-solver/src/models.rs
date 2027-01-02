@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const MAX_WALLS: usize = 4;
+pub const MAX_WALLS: usize = 16;
+pub const MIN_PERIMETER_VERTICES: usize = 3;
+pub const MAX_PERIMETER_VERTICES: usize = 16;
 pub const MAX_FEATURES_PER_WALL: usize = 64;
 pub const MAX_WARNINGS_PER_WALL: usize = 16;
 
@@ -85,6 +87,55 @@ impl Point2D {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PerimeterVertexIn {
+    pub x_in: f64,
+    pub z_in: f64,
+}
+
+impl PerimeterVertexIn {
+    pub fn new(x_in: f64, z_in: f64) -> Self {
+        Self { x_in, z_in }
+    }
+
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_range("perimeterVertex.xIn", self.x_in, -600.0, 600.0)?;
+        check_range("perimeterVertex.zIn", self.z_in, -600.0, 600.0)?;
+        Ok(())
+    }
+}
+
+pub fn validate_perimeter_vertices(verts: &[PerimeterVertexIn]) -> Result<(), ValidationError> {
+    if !(MIN_PERIMETER_VERTICES..=MAX_PERIMETER_VERTICES).contains(&verts.len()) {
+        return Err(ValidationError(format!(
+            "perimeterVerticesIn must contain between {MIN_PERIMETER_VERTICES} and {MAX_PERIMETER_VERTICES} vertices"
+        )));
+    }
+    for v in verts {
+        v.validate()?;
+    }
+    let mut twice_area = 0.0_f64;
+    for i in 0..verts.len() {
+        let a = verts[i];
+        let b = verts[(i + 1) % verts.len()];
+        let edge_len = (b.x_in - a.x_in).hypot(b.z_in - a.z_in);
+        if !edge_len.is_finite() || edge_len < 6.0 {
+            return Err(ValidationError(format!(
+                "perimeterVerticesIn edge {i} length must be at least 6.0 inches"
+            )));
+        }
+        twice_area += a.x_in * b.z_in - b.x_in * a.z_in;
+    }
+    let area = 0.5 * twice_area.abs();
+    if !area.is_finite() || area < 144.0 {
+        return Err(ValidationError(
+            "perimeterVerticesIn polygon area must be at least 144.0 sq in".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoomDimsIn {
@@ -97,11 +148,11 @@ pub struct RoomDimsIn {
 
 impl RoomDimsIn {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        check_range("roomDimsIn.width", self.width, 84.0, 160.0)?;
-        check_range("roomDimsIn.length", self.length, 120.0, 220.0)?;
-        check_range("roomDimsIn.ceilingH", self.ceiling_h, 80.0, 120.0)?;
+        check_range("roomDimsIn.width", self.width, 36.0, 480.0)?;
+        check_range("roomDimsIn.length", self.length, 36.0, 480.0)?;
+        check_range("roomDimsIn.ceilingH", self.ceiling_h, 60.0, 240.0)?;
         if let Some(knee) = self.knee_wall_h {
-            check_range("roomDimsIn.kneeWallH", knee, 42.0, 84.0)?;
+            check_range("roomDimsIn.kneeWallH", knee, 24.0, 180.0)?;
         }
         Ok(())
     }
@@ -169,10 +220,10 @@ impl SolvedFeature {
         if let Some(label) = &self.label {
             check_str_len("feature.label", label, 0, 80)?;
         }
-        check_range("feature.offsetIn", self.offset_in, 0.0, 300.0)?;
-        check_range("feature.widthIn", self.width_in, 1.0, 240.0)?;
-        check_range("feature.heightIn", self.height_in, 1.0, 144.0)?;
-        check_range("feature.bottomIn", self.bottom_in, 0.0, 144.0)?;
+        check_range("feature.offsetIn", self.offset_in, 0.0, 480.0)?;
+        check_range("feature.widthIn", self.width_in, 1.0, 480.0)?;
+        check_range("feature.heightIn", self.height_in, 1.0, 240.0)?;
+        check_range("feature.bottomIn", self.bottom_in, 0.0, 240.0)?;
         if let Some(dd) = self.depth_delta_in {
             check_range("feature.depthDeltaIn", dd, -36.0, 36.0)?;
         }
@@ -219,8 +270,8 @@ pub struct SolvedWall {
 
 impl SolvedWall {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        check_range("wall.wallWidthIn", self.wall_width_in, 24.0, 300.0)?;
-        check_range("wall.wallHeightIn", self.wall_height_in, 24.0, 160.0)?;
+        check_range("wall.wallWidthIn", self.wall_width_in, 12.0, 480.0)?;
+        check_range("wall.wallHeightIn", self.wall_height_in, 24.0, 240.0)?;
         check_range("wall.scalePxPerIn", self.scale_px_per_in, 1.0, 40.0)?;
         check_range(
             "wall.reprojectionErrorPx",
@@ -272,14 +323,18 @@ pub struct RoomScanBundle {
     pub device_model: Option<String>,
     pub room_dims_in: RoomDimsIn,
     pub walls: Vec<SolvedWall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perimeter_vertices_in: Option<Vec<PerimeterVertexIn>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_closure_error_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tape_calibrated: Option<bool>,
 }
 
 impl RoomScanBundle {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err(ValidationError(format!(
-                "schemaVersion must equal {SCHEMA_VERSION}"
-            )));
+        if !(1..=2).contains(&self.schema_version) {
+            return Err(ValidationError("schemaVersion must be 1 or 2".to_string()));
         }
         if let Some(id) = &self.scan_id {
             check_str_len("scanId", id, 0, 64)?;
@@ -298,6 +353,12 @@ impl RoomScanBundle {
         }
         for wall in &self.walls {
             wall.validate()?;
+        }
+        if let Some(verts) = &self.perimeter_vertices_in {
+            validate_perimeter_vertices(verts)?;
+        }
+        if let Some(err_in) = self.loop_closure_error_in {
+            check_range("loopClosureErrorIn", err_in, 0.0, 120.0)?;
         }
         Ok(())
     }
@@ -488,25 +549,25 @@ impl RoughFeatureHint {
                 "roughHint.offsetIn",
                 self.offset_in.unwrap_or(0.0),
                 0.0,
-                300.0,
+                480.0,
             )?;
             check_range(
                 "roughHint.bottomIn",
                 self.bottom_in.unwrap_or(0.0),
                 0.0,
-                160.0,
+                240.0,
             )?;
             check_range(
                 "roughHint.widthIn",
                 self.width_in.unwrap_or(0.0),
                 1.0,
-                240.0,
+                480.0,
             )?;
             check_range(
                 "roughHint.heightIn",
                 self.height_in.unwrap_or(0.0),
                 1.0,
-                160.0,
+                240.0,
             )?;
         }
         if let Some(b) = self.box_2d {
@@ -676,6 +737,12 @@ pub struct WallSolveMetadata {
     pub depth_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perimeter_vertices_in: Option<Vec<PerimeterVertexIn>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_closure_error_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tape_calibrated: Option<bool>,
 }
 
 impl WallSolveMetadata {
@@ -690,8 +757,8 @@ impl WallSolveMetadata {
     pub fn validate(&self) -> Result<(), ValidationError> {
         self.room_dims_in.validate()?;
         let (w, h) = self.resolved_wall_dims();
-        check_range("wallWidthIn", w, 24.0, 300.0)?;
-        check_range("wallHeightIn", h, 24.0, 160.0)?;
+        check_range("wallWidthIn", w, 12.0, 480.0)?;
+        check_range("wallHeightIn", h, 24.0, 240.0)?;
         self.intrinsics.validate()?;
         if let Some(pose) = &self.camera_pose {
             pose.validate()?;
@@ -731,6 +798,12 @@ impl WallSolveMetadata {
                 ));
             }
         }
+        if let Some(verts) = &self.perimeter_vertices_in {
+            validate_perimeter_vertices(verts)?;
+        }
+        if let Some(err_in) = self.loop_closure_error_in {
+            check_range("loopClosureErrorIn", err_in, 0.0, 120.0)?;
+        }
         Ok(())
     }
 }
@@ -750,14 +823,18 @@ pub struct SolvedWallResponse {
     pub handoff_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perimeter_vertices_in: Option<Vec<PerimeterVertexIn>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_closure_error_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tape_calibrated: Option<bool>,
 }
 
 impl SolvedWallResponse {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err(ValidationError(format!(
-                "schemaVersion must equal {SCHEMA_VERSION}"
-            )));
+        if !(1..=2).contains(&self.schema_version) {
+            return Err(ValidationError("schemaVersion must be 1 or 2".to_string()));
         }
         check_str_len("scanId", &self.scan_id, 1, 64)?;
         check_str_len("createdAt", &self.created_at, 1, 64)?;
@@ -771,6 +848,12 @@ impl SolvedWallResponse {
         }
         if let Some(exp) = &self.handoff_expires_at {
             check_str_len("handoffExpiresAt", exp, 1, 64)?;
+        }
+        if let Some(verts) = &self.perimeter_vertices_in {
+            validate_perimeter_vertices(verts)?;
+        }
+        if let Some(err_in) = self.loop_closure_error_in {
+            check_range("loopClosureErrorIn", err_in, 0.0, 120.0)?;
         }
         Ok(())
     }
@@ -845,10 +928,17 @@ mod tests {
     #[test]
     fn rejects_unknown_fields_and_invalid_schema_version() {
         let bad_json = r#"{
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "sourceMode": "photo_only",
             "roomDimsIn": { "width": 120, "length": 144, "ceilingH": 96 },
-            "walls": []
+            "walls": [{
+                "wallId": "north",
+                "wallWidthIn": 144,
+                "wallHeightIn": 96,
+                "scalePxPerIn": 10,
+                "reprojectionErrorPx": 0.2,
+                "features": []
+            }]
         }"#;
         let bundle: RoomScanBundle = serde_json::from_str(bad_json).expect("parses");
         assert!(bundle.validate().is_err());
@@ -861,6 +951,73 @@ mod tests {
             "walls": []
         }"#;
         assert!(serde_json::from_str::<RoomScanBundle>(extra_field).is_err());
+    }
+
+    #[test]
+    fn validates_n_gon_perimeter_and_whole_house_bounds() {
+        // 6-vertex L-shaped room
+        let l_verts = vec![
+            PerimeterVertexIn::new(0.0, 0.0),
+            PerimeterVertexIn::new(180.0, 0.0),
+            PerimeterVertexIn::new(180.0, 96.0),
+            PerimeterVertexIn::new(96.0, 96.0),
+            PerimeterVertexIn::new(96.0, 168.0),
+            PerimeterVertexIn::new(0.0, 168.0),
+        ];
+        validate_perimeter_vertices(&l_verts).expect("valid L-shaped room");
+
+        // Whole-house closet (36x36) and great room (480x480, 240" ceiling)
+        let closet = RoomDimsIn {
+            width: 36.0,
+            length: 36.0,
+            ceiling_h: 60.0,
+            knee_wall_h: Some(24.0),
+        };
+        closet.validate().expect("valid closet dims");
+
+        let great_room = RoomDimsIn {
+            width: 480.0,
+            length: 480.0,
+            ceiling_h: 240.0,
+            knee_wall_h: Some(180.0),
+        };
+        great_room.validate().expect("valid great room dims");
+
+        // Reject < 3 vertices
+        assert!(validate_perimeter_vertices(&l_verts[..2]).is_err());
+
+        // Reject > 16 vertices
+        let too_many: Vec<PerimeterVertexIn> = (0..17)
+            .map(|i| {
+                let a = (i as f64) * std::f64::consts::TAU / 17.0;
+                PerimeterVertexIn::new(100.0 * a.cos(), 100.0 * a.sin())
+            })
+            .collect();
+        assert!(validate_perimeter_vertices(&too_many).is_err());
+
+        // Reject collinear zero-area polygon
+        let collinear = vec![
+            PerimeterVertexIn::new(0.0, 0.0),
+            PerimeterVertexIn::new(60.0, 0.0),
+            PerimeterVertexIn::new(120.0, 0.0),
+        ];
+        assert!(validate_perimeter_vertices(&collinear).is_err());
+
+        // Reject short edge (< 6")
+        let short_edge = vec![
+            PerimeterVertexIn::new(0.0, 0.0),
+            PerimeterVertexIn::new(4.0, 0.0),
+            PerimeterVertexIn::new(100.0, 100.0),
+        ];
+        assert!(validate_perimeter_vertices(&short_edge).is_err());
+
+        // Reject coordinate out of [-600, 600]
+        let out_of_range = vec![
+            PerimeterVertexIn::new(0.0, 0.0),
+            PerimeterVertexIn::new(650.0, 0.0),
+            PerimeterVertexIn::new(0.0, 100.0),
+        ];
+        assert!(validate_perimeter_vertices(&out_of_range).is_err());
     }
 
     #[test]

@@ -367,6 +367,7 @@ function bootstrap() {
   const helpPopoverView = new HelpPopoverView();
   const scanImportModalView = new ScanImportModalView({
     store,
+    houseStore,
     ghostOverlay: scanGhostOverlay,
     cloudSync,
   });
@@ -515,7 +516,8 @@ function bootstrap() {
       store.getRoomConfig(),
       store.getClosetVisitor(),
       store.isNighttime(),
-      store.getFurnitureItems()
+      store.getFurnitureItems(),
+      houseStore.getActiveRoom()
     );
     currentRoom.wallClock?.setTime(appClock.getCurrentTime());
     floorSceneCoordinator.rebuild();

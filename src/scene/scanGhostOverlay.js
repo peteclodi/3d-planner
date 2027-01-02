@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { WallId } from '../domain/enums.js';
 import { clamp } from '../domain/geometryMath.js';
+import { computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
 import { disposeObject3D } from './disposeUtils.js';
 
 export const HIGH_CONFIDENCE_THRESHOLD = 0.8;
+export const HIGH_ACCURACY_CLOSURE_ERROR_IN = 2.0;
 
 export const GHOST_COLORS = Object.freeze({
   HIGH_FILL: 0x10b981,
@@ -14,6 +16,15 @@ export const GHOST_COLORS = Object.freeze({
 
 const BASEBOARD_INSET_IN = 0.65;
 const FEATURE_INSET_IN = 1.15;
+const INDEXED_SEG_PATTERN = /^wall-(\d+)$/;
+
+/** @type {Readonly<Record<string, { x: number, z: number }>>} */
+const CARDINAL_OUTWARD_NORMALS = Object.freeze({
+  [WallId.WEST]: { x: 0, z: -1 },
+  [WallId.NORTH]: { x: 1, z: 0 },
+  [WallId.EAST]: { x: 0, z: 1 },
+  [WallId.SOUTH]: { x: -1, z: 0 },
+});
 
 /**
  * @typedef {Object} WallPlacementFrame
@@ -65,12 +76,91 @@ export function computeWallPlacementFrame(wallId, roomConfig) {
 }
 
 /**
+ * Resolves the polygon edge index `[0..N-1]` matching a `SolvedWallScan` (`wall-0..wall-15`
+ * or cardinal `west`/`north`/`east`/`south` matched by outward normal alignment).
+ * @param {string} segmentWallId
+ * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D>} vertices
+ * @returns {number}
+ */
+function resolvePolygonSegmentIndex(segmentWallId, vertices) {
+  const n = vertices.length;
+  const match = INDEXED_SEG_PATTERN.exec(segmentWallId);
+  if (match) {
+    return Number.parseInt(match[1], 10) % n;
+  }
+  const targetOutward = CARDINAL_OUTWARD_NORMALS[segmentWallId];
+  if (!targetOutward) {
+    return 0;
+  }
+  let bestIdx = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < n; i += 1) {
+    const geom = computeWallSegmentGeometry(vertices, i, (i + 1) % n);
+    const dot = geom.outwardNormal.x * targetOutward.x + geom.outwardNormal.z * targetOutward.z;
+    const score = dot * Math.max(1, geom.lengthIn);
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Computes a `WallPlacementFrame` aligned to an arbitrary N-gon polygon wall edge.
+ * @param {import('../domain/roomScan.js').SolvedWallScan} wall
+ * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D>} vertices
+ * @param {number} ceilingH
+ * @returns {WallPlacementFrame}
+ */
+export function computePolygonWallPlacementFrame(wall, vertices, ceilingH) {
+  const segIdx = resolvePolygonSegmentIndex(wall.segmentWallId || wall.wallId, vertices);
+  const geom = computeWallSegmentGeometry(vertices, segIdx, (segIdx + 1) % vertices.length);
+  const spanIn = Math.max(1, geom.lengthIn);
+  const heightIn = Math.max(24, Math.min(wall.wallHeightIn || ceilingH, ceilingH));
+  const rotY = -Math.atan2(geom.tangent.z, geom.tangent.x);
+
+  return {
+    spanIn,
+    heightIn,
+    rotY,
+    toWorld: (uCenter, yCenter, inset) => [
+      geom.start.xIn + geom.tangent.x * uCenter + geom.inwardNormal.x * inset,
+      yCenter,
+      geom.start.zIn + geom.tangent.z * uCenter + geom.inwardNormal.z * inset,
+    ],
+  };
+}
+
+/**
  * Picks emerald (>= 0.8) or amber (< 0.8) fill and edge colors for a confidence score.
  * @param {number} confidence
  * @returns {{ fillColor: number, edgeColor: number, tier: 'high' | 'medium' }}
  */
 function getConfidenceColors(confidence) {
   if (confidence >= HIGH_CONFIDENCE_THRESHOLD) {
+    return {
+      fillColor: GHOST_COLORS.HIGH_FILL,
+      edgeColor: GHOST_COLORS.HIGH_EDGE,
+      tier: 'high',
+    };
+  }
+  return {
+    fillColor: GHOST_COLORS.MEDIUM_FILL,
+    edgeColor: GHOST_COLORS.MEDIUM_EDGE,
+    tier: 'medium',
+  };
+}
+
+/**
+ * Picks emerald (tape calibrated or loop drift <= 2.0") or amber accuracy colors for an AR polygon.
+ * @param {Pick<import('../domain/roomScan.js').RoomScanBundle, 'tapeCalibrated' | 'loopClosureErrorIn'>} bundle
+ * @returns {{ fillColor: number, edgeColor: number, tier: 'high' | 'medium' }}
+ */
+export function getPerimeterAccuracyColors(bundle) {
+  const drift = bundle.loopClosureErrorIn ?? 0;
+  const isHigh = Boolean(bundle.tapeCalibrated) || drift <= HIGH_ACCURACY_CLOSURE_ERROR_IN;
+  if (isHigh) {
     return {
       fillColor: GHOST_COLORS.HIGH_FILL,
       edgeColor: GHOST_COLORS.HIGH_EDGE,
@@ -143,8 +233,8 @@ function createGhostRectangle({
 }
 
 /**
- * Non-destructive Three.js 3D ghost overlay projecting scanned baseboards and
- * wall features onto the active room geometry for visual verification prior to apply.
+ * Non-destructive Three.js 3D ghost overlay projecting scanned N-gon polygon perimeters,
+ * baseboards, and wall features onto the active room geometry for visual verification prior to apply.
  */
 export class ScanGhostOverlay {
   /**
@@ -171,22 +261,114 @@ export class ScanGhostOverlay {
   }
 
   /**
-   * Renders translucent baseboard strips and selected feature rectangles onto the room walls.
+   * Renders optional N-gon 3D polygon footprint + extruded wireframe, translucent baseboard strips,
+   * and selected feature rectangles onto the room walls.
    * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
    * @param {import('../domain/roomConfig.js').RoomConfig} roomConfig
    * @param {ReadonlySet<string> | null} [selectedIds=null]
+   * @param {boolean} [includePerimeter=true]
    */
-  showScan(bundle, roomConfig, selectedIds = null) {
+  showScan(bundle, roomConfig, selectedIds = null, includePerimeter = true) {
     this.clear();
 
+    const polyVertices =
+      includePerimeter &&
+      Array.isArray(bundle.perimeterVerticesIn) &&
+      bundle.perimeterVerticesIn.length >= 3
+        ? bundle.perimeterVerticesIn
+        : null;
+    const ceilingH =
+      bundle.rawBoundsIn?.ceilingH ?? bundle.roomDimsIn.ceilingH ?? roomConfig.ceilingH;
+
+    if (polyVertices) {
+      this.addPolygonPerimeterGhost(bundle, polyVertices, ceilingH);
+    }
+
     for (const wall of bundle.walls) {
-      const frame = computeWallPlacementFrame(wall.wallId, roomConfig);
+      const frame = polyVertices
+        ? computePolygonWallPlacementFrame(wall, polyVertices, ceilingH)
+        : computeWallPlacementFrame(wall.wallId, roomConfig);
       this.addBaseboardGhost(wall, frame);
       this.addFeatureGhosts(wall, frame, selectedIds);
     }
 
     this.active = true;
     this.group.visible = true;
+  }
+
+  /**
+   * Renders a translucent 3D polygon floor footprint (`y = 0.35`) plus an extruded 3D wall
+   * perimeter wireframe (`y = 0.4` to `ceilingH`, including vertical corner pillars).
+   * @private
+   * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+   * @param {ReadonlyArray<import('../domain/roomPolygonMath.js').Vertex2D>} vertices
+   * @param {number} ceilingH
+   */
+  addPolygonPerimeterGhost(bundle, vertices, ceilingH) {
+    const { fillColor, edgeColor, tier } = getPerimeterAccuracyColors(bundle);
+
+    const shape = new THREE.Shape();
+    shape.moveTo(vertices[0].xIn, vertices[0].zIn);
+    for (let i = 1; i < vertices.length; i += 1) {
+      shape.lineTo(vertices[i].xIn, vertices[i].zIn);
+    }
+    shape.closePath();
+
+    const floorGeo = new THREE.ShapeGeometry(shape);
+    floorGeo.rotateX(Math.PI * 0.5);
+    const floorMat = new THREE.MeshBasicMaterial({
+      color: fillColor,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.position.y = 0.35;
+    floorMesh.renderOrder = 1;
+    floorMesh.userData = {
+      kind: 'scan_ghost_polygon_floor',
+      vertexCount: vertices.length,
+      confidenceTier: tier,
+    };
+    this.group.add(floorMesh);
+
+    /** @type {THREE.Vector3[]} */
+    const wirePoints = [];
+    const n = vertices.length;
+    const yBottom = 0.4;
+    const yTop = Math.max(24, ceilingH);
+
+    for (let i = 0; i < n; i += 1) {
+      const a = vertices[i];
+      const b = vertices[(i + 1) % n];
+      // Bottom perimeter edge
+      wirePoints.push(new THREE.Vector3(a.xIn, yBottom, a.zIn));
+      wirePoints.push(new THREE.Vector3(b.xIn, yBottom, b.zIn));
+      // Top ceiling perimeter edge
+      wirePoints.push(new THREE.Vector3(a.xIn, yTop, a.zIn));
+      wirePoints.push(new THREE.Vector3(b.xIn, yTop, b.zIn));
+      // Vertical corner pillar
+      wirePoints.push(new THREE.Vector3(a.xIn, yBottom, a.zIn));
+      wirePoints.push(new THREE.Vector3(a.xIn, yTop, a.zIn));
+    }
+
+    const wireGeo = new THREE.BufferGeometry().setFromPoints(wirePoints);
+    const wireMat = new THREE.LineBasicMaterial({
+      color: edgeColor,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+    });
+    const wireframe = new THREE.LineSegments(wireGeo, wireMat);
+    wireframe.renderOrder = 3;
+    wireframe.userData = {
+      kind: 'scan_ghost_polygon_wireframe',
+      vertexCount: vertices.length,
+      ceilingHIn: yTop,
+      confidenceTier: tier,
+    };
+    this.group.add(wireframe);
   }
 
   /**
@@ -212,6 +394,7 @@ export class ScanGhostOverlay {
       userData: {
         kind: 'scan_ghost_baseboard',
         wallId: wall.wallId,
+        segmentWallId: wall.segmentWallId ?? wall.wallId,
         confidence: wall.baseboard.confidence,
         confidenceTier: tier,
       },
@@ -250,6 +433,7 @@ export class ScanGhostOverlay {
         userData: {
           kind: 'scan_ghost_feature',
           wallId: wall.wallId,
+          segmentWallId: wall.segmentWallId ?? wall.wallId,
           featureId: feature.id,
           featureKind: feature.kind,
           confidence: feature.confidence,

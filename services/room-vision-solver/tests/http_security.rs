@@ -253,6 +253,9 @@ fn valid_bundle() -> RoomScanBundle {
             features: vec![],
             warnings: None,
         }],
+        perimeter_vertices_in: None,
+        loop_closure_error_in: None,
+        tape_calibrated: None,
     }
 }
 

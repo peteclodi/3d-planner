@@ -103,6 +103,8 @@ import com.threedplanner.roomscanner.ar.ArCameraGlRenderer
 import com.threedplanner.roomscanner.ar.ArRoomSessionManager
 import com.threedplanner.roomscanner.ar.ArTelemetryState
 import com.threedplanner.roomscanner.ar.DepthFrameEncoder
+import com.threedplanner.roomscanner.ar.PerimeterAccuracyTier
+import com.threedplanner.roomscanner.ar.SolvedPerimeter
 import com.threedplanner.roomscanner.data.AppUpdateState
 import com.threedplanner.roomscanner.data.AppUpdateStatus
 import com.threedplanner.roomscanner.data.FloorPreset
@@ -114,6 +116,7 @@ import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
 import com.threedplanner.roomscanner.security.DeepLinkContract
 import com.threedplanner.roomscanner.ui.PerimeterField
+import com.threedplanner.roomscanner.ui.PerimeterInputMode
 import com.threedplanner.roomscanner.ui.ScanStep
 import com.threedplanner.roomscanner.ui.WallScanUiState
 import com.threedplanner.roomscanner.ui.theme.ScannerPalette
@@ -141,6 +144,16 @@ fun WallScanScreen(
   onUpdateCeilingH: (String) -> Unit,
   onUpdateKneeWallH: (String) -> Unit,
   onNudgeDimension: (PerimeterField, Double) -> Unit,
+  onSetPerimeterMode: (PerimeterInputMode) -> Unit,
+  onPinPerimeterCorner: () -> Unit,
+  onUndoPerimeterCorner: () -> Unit,
+  onClosePerimeterLoop: () -> Unit,
+  onPinPerimeterCeiling: () -> Unit,
+  onPinPerimeterKneeWall: () -> Unit,
+  onResetGuidedPerimeter: () -> Unit,
+  onSetSnapManhattan: (Boolean) -> Unit,
+  onSelectCalibrationEdge: (Int) -> Unit,
+  onCalibrateWithTape: (Int, Double) -> Unit,
   onClearLinkedRoom: () -> Unit,
   onSelectWall: (WallId) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
@@ -185,6 +198,18 @@ fun WallScanScreen(
     onCreateFloor = onCreateFloor,
     onCreateRoom = onCreateRoom,
   )
+  val guidedPerimeterCallbacks = GuidedPerimeterCallbacks(
+    onSetMode = onSetPerimeterMode,
+    onPinCorner = onPinPerimeterCorner,
+    onUndoCorner = onUndoPerimeterCorner,
+    onCloseLoop = onClosePerimeterLoop,
+    onPinCeiling = onPinPerimeterCeiling,
+    onPinKneeWall = onPinPerimeterKneeWall,
+    onReset = onResetGuidedPerimeter,
+    onSetSnapManhattan = onSetSnapManhattan,
+    onSelectCalibrationEdge = onSelectCalibrationEdge,
+    onCalibrateWithTape = onCalibrateWithTape,
+  )
 
   // Subtle haptic confirmation when DfM Raw Depth warmup unlocks (false -> true) during live AR.
   var prevDfmReady by remember { mutableStateOf(state.arTelemetry.dfmWarmup.isReady) }
@@ -224,6 +249,18 @@ fun WallScanScreen(
       onUndoHint = onUndoHint,
       onSetForcePhotoOnly = onSetForcePhotoOnly,
       onTriggerCapture = onTriggerCapture,
+      onDismissError = onDismissError,
+    )
+  } else if (state.currentStep == ScanStep.PERIMETER_SETUP &&
+    state.perimeterInputMode == PerimeterInputMode.GUIDED_AR_PERIMETER &&
+    state.solvedPerimeter == null
+  ) {
+    GuidedArPerimeterCaptureScreen(
+      state = state,
+      arSessionManager = arSessionManager,
+      onAttachGlSurfaceView = onAttachGlSurfaceView,
+      onRequestCameraPermission = onRequestCameraPermission,
+      callbacks = guidedPerimeterCallbacks,
       onDismissError = onDismissError,
     )
   } else {
@@ -278,6 +315,7 @@ fun WallScanScreen(
             onSelectHouse = onSelectHouse,
             onCreateMyHouse = onCreateMyHouse,
             targetCallbacks = targetCallbacks,
+            guidedCallbacks = guidedPerimeterCallbacks,
             onSelectWall = onSelectWall,
             onSetAllowGemini = onSetAllowGemini,
             onSetForcePhotoOnly = onSetForcePhotoOnly,
@@ -478,6 +516,7 @@ private fun PerimeterSetupStep(
   onSelectHouse: (String) -> Unit,
   onCreateMyHouse: () -> Unit,
   targetCallbacks: HouseTargetCallbacks,
+  guidedCallbacks: GuidedPerimeterCallbacks,
   onSelectWall: (WallId) -> Unit,
   onSetAllowGemini: (Boolean) -> Unit,
   onSetForcePhotoOnly: (Boolean) -> Unit,
@@ -556,8 +595,51 @@ private fun PerimeterSetupStep(
       style = MaterialTheme.typography.titleLarge,
       color = ScannerPalette.TextPrimary,
     )
+
+    // Segmented mode switcher: Guided AR Perimeter vs Manual Tape Entry (>= 48.dp targets)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      PerimeterInputMode.entries.forEach { mode ->
+        val selected = state.perimeterInputMode == mode
+        Surface(
+          color = if (selected) ScannerPalette.CyanDark else ScannerPalette.SurfaceElevated,
+          shape = RoundedCornerShape(10.dp),
+          border = BorderStroke(1.dp, if (selected) ScannerPalette.Cyan else ScannerPalette.Outline),
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { guidedCallbacks.onSetMode(mode) },
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+          ) {
+            Text(
+              text = mode.label,
+              style = MaterialTheme.typography.labelMedium,
+              color = if (selected) ScannerPalette.Cyan else ScannerPalette.TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+      }
+    }
+
+    state.solvedPerimeter?.let { solved ->
+      SolvedPerimeterCalibrationCard(
+        solved = solved,
+        selectedEdgeIndex = state.selectedCalibrationEdgeIndex,
+        snapManhattan = state.snapManhattanAngles,
+        callbacks = guidedCallbacks,
+      )
+    }
+
     Text(
-      text = "Anchoring tape-measured wall dimensions removes ARCore VIO scale drift for sub-inch trim & door accuracy.",
+      text = "Anchoring tape-measured or AR-closed wall dimensions removes VIO scale drift for sub-inch trim & door accuracy.",
       style = MaterialTheme.typography.bodyMedium,
       color = ScannerPalette.TextSecondary,
     )
@@ -2146,6 +2228,492 @@ private fun GoogleAccountAndHouseCard(
             Text("+ Create My House")
           }
         }
+      }
+    }
+  }
+}
+
+private data class GuidedPerimeterCallbacks(
+  val onSetMode: (PerimeterInputMode) -> Unit,
+  val onPinCorner: () -> Unit,
+  val onUndoCorner: () -> Unit,
+  val onCloseLoop: () -> Unit,
+  val onPinCeiling: () -> Unit,
+  val onPinKneeWall: () -> Unit,
+  val onReset: () -> Unit,
+  val onSetSnapManhattan: (Boolean) -> Unit,
+  val onSelectCalibrationEdge: (Int) -> Unit,
+  val onCalibrateWithTape: (Int, Double) -> Unit,
+)
+
+@Composable
+private fun GuidedArPerimeterCaptureScreen(
+  state: WallScanUiState,
+  arSessionManager: ArRoomSessionManager,
+  onAttachGlSurfaceView: (GLSurfaceView?) -> Unit,
+  onRequestCameraPermission: () -> Unit,
+  callbacks: GuidedPerimeterCallbacks,
+  onDismissError: () -> Unit,
+) {
+  val telemetry = state.arTelemetry
+  val rubberBand = state.liveRubberBandPreview
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(ScannerPalette.Background),
+  ) {
+    if (state.hasCameraPermission) {
+      AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { viewContext ->
+          GLSurfaceView(viewContext).apply {
+            preserveEGLContextOnPause = true
+            setEGLContextClientVersion(2)
+            setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+            setRenderer(ArCameraGlRenderer(arSessionManager))
+            renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+            onAttachGlSurfaceView(this)
+          }
+        },
+        onRelease = { view ->
+          view.onPause()
+          onAttachGlSurfaceView(null)
+        },
+      )
+    } else {
+      Box(
+        modifier = Modifier.fillMaxSize().background(ScannerPalette.Background),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier.padding(24.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.CameraAlt,
+            contentDescription = null,
+            tint = ScannerPalette.Cyan,
+            modifier = Modifier.size(48.dp),
+          )
+          Text(
+            text = "Camera permission is required for Guided AR Perimeter capture.",
+            style = MaterialTheme.typography.titleMedium,
+            color = ScannerPalette.TextPrimary,
+          )
+          Button(
+            onClick = onRequestCameraPermission,
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text("Enable Camera")
+          }
+        }
+      }
+    }
+
+    // Center corner reticle + live 2D mini-polygon HUD preview (100% dp.toPx())
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val center = Offset(size.width / 2f, size.height / 2f)
+      val reticleRadius = 22.dp.toPx()
+      val crossLen = 30.dp.toPx()
+      val reticleStroke = 2.dp.toPx()
+      val dotRadius = 5.dp.toPx()
+      val hasHit = telemetry.liveFloorHitIn != null
+      val reticleColor = when {
+        telemetry.liveFloorHitCreaseRefined -> ScannerPalette.Emerald
+        hasHit -> ScannerPalette.Cyan
+        else -> ScannerPalette.Amber
+      }
+
+      drawCircle(
+        color = reticleColor.copy(alpha = 0.85f),
+        radius = reticleRadius,
+        center = center,
+        style = Stroke(width = reticleStroke),
+      )
+      drawLine(
+        color = reticleColor.copy(alpha = 0.7f),
+        start = Offset(center.x - crossLen, center.y),
+        end = Offset(center.x + crossLen, center.y),
+        strokeWidth = 1.25.dp.toPx(),
+      )
+      drawLine(
+        color = reticleColor.copy(alpha = 0.7f),
+        start = Offset(center.x, center.y - crossLen),
+        end = Offset(center.x, center.y + crossLen),
+        strokeWidth = 1.25.dp.toPx(),
+      )
+      drawCircle(color = reticleColor, radius = dotRadius, center = center)
+
+      // 2D mini-polygon preview box (top-right safe area below top HUD)
+      val allPts = buildList {
+        addAll(state.pinnedCornersIn)
+        telemetry.liveFloorHitIn?.let { add(it) }
+      }
+      if (allPts.isNotEmpty()) {
+        val mapSize = 112.dp.toPx()
+        val pad = 12.dp.toPx()
+        val boxLeft = size.width - mapSize - 14.dp.toPx()
+        val boxTop = 126.dp.toPx()
+        drawRect(
+          color = ScannerPalette.Background.copy(alpha = 0.78f),
+          topLeft = Offset(boxLeft, boxTop),
+          size = Size(mapSize, mapSize),
+        )
+        drawRect(
+          color = ScannerPalette.Outline,
+          topLeft = Offset(boxLeft, boxTop),
+          size = Size(mapSize, mapSize),
+          style = Stroke(width = 1.dp.toPx()),
+        )
+
+        val minX = allPts.minOf { it.xIn }
+        val maxX = allPts.maxOf { it.xIn }
+        val minZ = allPts.minOf { it.zIn }
+        val maxZ = allPts.maxOf { it.zIn }
+        val span = maxOf(maxX - minX, maxZ - minZ, 24.0)
+        val inner = mapSize - pad * 2f
+        val scale = (inner / span).toFloat()
+
+        fun toMap(pt: com.threedplanner.roomscanner.model.PerimeterVertexInDto): Offset =
+          Offset(
+            x = boxLeft + pad + ((pt.xIn - minX) * scale).toFloat(),
+            y = boxTop + pad + ((pt.zIn - minZ) * scale).toFloat(),
+          )
+
+        val pinnedOffsets = state.pinnedCornersIn.map(::toMap)
+        for (i in 0 until pinnedOffsets.size - 1) {
+          drawLine(
+            color = ScannerPalette.Emerald,
+            start = pinnedOffsets[i],
+            end = pinnedOffsets[i + 1],
+            strokeWidth = 2.dp.toPx(),
+          )
+        }
+        val liveHit = telemetry.liveFloorHitIn
+        if (pinnedOffsets.isNotEmpty() && liveHit != null) {
+          val cursorOff = toMap(liveHit)
+          drawLine(
+            color = ScannerPalette.Cyan,
+            start = pinnedOffsets.last(),
+            end = cursorOff,
+            strokeWidth = 2.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
+          )
+          if (pinnedOffsets.size >= 3) {
+            drawLine(
+              color = ScannerPalette.Amber.copy(alpha = 0.7f),
+              start = cursorOff,
+              end = pinnedOffsets.first(),
+              strokeWidth = 1.5.dp.toPx(),
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+            )
+          }
+          drawCircle(color = ScannerPalette.Cyan, radius = 3.5.dp.toPx(), center = cursorOff)
+        }
+        pinnedOffsets.forEachIndexed { idx, pt ->
+          drawCircle(
+            color = if (idx == 0) ScannerPalette.Amber else ScannerPalette.Emerald,
+            radius = 4.dp.toPx(),
+            center = pt,
+          )
+        }
+      }
+    }
+
+    // Top HUD bar
+    Column(
+      modifier = Modifier
+        .align(Alignment.TopCenter)
+        .fillMaxWidth()
+        .windowInsetsPadding(
+          WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+        )
+        .padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        OutlinedButton(
+          onClick = { callbacks.onSetMode(PerimeterInputMode.MANUAL_TAPE) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text("Manual Tape")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          HudBadge(
+            text = if (telemetry.hasFloorPlane) "FLOOR LOCKED" else "SCAN FLOOR",
+            color = if (telemetry.hasFloorPlane) ScannerPalette.Emerald else ScannerPalette.Amber,
+          )
+          HudBadge(
+            text = "${state.pinnedCornersIn.size} CORNERS",
+            color = ScannerPalette.Cyan,
+          )
+        }
+      }
+
+      if (rubberBand != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          HudBadge(
+            text = "EDGE ${rubberBand.formattedLength}",
+            color = ScannerPalette.Cyan,
+          )
+          rubberBand.formattedClosingDistance?.let { closeStr ->
+            HudBadge(
+              text = "TO C1 $closeStr",
+              color = ScannerPalette.Amber,
+            )
+          }
+        }
+      }
+
+      state.errorMessage?.let { err ->
+        StatusBanner(
+          text = err,
+          isError = true,
+          onDismiss = onDismissError,
+          modifier = Modifier.clip(RoundedCornerShape(10.dp)),
+        )
+      }
+    }
+
+    // Bottom thumb-zone perimeter dock
+    Surface(
+      color = ScannerPalette.Surface.copy(alpha = 0.92f),
+      shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+      border = BorderStroke(1.dp, ScannerPalette.Outline),
+      modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier
+          .windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
+          )
+          .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = callbacks.onPinCeiling,
+            enabled = state.pinnedCornersIn.size >= 2,
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            val ceilLabel = state.pinnedCeilingHIn?.let(DeepLinkContract::formatFeetAndInches)
+            Text(if (ceilLabel != null) "Ceil $ceilLabel" else "Pin Ceiling")
+          }
+          OutlinedButton(
+            onClick = callbacks.onPinKneeWall,
+            enabled = state.pinnedCornersIn.size >= 2,
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            val kneeLabel = state.pinnedKneeWallHIn?.let(DeepLinkContract::formatFeetAndInches)
+            Text(if (kneeLabel != null) "Knee $kneeLabel" else "Pin Knee Wall")
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedButton(
+            onClick = callbacks.onUndoCorner,
+            enabled = state.pinnedCornersIn.isNotEmpty(),
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.Undo,
+              contentDescription = "Undo last corner",
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Undo")
+          }
+          Button(
+            onClick = callbacks.onPinCorner,
+            enabled = telemetry.liveFloorHitIn != null,
+            modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ScannerPalette.Cyan,
+              contentColor = Color(0xFF04141D),
+            ),
+          ) {
+            Text("Pin Corner", fontWeight = FontWeight.SemiBold)
+          }
+          Button(
+            onClick = callbacks.onCloseLoop,
+            enabled = state.pinnedCornersIn.size >= 3,
+            modifier = Modifier.heightIn(min = 52.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ScannerPalette.Emerald,
+              contentColor = Color(0xFF041B0D),
+            ),
+          ) {
+            Text("Close Loop", fontWeight = FontWeight.SemiBold)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SolvedPerimeterCalibrationCard(
+  solved: SolvedPerimeter,
+  selectedEdgeIndex: Int,
+  snapManhattan: Boolean,
+  callbacks: GuidedPerimeterCallbacks,
+) {
+  val safeEdgeIdx = selectedEdgeIndex.coerceIn(0, (solved.edges.size - 1).coerceAtLeast(0))
+  var tapeInput by remember(solved, safeEdgeIdx) {
+    mutableStateOf(
+      solved.edges.getOrNull(safeEdgeIdx)?.lengthIn?.let(DeepLinkContract::formatDimensionInput).orEmpty(),
+    )
+  }
+
+  val tierColor = when (solved.accuracyTier) {
+    PerimeterAccuracyTier.EXCELLENT -> ScannerPalette.Emerald
+    PerimeterAccuracyTier.GOOD -> ScannerPalette.Cyan
+    PerimeterAccuracyTier.RECOMMEND_TAPE_CALIBRATION -> ScannerPalette.Amber
+  }
+
+  Card(
+    colors = CardDefaults.cardColors(containerColor = ScannerPalette.Surface),
+    border = BorderStroke(1.dp, tierColor.copy(alpha = 0.7f)),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "Solved ${solved.verticesIn.size}-Corner Perimeter",
+          style = MaterialTheme.typography.titleMedium,
+          color = ScannerPalette.TextPrimary,
+        )
+        val driftPct = String.format(Locale.US, "%.1f%%", solved.closureRatio * 100.0)
+        val badgeText = if (solved.tapeCalibrated) {
+          "Tape Calibrated · ${solved.accuracyTier.label}"
+        } else {
+          "Loop drift: ${solved.rawClosureErrorIn}\" ($driftPct) · ${solved.accuracyTier.label}"
+        }
+        HudBadge(text = badgeText, color = tierColor)
+      }
+
+      // 2D solved polygon diagram (dp.toPx())
+      Canvas(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(170.dp)
+          .background(ScannerPalette.Background, RoundedCornerShape(10.dp)),
+      ) {
+        val pad = 18.dp.toPx()
+        val maxX = solved.verticesIn.maxOf { it.xIn }.coerceAtLeast(1.0)
+        val maxZ = solved.verticesIn.maxOf { it.zIn }.coerceAtLeast(1.0)
+        val scale = minOf((size.width - pad * 2f) / maxX.toFloat(), (size.height - pad * 2f) / maxZ.toFloat())
+        val drawW = maxX.toFloat() * scale
+        val drawH = maxZ.toFloat() * scale
+        val ox = (size.width - drawW) / 2f
+        val oy = (size.height - drawH) / 2f
+
+        val pts = solved.verticesIn.map { v ->
+          Offset(ox + v.xIn.toFloat() * scale, oy + v.zIn.toFloat() * scale)
+        }
+        if (pts.size >= 3) {
+          val polyPath = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+            close()
+          }
+          drawPath(polyPath, color = ScannerPalette.Emerald.copy(alpha = 0.10f))
+          pts.forEachIndexed { idx, a ->
+            val b = pts[(idx + 1) % pts.size]
+            val selected = idx == safeEdgeIdx
+            drawLine(
+              color = if (selected) ScannerPalette.Cyan else ScannerPalette.Emerald,
+              start = a,
+              end = b,
+              strokeWidth = if (selected) 3.5.dp.toPx() else 2.dp.toPx(),
+            )
+            drawCircle(color = Color.White, radius = 3.5.dp.toPx(), center = a)
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = "Manhattan 90°/45° Snap",
+          style = MaterialTheme.typography.bodyMedium,
+          color = ScannerPalette.TextPrimary,
+        )
+        Switch(checked = snapManhattan, onCheckedChange = callbacks.onSetSnapManhattan)
+      }
+
+      Text(
+        text = "Calibrate 1 Wall with Tape (optional — tap any wall):",
+        style = MaterialTheme.typography.labelMedium,
+        color = ScannerPalette.Cyan,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        solved.edges.forEach { edge ->
+          FilterChip(
+            selected = edge.index == safeEdgeIdx,
+            onClick = { callbacks.onSelectCalibrationEdge(edge.index) },
+            label = { Text("W${edge.index + 1}: ${edge.formattedLength}") },
+            modifier = Modifier.heightIn(min = 48.dp),
+          )
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        OutlinedTextField(
+          value = tapeInput,
+          onValueChange = { tapeInput = it },
+          label = { Text("Wall ${safeEdgeIdx + 1} tape (in)") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          modifier = Modifier.weight(1f),
+        )
+        Button(
+          onClick = {
+            tapeInput.toDoubleOrNull()?.let { len ->
+              callbacks.onCalibrateWithTape(safeEdgeIdx, len)
+            }
+          },
+          enabled = tapeInput.toDoubleOrNull() != null,
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text("Calibrate")
+        }
+      }
+
+      OutlinedButton(
+        onClick = callbacks.onReset,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+      ) {
+        Text("Re-Capture AR Perimeter")
       }
     }
   }

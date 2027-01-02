@@ -28,6 +28,7 @@ import com.google.ar.core.exceptions.UnavailableException
 import com.threedplanner.roomscanner.data.CapturedWallFrame
 import com.threedplanner.roomscanner.model.CameraIntrinsicsDto
 import com.threedplanner.roomscanner.model.CameraPoseDto
+import com.threedplanner.roomscanner.model.PerimeterVertexInDto
 import com.threedplanner.roomscanner.model.Point2DDto
 import com.threedplanner.roomscanner.model.ScanSourceMode
 import kotlinx.coroutines.CompletableDeferred
@@ -50,6 +51,11 @@ data class ArTelemetryState(
   val isRawDepthSupported: Boolean = true,
   val trackingState: String = "INITIALIZING",
   val hasVerticalPlane: Boolean = false,
+  val hasFloorPlane: Boolean = false,
+  val floorYWorldMeters: Double? = null,
+  val liveCameraPose: WorldCameraPose? = null,
+  val liveFloorHitIn: PerimeterVertexInDto? = null,
+  val liveFloorHitCreaseRefined: Boolean = false,
   val dfmWarmup: DepthWarmupStatus = DepthWarmupStatus(),
   val pitchDeg: Double = 0.0,
   val rollDeg: Double = 0.0,
@@ -66,6 +72,11 @@ data class ArTelemetryState(
       isRawDepthSupported == other.isRawDepthSupported &&
       trackingState == other.trackingState &&
       hasVerticalPlane == other.hasVerticalPlane &&
+      hasFloorPlane == other.hasFloorPlane &&
+      floorYWorldMeters == other.floorYWorldMeters &&
+      liveCameraPose == other.liveCameraPose &&
+      liveFloorHitIn == other.liveFloorHitIn &&
+      liveFloorHitCreaseRefined == other.liveFloorHitCreaseRefined &&
       dfmWarmup == other.dfmWarmup &&
       pitchDeg == other.pitchDeg &&
       rollDeg == other.rollDeg &&
@@ -81,6 +92,11 @@ data class ArTelemetryState(
     result = 31 * result + isRawDepthSupported.hashCode()
     result = 31 * result + trackingState.hashCode()
     result = 31 * result + hasVerticalPlane.hashCode()
+    result = 31 * result + hasFloorPlane.hashCode()
+    result = 31 * result + (floorYWorldMeters?.hashCode() ?: 0)
+    result = 31 * result + (liveCameraPose?.hashCode() ?: 0)
+    result = 31 * result + (liveFloorHitIn?.hashCode() ?: 0)
+    result = 31 * result + liveFloorHitCreaseRefined.hashCode()
     result = 31 * result + dfmWarmup.hashCode()
     result = 31 * result + pitchDeg.hashCode()
     result = 31 * result + rollDeg.hashCode()
@@ -340,6 +356,26 @@ class ArRoomSessionManager(
     val verticalPlanes = arSession.getAllTrackables(Plane::class.java)
       .filter { it.type == Plane.Type.VERTICAL && it.trackingState == TrackingState.TRACKING }
 
+    val floorYWorldMeters = ArPerimeterTracker.detectDominantFloorPlaneYMeters(arSession)
+      ?: _telemetry.value.floorYWorldMeters
+    val liveCameraPose = WorldCameraPose(
+      tx = pose.tx().toDouble(),
+      ty = pose.ty().toDouble(),
+      tz = pose.tz().toDouble(),
+      qx = pose.qx().toDouble(),
+      qy = pose.qy().toDouble(),
+      qz = pose.qz().toDouble(),
+      qw = pose.qw().toDouble(),
+    )
+    val verticalPlaneEqs = ArPerimeterTracker.extractVerticalWallPlanesIn(arSession)
+    val liveFloorHit = floorYWorldMeters?.let { floorY ->
+      ArPerimeterTracker.intersectCameraRayWithFloorPlane(
+        pose = liveCameraPose,
+        floorYWorldMeters = floorY,
+        adjacentVerticalPlanes = verticalPlaneEqs,
+      )
+    }
+
     val cornersNormalized = projectLargestVerticalPlane(
       verticalPlanes = verticalPlanes,
       camera = camera,
@@ -389,6 +425,11 @@ class ArRoomSessionManager(
       isRawDepthSupported = rawDepthSupported,
       trackingState = camera.trackingState.name,
       hasVerticalPlane = verticalPlanes.isNotEmpty(),
+      hasFloorPlane = floorYWorldMeters != null,
+      floorYWorldMeters = floorYWorldMeters,
+      liveCameraPose = liveCameraPose,
+      liveFloorHitIn = liveFloorHit?.pointIn,
+      liveFloorHitCreaseRefined = liveFloorHit?.creaseRefined == true,
       dfmWarmup = warmup,
       pitchDeg = pitchDeg,
       rollDeg = rollDeg,

@@ -18,8 +18,8 @@ use room_vision_solver::api::security::{
 use room_vision_solver::config::{AppConfig, MAX_HANDOFF_ENTRIES};
 use room_vision_solver::detectors::edge_depth::EdgeDepthDetector;
 use room_vision_solver::models::{
-    FeatureKind, RoomScanBundle, SolvedWallResponse, SourceMode, WallId, WallSolveMetadata,
-    SCHEMA_VERSION,
+    FeatureKind, PerimeterVertexIn, RoomScanBundle, SolvedWallResponse, SourceMode, WallId,
+    WallSolveMetadata, SCHEMA_VERSION,
 };
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -283,4 +283,207 @@ async fn solve_wall_e2e_resolves_golden_metadata_tap_only_hint() {
         "expected floor-anchored door, got bottom_in={}",
         hint_door.bottom_in
     );
+}
+
+#[tokio::test]
+async fn solve_wall_and_handoff_round_trip_six_vertex_l_shaped_room() {
+    let addr = start_local_dev_server().await;
+    let client = reqwest::Client::new();
+
+    let l_vertices = vec![
+        PerimeterVertexIn::new(0.0, 0.0),
+        PerimeterVertexIn::new(180.0, 0.0),
+        PerimeterVertexIn::new(180.0, 96.0),
+        PerimeterVertexIn::new(96.0, 96.0),
+        PerimeterVertexIn::new(96.0, 168.0),
+        PerimeterVertexIn::new(0.0, 168.0),
+    ];
+
+    let img = RgbImage::from_fn(320, 240, |_, y| {
+        if y > 220 {
+            Rgb([245, 245, 240])
+        } else {
+            Rgb([220, 220, 215])
+        }
+    });
+    let mut jpg = Vec::new();
+    img.write_to(&mut Cursor::new(&mut jpg), ImageFormat::Jpeg)
+        .expect("encode jpeg");
+
+    let meta = serde_json::json!({
+        "wallId": "north",
+        "wallWidthIn": 180.0,
+        "wallHeightIn": 108.0,
+        "roomDimsIn": { "width": 168.0, "length": 180.0, "ceilingH": 108.0 },
+        "intrinsics": { "fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0 },
+        "wallCornerPixels": [
+            { "x": 10.0, "y": 10.0 },
+            { "x": 310.0, "y": 10.0 },
+            { "x": 310.0, "y": 230.0 },
+            { "x": 10.0, "y": 230.0 }
+        ],
+        "perimeterVerticesIn": l_vertices,
+        "loopClosureErrorIn": 1.4,
+        "tapeCalibrated": true
+    })
+    .to_string();
+
+    let form = multipart::Form::new()
+        .part(
+            "rgb",
+            multipart::Part::bytes(jpg)
+                .file_name("l-room.jpg")
+                .mime_str("image/jpeg")
+                .unwrap(),
+        )
+        .text("metadata", meta);
+
+    let resp = client
+        .post(format!("http://{addr}/api/vision/v1/solve-wall"))
+        .multipart(form)
+        .send()
+        .await
+        .expect("solve-wall");
+    assert_eq!(resp.status(), StatusCode::OK);
+    let solved: SolvedWallResponse = resp.json().await.expect("parse SolvedWallResponse");
+    solved.validate().expect("valid SolvedWallResponse");
+    assert_eq!(solved.perimeter_vertices_in.as_ref(), Some(&l_vertices));
+    assert_eq!(solved.loop_closure_error_in, Some(1.4));
+    assert_eq!(solved.tape_calibrated, Some(true));
+
+    // Fetch handoff created by /solve-wall and verify N-gon metadata persisted.
+    let code = solved.handoff_code.as_deref().expect("handoffCode");
+    let fetched = client
+        .get(format!("http://{addr}/api/vision/v1/handoff/{code}"))
+        .send()
+        .await
+        .expect("get handoff");
+    assert_eq!(fetched.status(), StatusCode::OK);
+    let mut bundle: RoomScanBundle = fetched.json().await.expect("parse RoomScanBundle");
+    bundle.validate().expect("valid RoomScanBundle");
+    assert_eq!(bundle.perimeter_vertices_in.as_ref(), Some(&l_vertices));
+    assert_eq!(bundle.loop_closure_error_in, Some(1.4));
+    assert_eq!(bundle.tape_calibrated, Some(true));
+
+    // Round-trip a schemaVersion=2 bundle directly through POST/GET /handoff.
+    bundle.schema_version = 2;
+    let create = client
+        .post(format!("http://{addr}/api/vision/v1/handoff"))
+        .json(&bundle)
+        .send()
+        .await
+        .expect("post v2 handoff");
+    assert_eq!(create.status(), StatusCode::CREATED);
+    let v2_code = create.json::<Value>().await.expect("json")["code"]
+        .as_str()
+        .expect("code")
+        .to_string();
+    let v2_fetched: RoomScanBundle = client
+        .get(format!("http://{addr}/api/vision/v1/handoff/{v2_code}"))
+        .send()
+        .await
+        .expect("get v2 handoff")
+        .json()
+        .await
+        .expect("parse v2 bundle");
+    v2_fetched.validate().expect("valid v2 bundle");
+    assert_eq!(v2_fetched.schema_version, 2);
+    assert_eq!(v2_fetched.perimeter_vertices_in.as_ref(), Some(&l_vertices));
+    assert_eq!(v2_fetched.loop_closure_error_in, Some(1.4));
+    assert_eq!(v2_fetched.tape_calibrated, Some(true));
+}
+
+#[tokio::test]
+async fn solve_wall_and_handoff_reject_invalid_perimeter_polygons_with_422() {
+    let addr = start_local_dev_server().await;
+    let client = reqwest::Client::new();
+
+    let img = RgbImage::from_fn(320, 240, |_, _| Rgb([220, 220, 215]));
+    let mut jpg = Vec::new();
+    img.write_to(&mut Cursor::new(&mut jpg), ImageFormat::Jpeg)
+        .expect("encode jpeg");
+
+    let too_few = vec![
+        PerimeterVertexIn::new(0.0, 0.0),
+        PerimeterVertexIn::new(100.0, 0.0),
+    ];
+    let too_many: Vec<PerimeterVertexIn> = (0..17)
+        .map(|i| {
+            let a = (i as f64) * std::f64::consts::TAU / 17.0;
+            PerimeterVertexIn::new(100.0 * a.cos(), 100.0 * a.sin())
+        })
+        .collect();
+    let collinear = vec![
+        PerimeterVertexIn::new(0.0, 0.0),
+        PerimeterVertexIn::new(60.0, 0.0),
+        PerimeterVertexIn::new(120.0, 0.0),
+    ];
+
+    for (label, bad_verts) in [
+        ("< 3 vertices", too_few),
+        ("> 16 vertices", too_many),
+        ("collinear zero-area", collinear),
+    ] {
+        let meta = serde_json::json!({
+            "wallId": "north",
+            "roomDimsIn": { "width": 120.0, "length": 144.0, "ceilingH": 96.0 },
+            "intrinsics": { "fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0 },
+            "wallCornerPixels": [
+                { "x": 10.0, "y": 10.0 },
+                { "x": 310.0, "y": 10.0 },
+                { "x": 310.0, "y": 230.0 },
+                { "x": 10.0, "y": 230.0 }
+            ],
+            "perimeterVerticesIn": bad_verts
+        })
+        .to_string();
+
+        let form = multipart::Form::new()
+            .part(
+                "rgb",
+                multipart::Part::bytes(jpg.clone())
+                    .file_name("wall.jpg")
+                    .mime_str("image/jpeg")
+                    .unwrap(),
+            )
+            .text("metadata", meta);
+
+        let solve_resp = client
+            .post(format!("http://{addr}/api/vision/v1/solve-wall"))
+            .multipart(form)
+            .send()
+            .await
+            .expect("solve-wall");
+        assert_eq!(
+            solve_resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "solve-wall should reject {label} with 422"
+        );
+
+        let bundle_json = serde_json::json!({
+            "schemaVersion": 2,
+            "sourceMode": "photo_only",
+            "roomDimsIn": { "width": 120.0, "length": 144.0, "ceilingH": 96.0 },
+            "walls": [{
+                "wallId": "north",
+                "wallWidthIn": 144.0,
+                "wallHeightIn": 96.0,
+                "scalePxPerIn": 10.0,
+                "reprojectionErrorPx": 0.2,
+                "features": []
+            }],
+            "perimeterVerticesIn": bad_verts
+        });
+        let handoff_resp = client
+            .post(format!("http://{addr}/api/vision/v1/handoff"))
+            .json(&bundle_json)
+            .send()
+            .await
+            .expect("post handoff");
+        assert_eq!(
+            handoff_resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "handoff should reject {label} with 422"
+        );
+    }
 }

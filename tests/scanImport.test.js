@@ -2,14 +2,21 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { ClearanceEvaluator } from '../src/domain/clearanceRules.js';
 import {
+  CeilingMode,
   DoorHinge,
+  FurnitureType,
+  RoomType,
   ScanFeatureKind,
   ScanSourceMode,
   StoreEvent,
   WallId,
 } from '../src/domain/enums.js';
+import { createFurnitureItem, getCatalogItemByType } from '../src/domain/furnitureCatalog.js';
+import { createRoomFromPreset } from '../src/domain/houseModel.js';
 import { createRoomConfig } from '../src/domain/roomConfig.js';
+import { isPointInPolygon2d } from '../src/domain/roomPolygonMath.js';
 import {
+  applyScanBundleToRoomV2,
   buildRoomPatchFromScan,
   MAX_SCAN_JSON_BYTES,
   validateAndClampRoomScan,
@@ -346,5 +353,179 @@ describe('Room scan patch application via PlannerStore', () => {
     expect(updated.gbCols).toBe(3);
     // Unselected west window retains its original default width (24")
     expect(updated.winWidth).toBe(24);
+  });
+});
+
+describe('Phase 4 N-gon perimeterVerticesIn scan validation & RoomModelV2 mapping', () => {
+  const baseRoom = createRoomConfig();
+
+  it('validates 6-corner L-shaped v2 scan perimeter, preserves loopClosureErrorIn/tapeCalibrated, and derives rawBoundsIn', () => {
+    const rawLScan = {
+      schemaVersion: 2,
+      scanId: 'scan_l_alcove_01',
+      sourceMode: ScanSourceMode.ARCORE_DEPTH_FUSED,
+      deviceModel: 'Pixel 10a',
+      loopClosureErrorIn: 1.36,
+      tapeCalibrated: true,
+      roomDimsIn: { width: 210, length: 192, ceilingH: 108, kneeWallH: null },
+      // Shifted by (-20, +15) to verify minX=0, minZ=0 normalization + 0.1" rounding
+      perimeterVerticesIn: [
+        { xIn: -20.04, zIn: 15.02 },
+        { xIn: 190.02, zIn: 15.02 },
+        { xIn: 190.02, zIn: 111.02 },
+        { xIn: 88.02, zIn: 111.02 },
+        { xIn: 88.02, zIn: 207.02 },
+        { xIn: -20.04, zIn: 207.02 },
+      ],
+      walls: [
+        { wallId: 'wall-0', wallWidthIn: 210, wallHeightIn: 108, features: [] },
+        { wallId: 'wall-1', wallWidthIn: 96, wallHeightIn: 108, features: [] },
+        { wallId: 'wall-2', wallWidthIn: 102, wallHeightIn: 108, features: [] },
+        { wallId: 'wall-3', wallWidthIn: 96, wallHeightIn: 108, features: [] },
+        { wallId: 'wall-4', wallWidthIn: 108, wallHeightIn: 108, features: [] },
+        { wallId: 'wall-5', wallWidthIn: 192, wallHeightIn: 108, features: [] },
+      ],
+    };
+
+    const bundle = validateAndClampRoomScan(rawLScan, baseRoom);
+    expect(bundle.schemaVersion).toBe(2);
+    expect(bundle.walls).toHaveLength(6);
+    expect(bundle.loopClosureErrorIn).toBe(1.4);
+    expect(bundle.tapeCalibrated).toBe(true);
+    expect(bundle.perimeterVerticesIn).toEqual([
+      { xIn: 0, zIn: 0 },
+      { xIn: 210.1, zIn: 0 },
+      { xIn: 210.1, zIn: 96 },
+      { xIn: 108.1, zIn: 96 },
+      { xIn: 108.1, zIn: 192 },
+      { xIn: 0, zIn: 192 },
+    ]);
+    // rawBoundsIn preserves full >160" living room width without legacy bedroom clamping
+    expect(bundle.rawBoundsIn).toEqual({
+      width: 210.1,
+      length: 192,
+      ceilingH: 108,
+      kneeWallH: null,
+    });
+  });
+
+  it('rejects degenerate, collinear, too-short-edge, or invalid-count perimeterVerticesIn payloads', () => {
+    // Collinear (zero area)
+    expect(() =>
+      validateAndClampRoomScan(
+        {
+          schemaVersion: 2,
+          perimeterVerticesIn: [
+            { xIn: 0, zIn: 0 },
+            { xIn: 60, zIn: 0 },
+            { xIn: 120, zIn: 0 },
+          ],
+          walls: [{ wallId: WallId.NORTH, wallWidthIn: 120, wallHeightIn: 96, features: [] }],
+        },
+        baseRoom
+      )
+    ).toThrow(/degenerate|collinear/i);
+
+    // Fewer than 3 vertices
+    expect(() =>
+      validateAndClampRoomScan(
+        {
+          schemaVersion: 2,
+          perimeterVerticesIn: [
+            { xIn: 0, zIn: 0 },
+            { xIn: 100, zIn: 0 },
+          ],
+          walls: [{ wallId: WallId.NORTH, wallWidthIn: 100, wallHeightIn: 96, features: [] }],
+        },
+        baseRoom
+      )
+    ).toThrow(/3 and 16/i);
+
+    // Edge shorter than 6"
+    expect(() =>
+      validateAndClampRoomScan(
+        {
+          schemaVersion: 2,
+          perimeterVerticesIn: [
+            { xIn: 0, zIn: 0 },
+            { xIn: 100, zIn: 0 },
+            { xIn: 100, zIn: 100 },
+            { xIn: 3, zIn: 100 },
+            { xIn: 0, zIn: 100 },
+          ],
+          walls: [{ wallId: WallId.NORTH, wallWidthIn: 100, wallHeightIn: 96, features: [] }],
+        },
+        baseRoom
+      )
+    ).toThrow(/shorter than/i);
+  });
+
+  it('applies a 6-corner L-shaped scan onto a rectangular RoomModelV2 and clamps furniture inside the L', () => {
+    const deskDef = getCatalogItemByType(FurnitureType.DESK);
+    const lampDef = getCatalogItemByType(FurnitureType.LAMP);
+    if (!deskDef || !lampDef) {
+      throw new Error('Missing catalog items');
+    }
+
+    // Start with a large rectangular room with a desk sitting at (160, 150) — inside the future L-notch!
+    const currentRoom = createRoomFromPreset(RoomType.LIVING_ROOM, {
+      id: 'room-living',
+      floorId: 'floor-main',
+      widthIn: 200,
+      lengthIn: 200,
+      wallColor: '#e2e8f0',
+      furniture: [
+        createFurnitureItem(deskDef, { x: 160, z: 150, angle: 0 }),
+        createFurnitureItem(lampDef, { x: 30, z: 30, angle: 0 }),
+      ],
+    });
+
+    const bundle = validateAndClampRoomScan(
+      {
+        schemaVersion: 2,
+        scanId: 'scan_l_room',
+        tapeCalibrated: true,
+        loopClosureErrorIn: 0.8,
+        roomDimsIn: { ceilingH: 104, kneeWallH: null },
+        perimeterVerticesIn: [
+          { xIn: 0, zIn: 0 },
+          { xIn: 180, zIn: 0 },
+          { xIn: 180, zIn: 90 },
+          { xIn: 90, zIn: 90 },
+          { xIn: 90, zIn: 180 },
+          { xIn: 0, zIn: 180 },
+        ],
+        walls: [],
+      },
+      currentRoom.legacyRoomConfig
+    );
+
+    const { nextRoomV2, legacyRoomPatch } = applyScanBundleToRoomV2(bundle, currentRoom);
+
+    expect(nextRoomV2.perimeter.vertices).toHaveLength(6);
+    expect(nextRoomV2.perimeter.isOrthogonalLocked).toBe(true);
+    expect(nextRoomV2.wallSegments.map((s) => s.wallId)).toEqual([
+      'wall-0',
+      'wall-1',
+      'wall-2',
+      'wall-3',
+      'wall-4',
+      'wall-5',
+    ]);
+    // Preserves wall finish colors from existing rectangular segments
+    expect(nextRoomV2.wallSegments[0].finishColor).toBe('#e2e8f0');
+    expect(nextRoomV2.ceilingProfile.mode).toBe(CeilingMode.FLAT);
+    expect(nextRoomV2.ceilingProfile.ceilingHIn).toBe(104);
+    expect(legacyRoomPatch.ceilingH).toBe(104);
+
+    // Every furniture item (including the desk formerly in the L-notch) is now inside the 6-corner L!
+    for (const item of nextRoomV2.furniture) {
+      expect(isPointInPolygon2d({ x: item.x, z: item.z }, nextRoomV2.perimeter.vertices)).toBe(
+        true
+      );
+    }
+    const clampedDesk = nextRoomV2.furniture.find((i) => i.type === FurnitureType.DESK);
+    expect(clampedDesk).toBeDefined();
+    expect((clampedDesk?.x ?? 999) <= 90 || (clampedDesk?.z ?? 999) <= 90).toBe(true);
   });
 });
