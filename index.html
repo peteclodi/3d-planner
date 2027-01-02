@@ -630,6 +630,40 @@
               ></div>
             </div>
           </div>
+
+          <div class="section-divider">
+            <h2 id="room-materials-heading" class="section-heading">
+              Flooring &amp; Material Swatches
+            </h2>
+            <div class="material-controls-grid">
+              <label class="field-label" for="room-flooring-kind">
+                Flooring Style
+                <select id="room-flooring-kind" class="select-input">
+                  <option value="carpet">Carpet</option>
+                  <option value="hardwood_plank">Hardwood Plank</option>
+                  <option value="herringbone">Herringbone</option>
+                  <option value="tile">Ceramic Tile</option>
+                  <option value="vinyl">Vinyl</option>
+                </select>
+              </label>
+              <label class="field-label" for="room-material-wall-target">
+                Wall Target
+                <select id="room-material-wall-target" class="select-input">
+                  <option value="all">All Walls</option>
+                  <option value="west">West Wall</option>
+                  <option value="east">East Wall</option>
+                  <option value="north">North Wall</option>
+                  <option value="south">South Knee Wall</option>
+                </select>
+              </label>
+            </div>
+            <div
+              id="room-material-library"
+              class="material-library-list"
+              role="list"
+              aria-labelledby="room-materials-heading"
+            ></div>
+          </div>
         </div>
 
         <div

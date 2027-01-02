@@ -6,7 +6,7 @@
  * Zero DOM, Three.js, or Firebase SDK dependencies.
  */
 
-import { CeilingMode, FurnitureType, RoomType, WallId } from './enums.js';
+import { CeilingMode, FlooringKind, FurnitureType, RoomType, WallId } from './enums.js';
 import {
   createFurnitureItem,
   getCatalogItemByType,
@@ -54,6 +54,7 @@ const SAFE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_ROOM_TYPES = new Set(Object.values(RoomType));
 const VALID_CEILING_MODES = new Set(Object.values(CeilingMode));
+const VALID_FLOORING_KINDS = new Set(Object.values(FlooringKind));
 
 /**
  * @typedef {import('./roomPolygonMath.js').Vertex2D} Vertex2D
@@ -84,14 +85,17 @@ const VALID_CEILING_MODES = new Set(Object.values(CeilingMode));
  * @property {number} thicknessIn
  * @property {string} finishColor
  * @property {string | null} materialId
+ * @property {string | null} [materialRef]
  * @property {boolean} isExterior
  */
 
 /**
  * @typedef {Object} FloorFinishModel
  * @property {string | null} materialId
+ * @property {string | null} [materialRef]
  * @property {string} baseColorHex
  * @property {number} roughness
+ * @property {import('./enums.js').FlooringKindValue} [flooringKind]
  */
 
 /**
@@ -701,6 +705,12 @@ function sanitizeWallSegments(rawSegments, vertices, fallbackColors) {
         vertexCount) %
       vertexCount;
     const wallId = sanitizeEntityId(seg.wallId, `wall-${i}`);
+    const materialId =
+      typeof seg.materialId === 'string' && SAFE_ID_PATTERN.test(seg.materialId.trim())
+        ? seg.materialId.trim()
+        : typeof seg.materialRef === 'string' && SAFE_ID_PATTERN.test(seg.materialRef.trim())
+          ? seg.materialRef.trim()
+          : null;
     out.push({
       id: sanitizeEntityId(seg.id, `wall-${wallId}`),
       wallId,
@@ -708,10 +718,8 @@ function sanitizeWallSegments(rawSegments, vertices, fallbackColors) {
       endVertexIdx: endIdx,
       thicknessIn: clamp(finiteOr(seg.thicknessIn, DEFAULT_SHARED_WALL_THICKNESS_IN), 1, 24),
       finishColor: sanitizeWallColor(seg.finishColor, ''),
-      materialId:
-        typeof seg.materialId === 'string' && SAFE_ID_PATTERN.test(seg.materialId.trim())
-          ? seg.materialId.trim()
-          : null,
+      materialId,
+      materialRef: materialId,
       isExterior: typeof seg.isExterior === 'boolean' ? seg.isExterior : false,
     });
   }
@@ -734,11 +742,22 @@ function sanitizeFloorFinish(raw) {
   const materialId =
     typeof raw.materialId === 'string' && SAFE_ID_PATTERN.test(raw.materialId.trim())
       ? raw.materialId.trim()
-      : null;
+      : typeof raw.materialRef === 'string' && SAFE_ID_PATTERN.test(raw.materialRef.trim())
+        ? raw.materialRef.trim()
+        : null;
+  const flooringKind =
+    typeof raw.flooringKind === 'string' &&
+    VALID_FLOORING_KINDS.has(
+      /** @type {import('./enums.js').FlooringKindValue} */ (raw.flooringKind)
+    )
+      ? /** @type {import('./enums.js').FlooringKindValue} */ (raw.flooringKind)
+      : undefined;
   return {
     materialId,
+    ...(materialId ? { materialRef: materialId } : {}),
     baseColorHex,
     roughness: clamp(finiteOr(raw.roughness, 0.7), 0, 1),
+    ...(flooringKind ? { flooringKind } : {}),
   };
 }
 
@@ -1665,6 +1684,7 @@ export function rebuildNGonWallSegments(vertices, existingSegments) {
       thicknessIn: prev ? prev.thicknessIn : DEFAULT_SHARED_WALL_THICKNESS_IN,
       finishColor: prev ? prev.finishColor : '',
       materialId: prev ? prev.materialId : null,
+      materialRef: prev ? (prev.materialRef ?? prev.materialId) : null,
       isExterior: prev ? prev.isExterior : false,
     });
   }
@@ -1739,14 +1759,17 @@ export function buildFirestoreRoomV2Payload(
       endVertexIdx: seg.endVertexIdx,
       thicknessIn: seg.thicknessIn,
       finishColor: seg.finishColor,
-      materialId: seg.materialId,
+      materialId: seg.materialId ?? seg.materialRef ?? null,
+      materialRef: seg.materialRef ?? seg.materialId ?? null,
       isExterior: seg.isExterior,
     })),
     floorFinish: floorFinish
       ? {
-          materialId: floorFinish.materialId,
+          materialId: floorFinish.materialId ?? floorFinish.materialRef ?? null,
+          materialRef: floorFinish.materialRef ?? floorFinish.materialId ?? null,
           baseColorHex: floorFinish.baseColorHex,
           roughness: floorFinish.roughness,
+          ...(floorFinish.flooringKind ? { flooringKind: floorFinish.flooringKind } : {}),
         }
       : null,
     furniture,

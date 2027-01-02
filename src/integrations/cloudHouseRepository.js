@@ -46,8 +46,18 @@ import {
   parseFirestoreFloorDoc,
   parseFirestoreRoomV2Doc,
 } from '../domain/houseModel.js';
+import {
+  buildFirestoreMaterialPayload,
+  buildSwatchStoragePath,
+  isValidSwatchStoragePath,
+  isValidWebpMagicBytes,
+  MAX_HOUSE_MATERIALS,
+  parseFirestoreMaterialDoc,
+} from '../domain/materialModel.js';
 import { validateAndClampRoomScan } from '../domain/roomScan.js';
-import { getFirebaseServices, purgeFirebaseSession } from './firebaseClient.js';
+import { getFirebaseServices, getFirebaseStorage, purgeFirebaseSession } from './firebaseClient.js';
+
+// TODO(security): Server-side malware/AV scanning on <= 64 KB 256x256 WebP swatches is mitigated by strict RIFF/WEBP magic-byte verification, < 65536 byte storage.rules cap, and browser image-decoder isolation onto an inert 2D <canvas>.
 
 export const LIVE_SYNC_DEBOUNCE_MS = 450;
 
@@ -78,6 +88,7 @@ export const LIVE_SYNC_DEBOUNCE_MS = 450;
  * @property {(invites: import('../domain/householdModel.js').HouseInviteSummary[]) => void} onInvitesSnapshot
  * @property {(floors: import('../domain/houseModel.js').FloorLevel[], hasPendingWrites: boolean) => void} [onFloorsSnapshot]
  * @property {(rooms: import('../domain/houseModel.js').RoomModelV2[], hasPendingWrites: boolean) => void} [onRoomsV2Snapshot]
+ * @property {(materials: import('../domain/materialModel.js').MaterialSpec[]) => void} [onMaterialsSnapshot]
  * @property {(comments: import('../domain/commentModel.js').CommentRecord[]) => void} [onCommentsSnapshot]
  * @property {(errorMessage: string) => void} [onError]
  */
@@ -92,13 +103,17 @@ export const LIVE_SYNC_DEBOUNCE_MS = 450;
  * @property {(uid: string, patch: { displayName: string, theme?: string, snapInches?: number, defaultHouseId?: string | null }) => Promise<void>} upsertUserProfile
  * @property {(params: { uid: string, normalizedEmail: string | null, emailVerified: boolean, displayName: string, directHouseId: string | null }) => Promise<string[]>} claimPendingInvites
  * @property {(uid: string, onHouses: (houses: import('../domain/householdModel.js').CloudHouseSummary[]) => void, onError?: (msg: string) => void) => (() => void)} subscribeUserHouses
- * @property {(params: { uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, houseModel?: import('../domain/houseModel.js').HouseModelV2 }) => Promise<string>} createHouseWithInitialLayout
+ * @property {(params: { uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, houseModel?: import('../domain/houseModel.js').HouseModelV2, customMaterials?: ReadonlyArray<import('../domain/materialModel.js').MaterialSpec> }) => Promise<string>} createHouseWithInitialLayout
  * @property {(houseId: string, callbacks: ActiveHouseSubscriptionCallbacks) => (() => void)} subscribeActiveHouseBundle
  * @property {(params: { houseId: string, roomId?: string, uid: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem> }) => Promise<void>} saveRoomLayout
  * @property {(params: { houseId: string, uid: string, floor: import('../domain/houseModel.js').FloorLevel, floorOrder?: string[], activeDefaultFloorId?: string }) => Promise<void>} [upsertFloor]
  * @property {(params: { houseId: string, uid: string, floorId: string, removedRoomIds: string[], floorOrder: string[], activeDefaultFloorId: string }) => Promise<void>} [deleteFloor]
  * @property {(params: { houseId: string, uid: string, room: import('../domain/houseModel.js').RoomModelV2 }) => Promise<void>} [upsertRoomV2]
  * @property {(params: { houseId: string, uid: string, roomId: string }) => Promise<void>} [deleteRoom]
+ * @property {(params: { houseId: string, uid: string, material: import('../domain/materialModel.js').MaterialSpec }) => Promise<void>} [upsertMaterial]
+ * @property {(params: { houseId: string, uid: string, materialId: string }) => Promise<void>} [deleteMaterial]
+ * @property {(params: { houseId: string, uid: string, materialId: string, webpBytes: Uint8Array }) => Promise<string>} [uploadMaterialSwatch]
+ * @property {(params: { houseId: string, uid: string, storagePath: string }) => Promise<Uint8Array | null>} [downloadMaterialSwatch]
  * @property {(params: { houseId: string, uid: string, authorName: string, input: import('../state/houseStore.js').CreateCommentInput }) => Promise<import('../domain/commentModel.js').CommentRecord>} [createComment]
  * @property {(params: { houseId: string, uid: string, authorName: string, commentId: string, text: string }) => Promise<void>} [editCommentText]
  * @property {(params: { houseId: string, uid: string, commentId: string, status: import('../domain/enums.js').CommentStatusValue }) => Promise<void>} [toggleCommentStatus]
@@ -500,7 +515,7 @@ export class FirestoreCloudHouseRepository {
   }
 
   /**
-   * @param {{ uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, houseModel?: import('../domain/houseModel.js').HouseModelV2 }} params
+   * @param {{ uid: string, displayName: string, houseName: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, houseModel?: import('../domain/houseModel.js').HouseModelV2, customMaterials?: ReadonlyArray<import('../domain/materialModel.js').MaterialSpec> }} params
    * @returns {Promise<string>}
    */
   async createHouseWithInitialLayout({
@@ -510,6 +525,7 @@ export class FirestoreCloudHouseRepository {
     roomConfig,
     furnitureItems,
     houseModel,
+    customMaterials = [],
   }) {
     const { db, firestoreMod } = await getFirebaseServices();
     const houseRef = firestoreMod.doc(firestoreMod.collection(db, 'houses'));
@@ -541,6 +557,10 @@ export class FirestoreCloudHouseRepository {
       for (const room of Object.values(houseModel.rooms)) {
         const rRef = firestoreMod.doc(db, 'houses', houseId, 'rooms', room.id);
         batch.set(rRef, buildFirestoreRoomV2Payload(room, uid, serverTs, true));
+      }
+      for (const mat of customMaterials.slice(0, MAX_HOUSE_MATERIALS)) {
+        const mRef = firestoreMod.doc(db, 'houses', houseId, 'materials', mat.id);
+        batch.set(mRef, buildFirestoreMaterialPayload(mat, houseId, uid, serverTs, true));
       }
     } else {
       const floorRef = firestoreMod.doc(db, 'houses', houseId, 'floors', DEFAULT_FLOOR_ID);
@@ -643,6 +663,28 @@ export class FirestoreCloudHouseRepository {
             callbacks.onError?.('Live room sync interrupted.');
           }
         }
+      )
+    );
+
+    const materialsCol = firestoreMod.collection(db, 'houses', houseId, 'materials');
+    unsubs.push(
+      firestoreMod.onSnapshot(
+        materialsCol,
+        (querySnap) => {
+          if (isCancelled() || !callbacks.onMaterialsSnapshot) {
+            return;
+          }
+          /** @type {import('../domain/materialModel.js').MaterialSpec[]} */
+          const materials = [];
+          for (const docSnap of querySnap.docs) {
+            const parsed = parseFirestoreMaterialDoc(docSnap.id, docSnap.data(), houseId);
+            if (parsed) {
+              materials.push(parsed);
+            }
+          }
+          callbacks.onMaterialsSnapshot(materials);
+        },
+        () => {}
       )
     );
 
@@ -860,6 +902,72 @@ export class FirestoreCloudHouseRepository {
   }
 
   /**
+   * @param {{ houseId: string, uid: string, material: import('../domain/materialModel.js').MaterialSpec }} params
+   * @returns {Promise<void>}
+   */
+  async upsertMaterial({ houseId, uid, material }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    const serverTs = firestoreMod.serverTimestamp();
+    const matRef = firestoreMod.doc(db, 'houses', houseId, 'materials', material.id);
+    try {
+      await firestoreMod.updateDoc(
+        matRef,
+        buildFirestoreMaterialPayload(material, houseId, uid, serverTs, false)
+      );
+    } catch {
+      await firestoreMod.setDoc(
+        matRef,
+        buildFirestoreMaterialPayload(material, houseId, uid, serverTs, true)
+      );
+    }
+  }
+
+  /**
+   * @param {{ houseId: string, uid: string, materialId: string }} params
+   * @returns {Promise<void>}
+   */
+  async deleteMaterial({ houseId, materialId }) {
+    const { db, firestoreMod } = await getFirebaseServices();
+    await firestoreMod.deleteDoc(firestoreMod.doc(db, 'houses', houseId, 'materials', materialId));
+  }
+
+  /**
+   * Uploads a validated `< 64 KB` `256x256` WebP surface swatch to Firebase Cloud Storage
+   * (`houses/{houseId}/swatches/{materialId}.webp`).
+   * @param {{ houseId: string, uid: string, materialId: string, webpBytes: Uint8Array }} params
+   * @returns {Promise<string>}
+   */
+  async uploadMaterialSwatch({ houseId, materialId, webpBytes }) {
+    if (!isValidWebpMagicBytes(webpBytes)) {
+      throw new Error('Swatch upload rejected: must be a valid RIFF/WEBP buffer under 64 KB.');
+    }
+    const storagePath = buildSwatchStoragePath(houseId, materialId);
+    if (!isValidSwatchStoragePath(storagePath, houseId)) {
+      throw new Error('Invalid swatch storage path.');
+    }
+    const { storage, storageMod } = await getFirebaseStorage();
+    const objRef = storageMod.ref(storage, storagePath);
+    await storageMod.uploadBytes(objRef, webpBytes, { contentType: 'image/webp' });
+    return storagePath;
+  }
+
+  /**
+   * Downloads and verifies a `< 64 KB` WebP surface swatch from Firebase Cloud Storage.
+   * Permitted for `Owner`, `Editor`, and `Viewer` roles.
+   * @param {{ houseId: string, uid: string, storagePath: string }} params
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async downloadMaterialSwatch({ houseId, storagePath }) {
+    if (!isValidSwatchStoragePath(storagePath, houseId)) {
+      return null;
+    }
+    const { storage, storageMod } = await getFirebaseStorage();
+    const blob = await storageMod.getBlob(storageMod.ref(storage, storagePath));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return isValidWebpMagicBytes(bytes) ? bytes : null;
+  }
+
+  /**
    * @param {{ houseId: string, uid: string, authorName: string, input: import('../state/houseStore.js').CreateCommentInput }} params
    * @returns {Promise<import('../domain/commentModel.js').CommentRecord>}
    */
@@ -1025,6 +1133,8 @@ export class FirestoreCloudHouseRepository {
  *   furniture?: Array<Record<string, unknown>>,
  *   floors?: Array<Partial<import('../domain/houseModel.js').FloorLevel>>,
  *   rooms?: Array<Record<string, unknown>>,
+ *   materials?: Array<Record<string, unknown>>,
+ *   swatches?: Record<string, Uint8Array>,
  *   comments?: Array<Record<string, unknown>>,
  *   invites?: Array<{ email: string, role: 'editor' | 'viewer', invitedByUid?: string }>,
  *   scans?: CloudSavedScanEntry[],
@@ -1037,6 +1147,7 @@ export class FirestoreCloudHouseRepository {
  * @property {Record<string, unknown> | null} roomDoc
  * @property {Map<string, Record<string, unknown>>} floors
  * @property {Map<string, Record<string, unknown>>} rooms
+ * @property {Map<string, Record<string, unknown>>} materials
  * @property {Map<string, Record<string, unknown>>} comments
  * @property {Map<string, import('../domain/householdModel.js').HouseInviteSummary>} invites
  * @property {CloudSavedScanEntry[]} scans
@@ -1098,10 +1209,60 @@ function buildSeededFloorsAndRooms(item) {
 }
 
 /**
+ * @param {NonNullable<InMemoryCloudRepoSeed['houses']>[number]} item
+ * @param {Map<string, Uint8Array>} swatchBlobsMap
+ * @returns {Map<string, Record<string, unknown>>}
+ */
+function seedMemoryMaterialsAndSwatches(item, swatchBlobsMap) {
+  /** @type {Map<string, Record<string, unknown>>} */
+  const materials = new Map();
+  for (const rawM of item.materials ?? []) {
+    const mId = typeof rawM.id === 'string' ? rawM.id : `mat-seed-${materials.size + 1}`;
+    const parsedM = parseFirestoreMaterialDoc(mId, rawM, item.houseId);
+    if (parsedM) {
+      materials.set(
+        mId,
+        buildFirestoreMaterialPayload(parsedM, item.houseId, item.ownerUid, Date.now(), true)
+      );
+    }
+  }
+  for (const [sPath, sBytes] of Object.entries(item.swatches ?? {})) {
+    if (isValidSwatchStoragePath(sPath, item.houseId) && isValidWebpMagicBytes(sBytes)) {
+      swatchBlobsMap.set(sPath, new Uint8Array(sBytes));
+    }
+  }
+  return materials;
+}
+
+/**
+ * @param {NonNullable<InMemoryCloudRepoSeed['houses']>[number]} item
+ * @returns {Map<string, import('../domain/householdModel.js').HouseInviteSummary>}
+ */
+function seedMemoryInvites(item) {
+  /** @type {Map<string, import('../domain/householdModel.js').HouseInviteSummary>} */
+  const invites = new Map();
+  for (const inv of item.invites ?? []) {
+    const norm = normalizeInviteEmail(inv.email);
+    if (norm) {
+      invites.set(norm, {
+        email: norm,
+        maskedEmail: maskEmailForDisplay(norm),
+        role: inv.role,
+        houseId: item.houseId,
+        houseName: sanitizeHouseName(item.name),
+        invitedByUid: inv.invitedByUid ?? item.ownerUid,
+      });
+    }
+  }
+  return invites;
+}
+
+/**
  * @param {InMemoryCloudRepoSeed['houses']} seedHouses
+ * @param {Map<string, Uint8Array>} swatchBlobsMap
  * @returns {Map<string, MemoryHouseRecord>}
  */
-function buildSeededMemoryHouses(seedHouses) {
+function buildSeededMemoryHouses(seedHouses, swatchBlobsMap) {
   /** @type {Map<string, MemoryHouseRecord>} */
   const housesMap = new Map();
   for (const item of seedHouses ?? []) {
@@ -1115,21 +1276,8 @@ function buildSeededMemoryHouses(seedHouses) {
         joinedAt: Date.now(),
       };
     }
-    /** @type {Map<string, import('../domain/householdModel.js').HouseInviteSummary>} */
-    const invites = new Map();
-    for (const inv of item.invites ?? []) {
-      const norm = normalizeInviteEmail(inv.email);
-      if (norm) {
-        invites.set(norm, {
-          email: norm,
-          maskedEmail: maskEmailForDisplay(norm),
-          role: inv.role,
-          houseId: item.houseId,
-          houseName: sanitizeHouseName(item.name),
-          invitedByUid: inv.invitedByUid ?? item.ownerUid,
-        });
-      }
-    }
+    const invites = seedMemoryInvites(item);
+    const materials = seedMemoryMaterialsAndSwatches(item, swatchBlobsMap);
     /** @type {Map<string, Record<string, unknown>>} */
     const comments = new Map();
     for (const rawC of item.comments ?? []) {
@@ -1151,6 +1299,7 @@ function buildSeededMemoryHouses(seedHouses) {
       roomDoc: initialRoomDoc,
       floors,
       rooms,
+      materials,
       comments,
       invites,
       scans: [...(item.scans ?? [])],
@@ -1161,14 +1310,16 @@ function buildSeededMemoryHouses(seedHouses) {
 
 /**
  * Emits a memory-house bundle snapshot to `ActiveHouseSubscriptionCallbacks`.
+ * @param {string} houseId
  * @param {MemoryHouseRecord | undefined} record
  * @param {ActiveHouseSubscriptionCallbacks} callbacks
  */
-function emitInMemoryHouseBundle(record, callbacks) {
+function emitInMemoryHouseBundle(houseId, record, callbacks) {
   if (!record) {
     callbacks.onRoomSnapshot(null);
     callbacks.onFloorsSnapshot?.([], false);
     callbacks.onRoomsV2Snapshot?.([], false);
+    callbacks.onMaterialsSnapshot?.([]);
     callbacks.onCommentsSnapshot?.([]);
     callbacks.onScansSnapshot([]);
     callbacks.onInvitesSnapshot([]);
@@ -1180,12 +1331,16 @@ function emitInMemoryHouseBundle(record, callbacks) {
   const parsedRooms = Array.from(record.rooms.entries())
     .map(([id, data]) => parseFirestoreRoomV2Doc(id, data))
     .filter((r) => r !== null);
+  const parsedMaterials = Array.from(record.materials.entries())
+    .map(([id, data]) => parseFirestoreMaterialDoc(id, data, houseId))
+    .filter((m) => m !== null);
   const parsedComments = Array.from(record.comments.entries())
     .map(([id, data]) => parseFirestoreCommentDoc(id, data))
     .filter((c) => c !== null);
 
   callbacks.onFloorsSnapshot?.(parsedFloors, false);
   callbacks.onRoomsV2Snapshot?.(parsedRooms, false);
+  callbacks.onMaterialsSnapshot?.(parsedMaterials);
   callbacks.onCommentsSnapshot?.(parsedComments);
 
   const primaryRoomDoc = record.rooms.get(DEFAULT_ROOM_ID) ?? record.roomDoc;
@@ -1200,8 +1355,13 @@ function emitInMemoryHouseBundle(record, callbacks) {
  * Never writes anything to `localStorage` or `sessionStorage`.
  * @param {InMemoryCloudRepoSeed} [seed={}]
  * @returns {CloudHouseRepository & {
+ *   uploadMaterialSwatch: NonNullable<CloudHouseRepository['uploadMaterialSwatch']>,
+ *   downloadMaterialSwatch: NonNullable<CloudHouseRepository['downloadMaterialSwatch']>,
+ *   upsertMaterial: NonNullable<CloudHouseRepository['upsertMaterial']>,
+ *   deleteMaterial: NonNullable<CloudHouseRepository['deleteMaterial']>,
  *   pushRemoteRoomUpdate: (houseId: string, roomConfig: import('../domain/roomConfig.js').RoomConfig, furnitureItems: ReadonlyArray<import('../domain/furnitureCatalog.js').FurnitureItem>, authorUid?: string) => void,
  *   inspectHouses: () => Map<string, MemoryHouseRecord>,
+ *   inspectSwatches: () => Map<string, Uint8Array>,
  * }}
  */
 export function createInMemoryCloudHouseRepository(seed = {}) {
@@ -1221,7 +1381,9 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
   let houseCounter = 1;
   let commentCounter = 1;
 
-  const housesMap = buildSeededMemoryHouses(seed.houses);
+  /** @type {Map<string, Uint8Array>} */
+  const swatchBlobsMap = new Map();
+  const housesMap = buildSeededMemoryHouses(seed.houses, swatchBlobsMap);
   /** @type {Map<string, { defaultHouseId: string | null }>} */
   const profilesMap = new Map();
   /** @type {Set<(user: CloudUserSession | null) => void>} */
@@ -1374,6 +1536,7 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
       roomConfig,
       furnitureItems,
       houseModel,
+      customMaterials = [],
     }) {
       const houseId = `house-mem-${houseCounter}`;
       houseCounter += 1;
@@ -1392,6 +1555,8 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
       const floors = new Map();
       /** @type {Map<string, Record<string, unknown>>} */
       const rooms = new Map();
+      /** @type {Map<string, Record<string, unknown>>} */
+      const materials = new Map();
 
       if (houseModel) {
         houseDoc.floorOrder = houseModel.floorOrder.slice(0, MAX_FLOORS_PER_HOUSE);
@@ -1401,6 +1566,9 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
         }
         for (const room of Object.values(houseModel.rooms)) {
           rooms.set(room.id, buildFirestoreRoomV2Payload(room, uid, now, true));
+        }
+        for (const mat of customMaterials.slice(0, MAX_HOUSE_MATERIALS)) {
+          materials.set(mat.id, buildFirestoreMaterialPayload(mat, houseId, uid, now, true));
         }
       } else {
         floors.set(DEFAULT_FLOOR_ID, floorDoc);
@@ -1412,6 +1580,7 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
         roomDoc: rooms.get(DEFAULT_ROOM_ID) ?? roomDoc,
         floors,
         rooms,
+        materials,
         comments: new Map(),
         invites: new Map(),
         scans: [],
@@ -1422,7 +1591,7 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
     },
 
     subscribeActiveHouseBundle(houseId, callbacks) {
-      const emit = () => emitInMemoryHouseBundle(housesMap.get(houseId), callbacks);
+      const emit = () => emitInMemoryHouseBundle(houseId, housesMap.get(houseId), callbacks);
       let set = activeBundleNotifiers.get(houseId);
       if (!set) {
         set = new Set();
@@ -1519,6 +1688,55 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
       }
       record.rooms.delete(roomId);
       notifyHouseBundle(houseId);
+    },
+
+    async upsertMaterial({ houseId, uid, material }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot modify materials.');
+      }
+      const existing = record.materials.get(material.id);
+      const now = Date.now();
+      const payload = buildFirestoreMaterialPayload(material, houseId, uid, now, !existing);
+      const merged = existing ? { ...existing, ...payload } : payload;
+      record.materials.set(material.id, merged);
+      notifyHouseBundle(houseId);
+    },
+
+    async deleteMaterial({ houseId, uid, materialId }) {
+      const { record, role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot delete materials.');
+      }
+      record.materials.delete(materialId);
+      const storagePath = buildSwatchStoragePath(houseId, materialId);
+      swatchBlobsMap.delete(storagePath);
+      notifyHouseBundle(houseId);
+    },
+
+    async uploadMaterialSwatch({ houseId, uid, materialId, webpBytes }) {
+      const { role } = requireMemberRole(houseId, uid);
+      if (!canEditHouseDesign(role)) {
+        throw new Error('Permission denied: Viewer role cannot upload material swatches.');
+      }
+      if (!isValidWebpMagicBytes(webpBytes)) {
+        throw new Error('Swatch upload rejected: must be a valid RIFF/WEBP buffer under 64 KB.');
+      }
+      const storagePath = buildSwatchStoragePath(houseId, materialId);
+      if (!isValidSwatchStoragePath(storagePath, houseId)) {
+        throw new Error('Invalid swatch storage path.');
+      }
+      swatchBlobsMap.set(storagePath, new Uint8Array(webpBytes));
+      return storagePath;
+    },
+
+    async downloadMaterialSwatch({ houseId, uid, storagePath }) {
+      requireMemberRole(houseId, uid);
+      if (!isValidSwatchStoragePath(storagePath, houseId)) {
+        return null;
+      }
+      const stored = swatchBlobsMap.get(storagePath);
+      return stored && isValidWebpMagicBytes(stored) ? new Uint8Array(stored) : null;
     },
 
     async createComment({ houseId, uid, authorName, input }) {
@@ -1678,6 +1896,10 @@ export function createInMemoryCloudHouseRepository(seed = {}) {
 
     inspectHouses() {
       return housesMap;
+    },
+
+    inspectSwatches() {
+      return swatchBlobsMap;
     },
   };
 }
@@ -1881,6 +2103,36 @@ export class CloudSyncController {
   /**
    * @param {string} houseId
    * @param {string} uid
+   * @param {import('../state/houseStore.js').HouseStore} houseStore
+   * @param {string} materialId
+   */
+  async #syncSingleMaterialToRepo(houseId, uid, houseStore, materialId) {
+    let mat = houseStore.getMaterialById(materialId);
+    if (!mat) {
+      return;
+    }
+    const localBytes = houseStore.getLocalSwatchBytes(materialId);
+    if (
+      localBytes &&
+      isValidWebpMagicBytes(localBytes) &&
+      this.repo.uploadMaterialSwatch &&
+      !isValidSwatchStoragePath(mat.swatchStoragePath, houseId)
+    ) {
+      const uploadedPath = await this.repo.uploadMaterialSwatch({
+        houseId,
+        uid,
+        materialId: mat.id,
+        webpBytes: localBytes,
+      });
+      houseStore.attachUploadedSwatchStoragePath(mat.id, uploadedPath);
+      mat = houseStore.getMaterialById(materialId) ?? { ...mat, swatchStoragePath: uploadedPath };
+    }
+    await this.repo.upsertMaterial?.({ houseId, uid, material: mat });
+  }
+
+  /**
+   * @param {string} houseId
+   * @param {string} uid
    * @param {import('../domain/houseModel.js').HouseModelV2} model
    */
   async #replaceAllFloorsAndRooms(houseId, uid, model) {
@@ -1896,6 +2148,11 @@ export class CloudSyncController {
     for (const room of Object.values(model.rooms)) {
       await this.repo.upsertRoomV2?.({ houseId, uid, room });
     }
+    if (this.houseStore) {
+      for (const mat of this.houseStore.getCustomMaterials()) {
+        await this.#syncSingleMaterialToRepo(houseId, uid, this.houseStore, mat.id);
+      }
+    }
   }
 
   /**
@@ -1906,6 +2163,14 @@ export class CloudSyncController {
    */
   async #applyStructureMutationToRepo(houseId, uid, houseStore, mutation) {
     const model = houseStore.toHouseModelV2();
+    if (mutation.kind === 'material_upsert') {
+      await this.#syncSingleMaterialToRepo(houseId, uid, houseStore, mutation.materialId);
+      return;
+    }
+    if (mutation.kind === 'material_delete') {
+      await this.repo.deleteMaterial?.({ houseId, uid, materialId: mutation.materialId });
+      return;
+    }
     if (mutation.kind === 'floor_upsert') {
       const floor = houseStore.getFloorById(mutation.floorId);
       if (floor) {
@@ -2122,8 +2387,20 @@ export class CloudSyncController {
         houseName: sanitizeHouseName(houseName),
         roomConfig: this.store.getRoomConfig(),
         furnitureItems: this.store.getFurnitureItems(),
-        ...(this.houseStore ? { houseModel: this.houseStore.toHouseModelV2() } : {}),
+        ...(this.houseStore
+          ? {
+              houseModel: this.houseStore.toHouseModelV2(),
+              customMaterials: this.houseStore.getCustomMaterials(),
+            }
+          : {}),
       });
+      if (this.houseStore && !this.store.isReadOnly()) {
+        for (const mat of this.houseStore.getCustomMaterials()) {
+          await this.#syncSingleMaterialToRepo(newHouseId, user.uid, this.houseStore, mat.id).catch(
+            () => {}
+          );
+        }
+      }
       this.preferredHouseId = newHouseId;
       return newHouseId;
     } catch {
@@ -2239,6 +2516,29 @@ export class CloudSyncController {
   }
 
   /**
+   * Downloads validated `< 64 KB` WebP swatch bytes from Cloud Storage for the active house.
+   * Permitted for `Owner`, `Editor`, and `Viewer` roles.
+   * @param {string} storagePath
+   * @returns {Promise<Uint8Array | null>}
+   */
+  async downloadSwatchBytes(storagePath) {
+    const user = this.state.user;
+    const house = this.state.activeHouse;
+    if (!user || !house || !this.repo.downloadMaterialSwatch) {
+      return null;
+    }
+    try {
+      return await this.repo.downloadMaterialSwatch({
+        houseId: house.houseId,
+        uid: user.uid,
+        storagePath,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Validates and converts a cloud-saved scan entry into a `RoomScanBundle`.
    * @param {string} scanId
    * @returns {import('../domain/roomScan.js').RoomScanBundle | null}
@@ -2345,8 +2645,23 @@ export class CloudSyncController {
           houseName: DEFAULT_HOUSE_NAME,
           roomConfig: this.store.getRoomConfig(),
           furnitureItems: this.store.getFurnitureItems(),
-          ...(this.houseStore ? { houseModel: this.houseStore.toHouseModelV2() } : {}),
+          ...(this.houseStore
+            ? {
+                houseModel: this.houseStore.toHouseModelV2(),
+                customMaterials: this.houseStore.getCustomMaterials(),
+              }
+            : {}),
         });
+        if (this.houseStore && !this.store.isReadOnly()) {
+          for (const mat of this.houseStore.getCustomMaterials()) {
+            await this.#syncSingleMaterialToRepo(
+              createdId,
+              user.uid,
+              this.houseStore,
+              mat.id
+            ).catch(() => {});
+          }
+        }
         this.preferredHouseId = createdId;
       } catch {
         this.updateState({
@@ -2498,6 +2813,9 @@ export class CloudSyncController {
       },
       onCommentsSnapshot: (comments) => {
         this.houseStore?.setCloudCommentsSnapshot(comments);
+      },
+      onMaterialsSnapshot: (materials) => {
+        this.houseStore?.setCloudMaterialsSnapshot(materials);
       },
       onRoomSnapshot: (roomSnap) => {
         const latestHouse = this.state.houses.find((h) => h.houseId === house.houseId) ?? house;

@@ -154,6 +154,37 @@ class MainActivity : ComponentActivity() {
           onSelectHintKind = viewModel::setActiveHintKind,
           onAddTapHint = viewModel::addTapHint,
           onUndoHint = viewModel::undoLastHint,
+          onCalibrateWhiteTrim = {
+            lifecycleScope.launch {
+              arSessionManager.captureWallSnapshot()
+                .onSuccess { capture -> viewModel.calibrateWhiteTrimFromJpeg(capture.frame.rgbJpegBytes) }
+                .onFailure { error ->
+                  Toast.makeText(
+                    this@MainActivity,
+                    error.message ?: "Unable to sample white trim.",
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                }
+            }
+          },
+          onClearWhiteTrim = viewModel::clearWhiteTrimCalibration,
+          onToggleSwatchBar = viewModel::toggleSwatchSamplerBar,
+          onSelectSwatchCategory = viewModel::setActiveSwatchCategory,
+          onCaptureSwatch = {
+            lifecycleScope.launch {
+              arSessionManager.captureWallSnapshot()
+                .onSuccess { capture -> viewModel.submitSwatchCapture(capture) }
+                .onFailure { error ->
+                  Toast.makeText(
+                    this@MainActivity,
+                    error.message ?: "Unable to capture surface swatch.",
+                    Toast.LENGTH_SHORT,
+                  ).show()
+                }
+            }
+          },
+          onToggleSwatchApproval = viewModel::toggleSwatchApproval,
+          onRemoveSwatch = viewModel::removeSwatch,
           onProceedToCapture = {
             viewModel.proceedToCapture()
             if (viewModel.uiState.value.currentStep == ScanStep.AR_CAPTURE && !hasCameraPermission()) {

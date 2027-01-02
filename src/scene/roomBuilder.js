@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { ClosetVisitor, FeatureId } from '../domain/enums.js';
+import { ClosetVisitor, FeatureId, WallId } from '../domain/enums.js';
 import { computeRoomDoorOpenAngles, formatDecimalFeet } from '../domain/geometryMath.js';
 import { computePolygonBounds, computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
 import { isNonRectangularPolygon } from '../state/houseStore.js';
 import { disposeObject3D } from './disposeUtils.js';
+import { normalizeExtrudedFloorUVs } from './materialProvider.js';
 import { addSwingArc, buildFloorGrid, createWallMaterial } from './roomHelpersBuilder.js';
 import {
   buildCeiling,
@@ -42,11 +43,13 @@ export class RoomBuilder {
    * @param {THREE.Group} roomGroup
    * @param {THREE.Group} helpersGroup
    * @param {import('./textureProvider.js').TextureProvider} textureProvider
+   * @param {import('./materialProvider.js').MaterialProvider | null} [materialProvider=null]
    */
-  constructor(roomGroup, helpersGroup, textureProvider) {
+  constructor(roomGroup, helpersGroup, textureProvider, materialProvider = null) {
     this.roomGroup = roomGroup;
     this.helpersGroup = helpersGroup;
     this.textureProvider = textureProvider;
+    this.materialProvider = materialProvider;
   }
 
   /**
@@ -87,20 +90,47 @@ export class RoomBuilder {
       metalness: 0.04,
       side: THREE.DoubleSide,
     });
-    const northWallMat = createWallMaterial(cfg.northWallColor, pineMat, false);
-    const southWallMat = createWallMaterial(cfg.southWallColor, pineMat, false);
-    const eastWallMat = createWallMaterial(cfg.eastWallColor, pineMat, true);
-    const westWallMat = createWallMaterial(cfg.westWallColor, pineMat, false);
+    const northWallMat = this.resolveRectWallMaterial(
+      polygonRoom,
+      WallId.NORTH,
+      cfg.northWallColor,
+      length,
+      ceilingH,
+      pineMat,
+      false
+    );
+    const southWallMat = this.resolveRectWallMaterial(
+      polygonRoom,
+      WallId.SOUTH,
+      cfg.southWallColor,
+      length,
+      kneeWallH,
+      pineMat,
+      false
+    );
+    const eastWallMat = this.resolveRectWallMaterial(
+      polygonRoom,
+      WallId.EAST,
+      cfg.eastWallColor,
+      width,
+      ceilingH,
+      pineMat,
+      true
+    );
+    const westWallMat = this.resolveRectWallMaterial(
+      polygonRoom,
+      WallId.WEST,
+      cfg.westWallColor,
+      width,
+      ceilingH,
+      pineMat,
+      false
+    );
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x7c441c, roughness: 0.65 });
     const whiteTrimMat = new THREE.MeshStandardMaterial({ color: 0xf3f4f6, roughness: 0.55 });
+    const rectFloorMat = this.resolveRectFloorMaterial(width, length, polygonRoom);
 
-    const floor = new THREE.Mesh(
-      new THREE.BoxGeometry(width, 2, length),
-      new THREE.MeshStandardMaterial({
-        map: this.textureProvider.getCarpetTexture(),
-        roughness: 0.95,
-      })
-    );
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(width, 2, length), rectFloorMat);
     floor.position.set(width / 2, -1, length / 2);
     floor.receiveShadow = true;
     this.roomGroup.add(floor);
@@ -288,11 +318,8 @@ export class RoomBuilder {
 
     const floorGeo = new THREE.ExtrudeGeometry(shape, { depth: 2, bevelEnabled: false });
     floorGeo.rotateX(Math.PI * 0.5);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: roomV2.floorFinish?.baseColorHex ?? '#c49a6c',
-      map: this.textureProvider.getCarpetTexture(),
-      roughness: roomV2.floorFinish?.roughness ?? 0.88,
-    });
+    normalizeExtrudedFloorUVs(floorGeo, bounds);
+    const floorMat = this.resolvePolygonFloorMaterial(roomV2, bounds);
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.receiveShadow = true;
     this.roomGroup.add(floorMesh);
@@ -323,7 +350,7 @@ export class RoomBuilder {
         continue;
       }
       const wallT = Math.max(2, seg.thicknessIn || 4);
-      const wallMat = createWallMaterial(seg.finishColor, pineMat, Boolean(seg.finishColor));
+      const wallMat = this.resolvePolygonSegmentWallMaterial(seg, geom.lengthIn, ceilingH, pineMat);
       const segGroup = new THREE.Group();
 
       const wallMesh = new THREE.Mesh(
@@ -413,9 +440,109 @@ export class RoomBuilder {
 
   /**
    * @private
+   * @param {import('../domain/houseModel.js').RoomModelV2 | null} roomV2
+   * @param {string} wallId
+   * @param {string} hexColor
+   * @param {number} spanU
+   * @param {number} spanV
+   * @param {THREE.MeshStandardMaterial} pineMat
+   * @param {boolean} defaultPainted
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  resolveRectWallMaterial(roomV2, wallId, hexColor, spanU, spanV, pineMat, defaultPainted) {
+    const seg = roomV2?.wallSegments?.find((s) => s.wallId === wallId);
+    const matId = seg?.materialId ?? seg?.materialRef ?? null;
+    if (this.materialProvider && matId) {
+      const pbr = this.materialProvider.createWallMaterial({
+        materialId: matId,
+        finishColor: hexColor || seg?.finishColor || '',
+        spanUIn: spanU,
+        spanVIn: spanV,
+        doubleSide: true,
+      });
+      if (pbr) {
+        return pbr;
+      }
+    }
+    return createWallMaterial(hexColor, pineMat, defaultPainted);
+  }
+
+  /**
+   * @private
+   * @param {number} width
+   * @param {number} length
+   * @param {import('../domain/houseModel.js').RoomModelV2 | null} roomV2
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  resolveRectFloorMaterial(width, length, roomV2) {
+    const finish = roomV2?.floorFinish;
+    const hasCustom = Boolean(finish?.materialId || finish?.materialRef || finish?.flooringKind);
+    if (this.materialProvider && hasCustom) {
+      return this.materialProvider.createFloorMaterial({
+        floorFinish: finish,
+        spanUIn: width,
+        spanVIn: length,
+      });
+    }
+    return new THREE.MeshStandardMaterial({
+      map: this.textureProvider.getCarpetTexture(),
+      roughness: 0.95,
+    });
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/houseModel.js').RoomModelV2} roomV2
+   * @param {{ width: number, length: number }} bounds
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  resolvePolygonFloorMaterial(roomV2, bounds) {
+    if (this.materialProvider) {
+      return this.materialProvider.createFloorMaterial({
+        floorFinish: roomV2.floorFinish,
+        spanUIn: Math.max(12, bounds.width),
+        spanVIn: Math.max(12, bounds.length),
+      });
+    }
+    return new THREE.MeshStandardMaterial({
+      color: roomV2.floorFinish?.baseColorHex ?? '#c49a6c',
+      map: this.textureProvider.getCarpetTexture(),
+      roughness: roomV2.floorFinish?.roughness ?? 0.88,
+    });
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/houseModel.js').WallSegmentModel} seg
+   * @param {number} spanUIn
+   * @param {number} ceilingH
+   * @param {THREE.MeshStandardMaterial} pineMat
+   * @returns {THREE.MeshStandardMaterial}
+   */
+  resolvePolygonSegmentWallMaterial(seg, spanUIn, ceilingH, pineMat) {
+    const segMatId = seg.materialId ?? seg.materialRef ?? null;
+    if (this.materialProvider && segMatId) {
+      const pbr = this.materialProvider.createWallMaterial({
+        materialId: segMatId,
+        finishColor: seg.finishColor,
+        spanUIn,
+        spanVIn: ceilingH,
+        doubleSide: true,
+      });
+      if (pbr) {
+        return pbr;
+      }
+    }
+    return createWallMaterial(seg.finishColor, pineMat, Boolean(seg.finishColor));
+  }
+
+  /**
+   * @private
    */
   clearGroups() {
-    const shared = this.textureProvider.getSharedTextures();
+    const shared = this.materialProvider
+      ? this.materialProvider.getSharedTextures()
+      : this.textureProvider.getSharedTextures();
     while (this.roomGroup.children.length > 0) {
       const child = this.roomGroup.children[0];
       disposeObject3D(child, shared);

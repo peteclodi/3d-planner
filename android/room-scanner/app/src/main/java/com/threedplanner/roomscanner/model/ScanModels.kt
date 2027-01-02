@@ -119,6 +119,44 @@ enum class HingeSide {
 }
 
 @Serializable
+enum class MaterialCategoryDto(val displayName: String, val wireValue: String) {
+  @SerialName("wall_paint")
+  WALL_PAINT("Wall Paint", "wall_paint"),
+
+  @SerialName("wood")
+  WOOD("Wood Floor/Trim", "wood"),
+
+  @SerialName("carpet")
+  CARPET("Carpet/Rug", "carpet"),
+
+  @SerialName("tile")
+  TILE("Tile", "tile"),
+
+  @SerialName("upholstery")
+  UPHOLSTERY("Upholstery", "upholstery"),
+
+  @SerialName("trim")
+  TRIM("Trim", "trim"),
+}
+
+@Serializable
+data class SampledMaterialSwatchDto(
+  val id: String,
+  val name: String,
+  val category: MaterialCategoryDto,
+  val targetWallId: WallId? = null,
+  val baseColorHex: String,
+  val secondaryColorHex: String? = null,
+  val roughness: Double,
+  val metalness: Double = 0.0,
+  val repeatWidthIn: Double,
+  val repeatHeightIn: Double,
+  val swatchStoragePath: String? = null,
+  val inlineWebpBase64: String? = null,
+  val confidence: Double,
+)
+
+@Serializable
 data class RoomDimsIn(
   val width: Double,
   val length: Double,
@@ -169,6 +207,10 @@ data class SolvedWall(
   val baseboard: SolvedBaseboard? = null,
   val features: List<SolvedFeature>,
   val warnings: List<String>? = null,
+  val sampledWallColorHex: String? = null,
+  val sampledTrimColorHex: String? = null,
+  val estimatedRoughness: Double? = null,
+  val colorConfidence: Double? = null,
 )
 
 @Serializable
@@ -185,6 +227,7 @@ data class SolvedWallResponseDto(
   val perimeterVerticesIn: List<PerimeterVertexInDto>? = null,
   val loopClosureErrorIn: Double? = null,
   val tapeCalibrated: Boolean? = null,
+  val sampledMaterials: List<SampledMaterialSwatchDto>? = null,
 )
 
 @Serializable
@@ -199,6 +242,7 @@ data class RoomScanBundle(
   val perimeterVerticesIn: List<PerimeterVertexInDto>? = null,
   val loopClosureErrorIn: Double? = null,
   val tapeCalibrated: Boolean? = null,
+  val sampledMaterials: List<SampledMaterialSwatchDto>? = null,
 )
 
 @Serializable
@@ -253,6 +297,27 @@ data class WallSolveMetadata(
   val perimeterVerticesIn: List<PerimeterVertexInDto>? = null,
   val loopClosureErrorIn: Double? = null,
   val tapeCalibrated: Boolean? = null,
+  val ambientColorCorrectionRgba: List<Double>? = null,
+  val whiteBalanceReferenceRgb: List<Int>? = null,
+  val sampleWallSwatch: Boolean? = null,
+)
+
+@Serializable
+data class SwatchSampleMetadata(
+  val category: MaterialCategoryDto,
+  val label: String? = null,
+  val patchBoxNormalized: List<Double>? = null,
+  val patchSpanWidthIn: Double? = 8.0,
+  val patchSpanHeightIn: Double? = 8.0,
+  val ambientColorCorrectionRgba: List<Double>? = null,
+  val whiteBalanceReferenceRgb: List<Int>? = null,
+)
+
+@Serializable
+data class SwatchSampleResponseDto(
+  val swatch: SampledMaterialSwatchDto,
+  val illuminantKelvinEstimate: Double = 6500.0,
+  val webpByteLen: Int = 0,
 )
 
 @Serializable

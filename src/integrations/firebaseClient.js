@@ -33,8 +33,17 @@ const FIREBASE_APP_NAME = 'three-d-planner-cloud';
  * @property {typeof import('firebase/app')} appMod
  */
 
+/**
+ * @typedef {Object} FirebaseStorageBundle
+ * @property {import('firebase/storage').FirebaseStorage} storage
+ * @property {typeof import('firebase/storage')} storageMod
+ */
+
 /** @type {Promise<FirebaseServicesBundle> | null} */
 let servicesPromise = null;
+
+/** @type {Promise<FirebaseStorageBundle> | null} */
+let storagePromise = null;
 
 /**
  * Lazily imports and initializes Firebase App, IndexedDB-only Auth, and Offline-Persistent Firestore.
@@ -95,6 +104,31 @@ export function getFirebaseServices() {
 }
 
 /**
+ * Lazily imports and initializes Firebase Cloud Storage on top of `getFirebaseServices()`.
+ * Used strictly for `<= 64 KB` `256x256` WebP surface swatches (`houses/{houseId}/swatches/{id}.webp`).
+ * @returns {Promise<FirebaseStorageBundle>}
+ */
+export function getFirebaseStorage() {
+  if (storagePromise) {
+    return storagePromise;
+  }
+
+  storagePromise = (async () => {
+    const [{ app }, storageMod] = await Promise.all([
+      getFirebaseServices(),
+      import('firebase/storage'),
+    ]);
+    const storage = storageMod.getStorage(app);
+    return { storage, storageMod };
+  })().catch((err) => {
+    storagePromise = null;
+    throw err;
+  });
+
+  return storagePromise;
+}
+
+/**
  * Signs out of Firebase Auth, terminates Firestore, clears local IndexedDB cache,
  * and disposes the named Firebase app instance.
  * @returns {Promise<void>}
@@ -102,6 +136,7 @@ export function getFirebaseServices() {
 export async function purgeFirebaseSession() {
   const activePromise = servicesPromise;
   servicesPromise = null;
+  storagePromise = null;
   if (!activePromise) {
     return;
   }

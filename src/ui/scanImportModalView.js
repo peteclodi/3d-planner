@@ -3,7 +3,13 @@ import {
   createScanHandoffContext,
   savePendingScanHandoff,
 } from '../domain/androidHandoffModel.js';
-import { ScanSourceMode, StatusTone, StoreEvent, WallId } from '../domain/enums.js';
+import {
+  MaterialCategory,
+  ScanSourceMode,
+  StatusTone,
+  StoreEvent,
+  WallId,
+} from '../domain/enums.js';
 import { clamp, formatDecimalFeet } from '../domain/geometryMath.js';
 import { computePolygonBounds, computeWallSegmentGeometry } from '../domain/roomPolygonMath.js';
 import { buildRoomPatchFromScan } from '../domain/roomScan.js';
@@ -12,6 +18,7 @@ import {
   readScanFromFile,
   RoomScanImportError,
 } from '../integrations/roomScanImportClient.js';
+import { renderMaterialPreviewToCanvas } from '../scene/materialProvider.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
 import { handleFocusTrapKeydown } from './focusTrap.js';
 
@@ -21,12 +28,34 @@ const HIGH_CLOSURE_DRIFT_MAX_IN = 2.0;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const INDEXED_WALL_PATTERN = /^wall-(\d+)$/;
 
+/**
+ * Checks whether a `RoomScanBundle` contains any sampled wall/trim colors or surface swatches.
+ * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+ * @returns {boolean}
+ */
+function hasScanSampledPalette(bundle) {
+  return (
+    bundle.walls.some((w) => Boolean(w.sampledWallColorHex || w.sampledTrimColorHex)) ||
+    (bundle.sampledMaterials?.length ?? 0) > 0
+  );
+}
+
 /** @type {Readonly<Record<string, string>>} */
 const WALL_LABELS = Object.freeze({
   [WallId.NORTH]: 'North Wall',
   [WallId.SOUTH]: 'South Knee Wall',
   [WallId.WEST]: 'West Wall',
   [WallId.EAST]: 'East Wall',
+});
+
+/** @type {Readonly<Record<string, string>>} */
+const SCAN_MATERIAL_CATEGORY_LABELS = Object.freeze({
+  [MaterialCategory.WALL_PAINT]: 'Wall Paint',
+  [MaterialCategory.WOOD]: 'Wood',
+  [MaterialCategory.CARPET]: 'Carpet',
+  [MaterialCategory.TILE]: 'Tile',
+  [MaterialCategory.UPHOLSTERY]: 'Upholstery',
+  [MaterialCategory.TRIM]: 'Trim',
 });
 
 /**
@@ -165,6 +194,10 @@ function cloneScanBundle(bundle) {
       features: wall.features.map((feat) => ({ ...feat })),
       warnings: [...wall.warnings],
     })),
+    sampledMaterials: (bundle.sampledMaterials ?? []).map((mat) => ({
+      ...mat,
+      provenance: mat.provenance ? { ...mat.provenance } : null,
+    })),
   };
 }
 
@@ -203,13 +236,22 @@ export class ScanImportModalView {
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
    * @param {import('../state/houseStore.js').HouseStore} [options.houseStore]
    * @param {import('../scene/scanGhostOverlay.js').ScanGhostOverlay} options.ghostOverlay
+   * @param {import('../scene/materialProvider.js').MaterialProvider | null} [options.materialProvider]
    * @param {import('../integrations/cloudHouseRepository.js').CloudSyncController} [options.cloudSync]
    * @param {import('../integrations/roomScanImportClient.js').FetchScanOptions} [options.clientOptions]
    */
-  constructor({ store, houseStore, ghostOverlay, cloudSync, clientOptions = {} }) {
+  constructor({
+    store,
+    houseStore,
+    ghostOverlay,
+    materialProvider = null,
+    cloudSync,
+    clientOptions = {},
+  }) {
     this.store = store;
     this.houseStore = houseStore ?? null;
     this.ghostOverlay = ghostOverlay;
+    this.materialProvider = materialProvider;
     this.cloudSync = cloudSync ?? null;
     this.clientOptions = clientOptions;
 
@@ -254,6 +296,8 @@ export class ScanImportModalView {
     this.previewActive = false;
     /** @type {boolean} */
     this.includePerimeter = true;
+    /** @type {boolean} */
+    this.includeMaterials = true;
     /** @type {string} */
     this.activeTab = 'code';
     /** @type {import('../domain/roomScan.js').RoomScanBundle | null} */
@@ -818,6 +862,7 @@ export class ScanImportModalView {
   loadBundle(bundle, statusMessage) {
     this.draftBundle = cloneScanBundle(bundle);
     this.includePerimeter = true;
+    this.includeMaterials = true;
     const firstWall = this.draftBundle.walls[0];
     this.activeWallId = firstWall ? firstWall.segmentWallId || firstWall.wallId : null;
     this.selectedFeatureIds = new Set();
@@ -870,13 +915,12 @@ export class ScanImportModalView {
     }
 
     const bundle = this.draftBundle;
-    const hasPolygon =
-      Array.isArray(bundle.perimeterVerticesIn) && bundle.perimeterVerticesIn.length >= 3;
-    const activeWall =
-      bundle.walls.find((w) => (w.segmentWallId || w.wallId) === this.activeWallId) ??
-      bundle.walls[0] ??
-      null;
-    if (!activeWall && !hasPolygon) {
+    const hasPolygon = Boolean(
+      bundle.perimeterVerticesIn && bundle.perimeterVerticesIn.length >= 3
+    );
+    const hasPalette = hasScanSampledPalette(bundle);
+    const activeWall = this.resolveActiveReviewWall(bundle.walls);
+    if (!activeWall && !hasPolygon && !hasPalette) {
       this.reviewEl.hidden = true;
       return;
     }
@@ -886,6 +930,9 @@ export class ScanImportModalView {
     if (hasPolygon) {
       this.reviewEl.appendChild(this.buildPolygonPerimeterCard(bundle));
     }
+    if (hasPalette) {
+      this.reviewEl.appendChild(this.buildSampledMaterialsCard(bundle));
+    }
     if (bundle.walls.length > 1 && this.activeWallId) {
       this.reviewEl.appendChild(this.buildWallSelector(bundle.walls, this.activeWallId));
     }
@@ -894,6 +941,215 @@ export class ScanImportModalView {
       this.reviewEl.appendChild(this.buildFeatureList(activeWall));
     }
     this.reviewEl.hidden = false;
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/roomScan.js').SolvedWallScan[]} walls
+   * @returns {import('../domain/roomScan.js').SolvedWallScan | null}
+   */
+  resolveActiveReviewWall(walls) {
+    return (
+      walls.find((w) => (w.segmentWallId || w.wallId) === this.activeWallId) ?? walls[0] ?? null
+    );
+  }
+
+  /**
+   * Builds the Sampled Colors & Surface Swatches card when a scan includes de-lit wall colors
+   * or `<= 64 KB` `256x256` WebP material swatches (zero `innerHTML`).
+   * @private
+   * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+   * @returns {HTMLElement}
+   */
+  buildSampledMaterialsCard(bundle) {
+    const materialsCheckbox = /** @type {HTMLInputElement} */ (
+      createElement('input', {
+        attrs: { type: 'checkbox', id: 'scan-include-materials' },
+      })
+    );
+    materialsCheckbox.checked = this.includeMaterials;
+    const onMaterialsToggle = () => {
+      this.includeMaterials = materialsCheckbox.checked;
+    };
+    materialsCheckbox.addEventListener('change', onMaterialsToggle);
+    this.reviewCleanups.push(() =>
+      materialsCheckbox.removeEventListener('change', onMaterialsToggle)
+    );
+
+    const wallsWithColors = bundle.walls.filter((w) =>
+      Boolean(w.sampledWallColorHex || w.sampledTrimColorHex)
+    );
+    const sampledMaterials = bundle.sampledMaterials ?? [];
+
+    /** @type {Node[]} */
+    const cardChildren = [
+      createElement('div', { className: 'scan-wall-header' }, [
+        createElement('h3', {
+          className: 'scan-wall-heading',
+          textContent: 'Sampled Colors & Surface Swatches',
+        }),
+        createElement('span', {
+          className: 'share-role-pill',
+          textContent: `${wallsWithColors.length + sampledMaterials.length} sampled`,
+        }),
+      ]),
+      createElement(
+        'label',
+        { className: 'toggle-row scan-perimeter-toggle', attrs: { for: 'scan-include-materials' } },
+        [
+          createElement('span', { textContent: 'Apply sampled colors & material swatches' }),
+          materialsCheckbox,
+        ]
+      ),
+    ];
+
+    if (wallsWithColors.length > 0) {
+      const colorsWrap = createElement('div', {
+        className: 'scan-feature-list',
+        attrs: { id: 'scan-sampled-wall-colors' },
+      });
+      for (const wall of wallsWithColors) {
+        colorsWrap.appendChild(this.buildSampledWallColorRow(wall));
+      }
+      cardChildren.push(colorsWrap);
+    }
+
+    if (sampledMaterials.length > 0) {
+      const swatchesList = createElement('div', {
+        className: 'scan-feature-list',
+        attrs: {
+          id: 'scan-sampled-swatches-list',
+          role: 'list',
+          'aria-label': 'Sampled surface material swatches',
+        },
+      });
+      for (const mat of sampledMaterials) {
+        swatchesList.appendChild(this.buildSampledSwatchRow(mat));
+      }
+      cardChildren.push(swatchesList);
+    }
+
+    return createElement(
+      'div',
+      {
+        className: 'glass-light scan-meta-card scan-polygon-card',
+        attrs: { id: 'scan-materials-card' },
+      },
+      cardChildren
+    );
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/roomScan.js').SolvedWallScan} wall
+   * @returns {HTMLElement}
+   */
+  buildSampledWallColorRow(wall) {
+    const wallKey = wall.segmentWallId || wall.wallId;
+    /** @type {Node[]} */
+    const chipGroupChildren = [createElement('span', { textContent: getWallLabel(wallKey) })];
+    if (wall.sampledWallColorHex) {
+      const dot = createElement('span', {
+        className: 'scan-color-swatch-dot',
+        attrs: { 'aria-hidden': 'true' },
+      });
+      dot.style.backgroundColor = wall.sampledWallColorHex;
+      chipGroupChildren.push(dot, createElement('span', { textContent: wall.sampledWallColorHex }));
+    }
+    if (wall.sampledTrimColorHex) {
+      const trimDot = createElement('span', {
+        className: 'scan-color-swatch-dot',
+        attrs: { 'aria-hidden': 'true' },
+      });
+      trimDot.style.backgroundColor = wall.sampledTrimColorHex;
+      chipGroupChildren.push(
+        trimDot,
+        createElement('span', { textContent: `Trim ${wall.sampledTrimColorHex}` })
+      );
+    }
+
+    /** @type {Node[]} */
+    const rightBadges = [];
+    if (wall.estimatedRoughness !== null) {
+      rightBadges.push(
+        createElement('span', {
+          className: 'scan-wall-metrics',
+          textContent: `Roughness ${wall.estimatedRoughness}`,
+        })
+      );
+    }
+    if (wall.colorConfidence !== null) {
+      const badge = formatConfidenceBadge(wall.colorConfidence);
+      rightBadges.push(
+        createElement('span', { className: badge.className, textContent: badge.label })
+      );
+    }
+
+    return createElement('div', { className: 'glass-light scan-color-chip-row' }, [
+      createElement('div', { className: 'scan-color-chip-group' }, chipGroupChildren),
+      createElement('div', { className: 'account-badges' }, rightBadges),
+    ]);
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/roomScan.js').SampledScanMaterial} mat
+   * @returns {HTMLElement}
+   */
+  buildSampledSwatchRow(mat) {
+    const canvas = /** @type {HTMLCanvasElement} */ (
+      createElement('canvas', {
+        className: 'scan-swatch-canvas',
+        attrs: { width: '48', height: '48', 'aria-hidden': 'true' },
+      })
+    );
+    renderMaterialPreviewToCanvas(canvas, mat, {
+      inlineWebpBase64: mat.inlineWebpBase64,
+    });
+
+    const catLabel = SCAN_MATERIAL_CATEGORY_LABELS[mat.category] ?? mat.category;
+    const targetText =
+      mat.targetWallId === 'floor'
+        ? 'Floor'
+        : mat.targetWallId
+          ? getWallLabel(mat.targetWallId)
+          : 'Surface';
+
+    /** @type {Node[]} */
+    const headerBadges = [
+      createElement('span', { className: 'material-card-name', textContent: mat.name }),
+      createElement('span', { className: 'share-role-pill', textContent: catLabel }),
+      createElement('span', { className: 'share-role-pill', textContent: targetText }),
+    ];
+    if (mat.inlineWebpBase64 || mat.swatchStoragePath) {
+      headerBadges.push(
+        createElement('span', {
+          className: 'scan-confidence-badge scan-confidence-high',
+          textContent: '256×256 WebP',
+        })
+      );
+    }
+
+    return createElement(
+      'div',
+      {
+        className: 'glass-light scan-swatch-row',
+        attrs: {
+          role: 'listitem',
+          'data-sampled-material-id': mat.id,
+        },
+      },
+      [
+        canvas,
+        createElement('div', { className: 'material-card-info' }, [
+          createElement('div', { className: 'material-card-header' }, headerBadges),
+          createElement('span', {
+            className: 'material-card-specs',
+            textContent: `${mat.baseColorHex} · Roughness ${mat.roughness} · Repeat ${mat.repeatWidthIn}" × ${mat.repeatHeightIn}"`,
+          }),
+        ]),
+      ]
+    );
   }
 
   /**
@@ -1313,35 +1569,70 @@ export class ScanImportModalView {
     if (!this.draftBundle || this.store.isReadOnly()) {
       return;
     }
+    const bundle = this.draftBundle;
     const selectedCount = this.selectedFeatureIds.size;
     const polyCount =
-      this.includePerimeter && this.draftBundle.perimeterVerticesIn
-        ? this.draftBundle.perimeterVerticesIn.length
-        : 0;
+      this.includePerimeter && bundle.perimeterVerticesIn ? bundle.perimeterVerticesIn.length : 0;
+    const swatchCount = this.includeMaterials ? (bundle.sampledMaterials?.length ?? 0) : 0;
     this.setPreviewActive(false);
+    this.preloadSampledWebpSwatches(bundle);
 
     if (this.houseStore) {
       this.houseStore.applyScanBundle(
-        this.draftBundle,
+        bundle,
         this.selectedFeatureIds,
-        this.includePerimeter
+        this.includePerimeter,
+        this.includeMaterials
       );
     } else {
       const patch = buildRoomPatchFromScan(
-        this.draftBundle,
+        bundle,
         this.store.getRoomConfig(),
         this.selectedFeatureIds,
-        this.includePerimeter
+        this.includePerimeter,
+        this.includeMaterials
       );
       this.store.applyRoomConfigPatch(patch);
     }
 
-    const shapeNote = polyCount >= 3 ? `${polyCount}-corner polygon, ` : '';
     this.store.setStatusMessage(
-      `Applied room scan (${shapeNote}${selectedCount} feature${selectedCount === 1 ? '' : 's'}).`,
+      this.formatApplyStatusToast(polyCount, selectedCount, swatchCount),
       StatusTone.INFO
     );
     this.close();
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/roomScan.js').RoomScanBundle} bundle
+   */
+  preloadSampledWebpSwatches(bundle) {
+    if (!this.includeMaterials || !this.materialProvider) {
+      return;
+    }
+    for (const mat of bundle.sampledMaterials ?? []) {
+      if (mat.inlineWebpBase64) {
+        void this.materialProvider.preloadSwatchBytes(
+          mat.id,
+          mat.inlineWebpBase64,
+          mat.baseColorHex
+        );
+      }
+    }
+  }
+
+  /**
+   * @private
+   * @param {number} polyCount
+   * @param {number} selectedCount
+   * @param {number} swatchCount
+   * @returns {string}
+   */
+  formatApplyStatusToast(polyCount, selectedCount, swatchCount) {
+    const shapeNote = polyCount >= 3 ? `${polyCount}-corner polygon, ` : '';
+    const swatchNote =
+      swatchCount > 0 ? `, ${swatchCount} swatch${swatchCount === 1 ? '' : 'es'}` : '';
+    return `Applied room scan (${shapeNote}${selectedCount} feature${selectedCount === 1 ? '' : 's'}${swatchNote}).`;
   }
 
   /**

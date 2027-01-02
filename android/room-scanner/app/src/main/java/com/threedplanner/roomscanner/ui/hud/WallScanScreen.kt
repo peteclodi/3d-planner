@@ -45,10 +45,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -109,8 +111,10 @@ import com.threedplanner.roomscanner.data.AppUpdateState
 import com.threedplanner.roomscanner.data.AppUpdateStatus
 import com.threedplanner.roomscanner.data.FloorPreset
 import com.threedplanner.roomscanner.data.RoomTypePreset
+import com.threedplanner.roomscanner.model.MaterialCategoryDto
 import com.threedplanner.roomscanner.model.RoomPerimeterLimits
 import com.threedplanner.roomscanner.model.RoughFeatureHintDto
+import com.threedplanner.roomscanner.model.SampledMaterialSwatchDto
 import com.threedplanner.roomscanner.model.ScanFeatureKind
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.WallId
@@ -131,6 +135,14 @@ private val HINT_KINDS = listOf(
   ScanFeatureKind.GLASS_BLOCK_WINDOW,
   ScanFeatureKind.BOOKCASE,
   ScanFeatureKind.RADIATOR,
+)
+
+private val SWATCH_CATEGORIES = listOf(
+  MaterialCategoryDto.WALL_PAINT,
+  MaterialCategoryDto.WOOD,
+  MaterialCategoryDto.CARPET,
+  MaterialCategoryDto.TILE,
+  MaterialCategoryDto.UPHOLSTERY,
 )
 
 @Composable
@@ -163,6 +175,13 @@ fun WallScanScreen(
   onSelectHintKind: (ScanFeatureKind) -> Unit,
   onAddTapHint: (Double, Double) -> Unit,
   onUndoHint: () -> Unit,
+  onCalibrateWhiteTrim: () -> Unit,
+  onClearWhiteTrim: () -> Unit,
+  onToggleSwatchBar: () -> Unit,
+  onSelectSwatchCategory: (MaterialCategoryDto) -> Unit,
+  onCaptureSwatch: () -> Unit,
+  onToggleSwatchApproval: (String) -> Unit,
+  onRemoveSwatch: (String) -> Unit,
   onProceedToCapture: () -> Unit,
   onGoToStep: (ScanStep) -> Unit,
   onTriggerCapture: () -> Unit,
@@ -191,6 +210,15 @@ fun WallScanScreen(
   onDismissError: () -> Unit,
 ) {
   val haptic = LocalHapticFeedback.current
+  val materialCallbacks = MaterialSwatchCallbacks(
+    onCalibrateWhiteTrim = onCalibrateWhiteTrim,
+    onClearWhiteTrim = onClearWhiteTrim,
+    onToggleSwatchBar = onToggleSwatchBar,
+    onSelectCategory = onSelectSwatchCategory,
+    onCaptureSwatch = onCaptureSwatch,
+    onToggleApproval = onToggleSwatchApproval,
+    onRemoveSwatch = onRemoveSwatch,
+  )
   val targetCallbacks = HouseTargetCallbacks(
     onSelectFloor = onSelectFloor,
     onSelectRoom = onSelectRoom,
@@ -247,6 +275,7 @@ fun WallScanScreen(
       onSelectHintKind = onSelectHintKind,
       onAddTapHint = onAddTapHint,
       onUndoHint = onUndoHint,
+      materialCallbacks = materialCallbacks,
       onSetForcePhotoOnly = onSetForcePhotoOnly,
       onTriggerCapture = onTriggerCapture,
       onDismissError = onDismissError,
@@ -327,6 +356,7 @@ fun WallScanScreen(
 
           ScanStep.AR_VERIFY -> ArVerifyStep(
             state = state,
+            materialCallbacks = materialCallbacks,
             onAcceptAndNext = { onAcceptWall(false) },
             onAcceptAndHandoff = { onAcceptWall(true) },
             onRescan = onRescanWall,
@@ -341,6 +371,7 @@ fun WallScanScreen(
             onSelectHouse = onSelectHouse,
             onCreateMyHouse = onCreateMyHouse,
             targetCallbacks = targetCallbacks,
+            materialCallbacks = materialCallbacks,
             onUploadScanToCloudHouse = onUploadScanToCloudHouse,
             onCopyHandoffCode = onCopyHandoffCode,
             onShareJson = onShareJson,
@@ -910,6 +941,7 @@ private fun ArCaptureStep(
   onSelectHintKind: (ScanFeatureKind) -> Unit,
   onAddTapHint: (Double, Double) -> Unit,
   onUndoHint: () -> Unit,
+  materialCallbacks: MaterialSwatchCallbacks,
   onSetForcePhotoOnly: (Boolean) -> Unit,
   onTriggerCapture: () -> Unit,
   onDismissError: () -> Unit,
@@ -1202,6 +1234,111 @@ private fun ArCaptureStep(
           },
           rawDepthActive = state.isDepthRequiredForCapture,
         )
+
+        // Expandable surface material swatch sampler bar (>= 48.dp touch targets)
+        if (state.showSwatchSamplerBar) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              SWATCH_CATEGORIES.forEach { cat ->
+                FilterChip(
+                  selected = state.activeSwatchCategory == cat,
+                  onClick = { materialCallbacks.onSelectCategory(cat) },
+                  label = { Text(cat.displayName, style = MaterialTheme.typography.labelMedium) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              val latest = state.collectedSwatches.lastOrNull()
+              if (latest != null) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  HexSwatchDot(hex = latest.baseColorHex)
+                  Text(
+                    text = "${latest.name} • ${latest.baseColorHex} • R=${String.format(Locale.US, "%.2f", latest.roughness)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ScannerPalette.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              } else {
+                Text(
+                  text = "Aim center reticle at surface patch (~8\"×8\")",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = ScannerPalette.TextSecondary,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+              OutlinedButton(
+                onClick = materialCallbacks.onCaptureSwatch,
+                enabled = !state.isSamplingSwatch && state.hasCameraPermission,
+                modifier = Modifier.heightIn(min = 48.dp),
+              ) {
+                Text(if (state.isSamplingSwatch) "Sampling…" else "Capture Swatch")
+              }
+            }
+          }
+        }
+
+        // Photometric White-Trim WB + Sample Swatch quick chip strip (>= 48.dp targets)
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          val wb = state.whiteBalanceReferenceRgb
+          FilterChip(
+            selected = wb != null,
+            onClick = {
+              if (wb != null) {
+                materialCallbacks.onClearWhiteTrim()
+              } else {
+                materialCallbacks.onCalibrateWhiteTrim()
+              }
+            },
+            label = {
+              Text(
+                text = if (wb != null) "White Trim WB ✓ (Reset)" else "White Trim WB",
+                style = MaterialTheme.typography.labelMedium,
+              )
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+          )
+          FilterChip(
+            selected = state.showSwatchSamplerBar,
+            onClick = materialCallbacks.onToggleSwatchBar,
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Filled.Palette,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+            },
+            label = {
+              Text(
+                text = if (state.collectedSwatches.isEmpty()) {
+                  "Sample Swatch"
+                } else {
+                  "Swatches (${state.collectedSwatches.size})"
+                },
+                style = MaterialTheme.typography.labelMedium,
+              )
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+          )
+        }
 
         // Expandable feature-hint kind chips ONLY shown while hint mode is explicitly armed
         if (state.isHintModeArmed) {
@@ -1520,6 +1657,7 @@ private fun HudBadge(text: String, color: Color) {
 @Composable
 private fun ArVerifyStep(
   state: WallScanUiState,
+  materialCallbacks: MaterialSwatchCallbacks,
   onAcceptAndNext: () -> Unit,
   onAcceptAndHandoff: () -> Unit,
   onRescan: () -> Unit,
@@ -1603,6 +1741,50 @@ private fun ArVerifyStep(
           )
         }
       }
+    }
+
+    if (wall.sampledWallColorHex != null || wall.sampledTrimColorHex != null) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = ScannerPalette.Surface),
+        border = BorderStroke(1.dp, ScannerPalette.Cyan.copy(alpha = 0.5f)),
+      ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Sampled Wall & Trim Palette (De-Lit Oklab)",
+            style = MaterialTheme.typography.titleMedium,
+            color = ScannerPalette.TextPrimary,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            wall.sampledWallColorHex?.let { hex ->
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HexSwatchDot(hex = hex)
+                Text("Wall $hex", style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace))
+              }
+            }
+            wall.sampledTrimColorHex?.let { hex ->
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HexSwatchDot(hex = hex)
+                Text("Trim $hex", style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace))
+              }
+            }
+            wall.estimatedRoughness?.let { rough ->
+              Text(
+                text = String.format(Locale.US, "Roughness %.2f", rough),
+                style = MaterialTheme.typography.labelMedium,
+                color = ScannerPalette.TextSecondary,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    if (state.collectedSwatches.isNotEmpty()) {
+      CollectedMaterialSwatchesCard(
+        swatches = state.collectedSwatches,
+        approvedIds = state.approvedSwatchIds,
+        callbacks = materialCallbacks,
+      )
     }
 
     if (!wall.warnings.isNullOrEmpty()) {
@@ -1780,6 +1962,7 @@ private fun HandoffShareStep(
   onSelectHouse: (String) -> Unit,
   onCreateMyHouse: () -> Unit,
   targetCallbacks: HouseTargetCallbacks,
+  materialCallbacks: MaterialSwatchCallbacks,
   onUploadScanToCloudHouse: () -> Unit,
   onCopyHandoffCode: (String) -> Unit,
   onShareJson: () -> Unit,
@@ -1815,6 +1998,14 @@ private fun HandoffShareStep(
         text = "Target room: ${linked.displayRoomName} (${linked.returnOrigin})",
         style = MaterialTheme.typography.labelMedium,
         color = ScannerPalette.Cyan,
+      )
+    }
+
+    if (state.collectedSwatches.isNotEmpty()) {
+      CollectedMaterialSwatchesCard(
+        swatches = state.collectedSwatches,
+        approvedIds = state.approvedSwatchIds,
+        callbacks = materialCallbacks,
       )
     }
 
@@ -2226,6 +2417,99 @@ private fun GoogleAccountAndHouseCard(
               Spacer(modifier = Modifier.width(6.dp))
             }
             Text("+ Create My House")
+          }
+        }
+      }
+    }
+  }
+}
+
+private data class MaterialSwatchCallbacks(
+  val onCalibrateWhiteTrim: () -> Unit,
+  val onClearWhiteTrim: () -> Unit,
+  val onToggleSwatchBar: () -> Unit,
+  val onSelectCategory: (MaterialCategoryDto) -> Unit,
+  val onCaptureSwatch: () -> Unit,
+  val onToggleApproval: (String) -> Unit,
+  val onRemoveSwatch: (String) -> Unit,
+)
+
+@Composable
+private fun HexSwatchDot(hex: String) {
+  val parsedColor = remember(hex) {
+    runCatching {
+      val clean = hex.trim().removePrefix("#")
+      if (clean.length == 6) Color(0xFF000000 or clean.toLong(16)) else ScannerPalette.Cyan
+    }.getOrDefault(ScannerPalette.Cyan)
+  }
+  Box(
+    modifier = Modifier
+      .size(22.dp)
+      .clip(CircleShape)
+      .background(parsedColor)
+      .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+  )
+}
+
+@Composable
+private fun CollectedMaterialSwatchesCard(
+  swatches: List<SampledMaterialSwatchDto>,
+  approvedIds: Set<String>,
+  callbacks: MaterialSwatchCallbacks,
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = ScannerPalette.Surface),
+    border = BorderStroke(1.dp, ScannerPalette.Outline),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = "Material Swatches (${approvedIds.size}/${swatches.size} approved)",
+        style = MaterialTheme.typography.titleMedium,
+        color = ScannerPalette.TextPrimary,
+      )
+      swatches.forEach { swatch ->
+        val approved = swatch.id in approvedIds
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          HexSwatchDot(hex = swatch.baseColorHex)
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = swatch.name,
+              style = MaterialTheme.typography.bodyMedium,
+              color = ScannerPalette.TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            val syncTag = if (swatch.swatchStoragePath != null) " • Cloud WebP ✓" else ""
+            Text(
+              text = "${swatch.category.displayName} • ${swatch.baseColorHex} • ${swatch.repeatWidthIn.toInt()}\"×${swatch.repeatHeightIn.toInt()}\"$syncTag",
+              style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+              color = ScannerPalette.TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          FilterChip(
+            selected = approved,
+            onClick = { callbacks.onToggleApproval(swatch.id) },
+            label = { Text(if (approved) "Approved" else "Skip") },
+            modifier = Modifier.heightIn(min = 48.dp),
+          )
+          IconButton(
+            onClick = { callbacks.onRemoveSwatch(swatch.id) },
+            modifier = Modifier.size(48.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Delete,
+              contentDescription = "Remove swatch ${swatch.name}",
+              tint = ScannerPalette.TextSecondary,
+            )
           }
         }
       }

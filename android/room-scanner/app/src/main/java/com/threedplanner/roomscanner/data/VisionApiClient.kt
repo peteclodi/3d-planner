@@ -9,6 +9,8 @@ import com.threedplanner.roomscanner.model.RoomScanBundle
 import com.threedplanner.roomscanner.model.RoomScanJson
 import com.threedplanner.roomscanner.model.SolvedWall
 import com.threedplanner.roomscanner.model.SolvedWallResponseDto
+import com.threedplanner.roomscanner.model.SwatchSampleMetadata
+import com.threedplanner.roomscanner.model.SwatchSampleResponseDto
 import com.threedplanner.roomscanner.model.WallSolveMetadata
 import com.threedplanner.roomscanner.security.AppCheckInterceptor
 import com.threedplanner.roomscanner.security.AppCheckTokenProvider
@@ -66,6 +68,27 @@ interface RoomVisionApi {
     metadata: WallSolveMetadata,
   ): Result<SolvedWall>
 
+  suspend fun solveWallEnvelope(
+    baseUrl: String,
+    capture: CapturedWallFrame,
+    metadata: WallSolveMetadata,
+  ): Result<SolvedWallResponseDto> =
+    solveWall(baseUrl, capture, metadata).map { wall ->
+      SolvedWallResponseDto(
+        sourceMode = metadata.sourceMode,
+        deviceModel = metadata.deviceModel,
+        roomDimsIn = metadata.roomDimsIn,
+        wall = wall,
+      )
+    }
+
+  suspend fun sampleSurfaceSwatch(
+    baseUrl: String,
+    rgbJpegBytes: ByteArray,
+    metadata: SwatchSampleMetadata,
+  ): Result<SwatchSampleResponseDto> =
+    Result.failure(UnsupportedOperationException("Swatch sampling not implemented by stub."))
+
   suspend fun createHandoff(
     baseUrl: String,
     bundle: RoomScanBundle,
@@ -110,6 +133,13 @@ class VisionApiClient(
     capture: CapturedWallFrame,
     metadata: WallSolveMetadata,
   ): Result<SolvedWall> =
+    solveWallEnvelope(baseUrl, capture, metadata).map { it.wall }
+
+  override suspend fun solveWallEnvelope(
+    baseUrl: String,
+    capture: CapturedWallFrame,
+    metadata: WallSolveMetadata,
+  ): Result<SolvedWallResponseDto> =
     withContext(Dispatchers.IO) {
       runCatching {
         require(capture.rgbJpegBytes.isNotEmpty()) { "Captured RGB frame is empty." }
@@ -156,8 +186,46 @@ class VisionApiClient(
           if (!response.isSuccessful) {
             throw IOException("Wall solve failed (${response.code}): ${extractErrorSnippet(body)}")
           }
-          val parsed = RoomScanJson.compact.decodeFromString(SolvedWallResponseDto.serializer(), body)
-          parsed.wall
+          RoomScanJson.compact.decodeFromString(SolvedWallResponseDto.serializer(), body)
+        }
+      }
+    }
+
+  override suspend fun sampleSurfaceSwatch(
+    baseUrl: String,
+    rgbJpegBytes: ByteArray,
+    metadata: SwatchSampleMetadata,
+  ): Result<SwatchSampleResponseDto> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        require(rgbJpegBytes.isNotEmpty()) { "Captured RGB frame is empty." }
+        val url = validateAndResolveUrl(baseUrl, "/api/vision/v1/sample-swatch")
+        val metadataJson = RoomScanJson.compact.encodeToString(SwatchSampleMetadata.serializer(), metadata)
+        val multipart = MultipartBody.Builder()
+          .setType(MultipartBody.FORM)
+          .addFormDataPart(
+            name = "rgb",
+            filename = "swatch.jpg",
+            body = rgbJpegBytes.toRequestBody(MEDIA_TYPE_JPEG),
+          )
+          .addFormDataPart(
+            name = "metadata",
+            filename = "metadata.json",
+            body = metadataJson.toRequestBody(MEDIA_TYPE_JSON),
+          )
+          .build()
+
+        val request = Request.Builder()
+          .url(url)
+          .post(multipart)
+          .build()
+
+        httpClient.newCall(request).execute().use { response ->
+          val body = response.body?.string().orEmpty()
+          if (!response.isSuccessful) {
+            throw IOException("Swatch sample failed (${response.code}): ${extractErrorSnippet(body)}")
+          }
+          RoomScanJson.compact.decodeFromString(SwatchSampleResponseDto.serializer(), body)
         }
       }
     }

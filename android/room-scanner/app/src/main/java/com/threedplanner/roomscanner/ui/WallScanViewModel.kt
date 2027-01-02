@@ -25,14 +25,17 @@ import com.threedplanner.roomscanner.data.RoomVisionApi
 import com.threedplanner.roomscanner.data.UploadedScanRecord
 import com.threedplanner.roomscanner.data.VisionApiClient
 import com.threedplanner.roomscanner.model.HandoffResponse
+import com.threedplanner.roomscanner.model.MaterialCategoryDto
 import com.threedplanner.roomscanner.model.PerimeterVertexInDto
 import com.threedplanner.roomscanner.model.Point2DDto
 import com.threedplanner.roomscanner.model.RoomDimsIn
 import com.threedplanner.roomscanner.model.RoomScanBundle
 import com.threedplanner.roomscanner.model.RoughFeatureHintDto
+import com.threedplanner.roomscanner.model.SampledMaterialSwatchDto
 import com.threedplanner.roomscanner.model.ScanFeatureKind
 import com.threedplanner.roomscanner.model.ScanSourceMode
 import com.threedplanner.roomscanner.model.SolvedWall
+import com.threedplanner.roomscanner.model.SwatchSampleMetadata
 import com.threedplanner.roomscanner.model.WallId
 import com.threedplanner.roomscanner.model.WallSolveMetadata
 import com.threedplanner.roomscanner.security.DeepLinkContract
@@ -86,6 +89,12 @@ data class WallScanUiState(
   val isHintModeArmed: Boolean = false,
   val activeHintKind: ScanFeatureKind = ScanFeatureKind.DOOR,
   val roughHints: List<RoughFeatureHintDto> = emptyList(),
+  val whiteBalanceReferenceRgb: List<Int>? = null,
+  val showSwatchSamplerBar: Boolean = false,
+  val activeSwatchCategory: MaterialCategoryDto = MaterialCategoryDto.WALL_PAINT,
+  val isSamplingSwatch: Boolean = false,
+  val collectedSwatches: List<SampledMaterialSwatchDto> = emptyList(),
+  val approvedSwatchIds: Set<String> = emptySet(),
   val linkedWebContext: IncomingScanDeepLink? = null,
   val authUser: AuthUserSummary? = null,
   val isAuthBusy: Boolean = false,
@@ -156,6 +165,9 @@ data class WallScanUiState(
       ScanSourceMode.PHOTO_ONLY
     }
 
+  val approvedSwatches: List<SampledMaterialSwatchDto>
+    get() = collectedSwatches.filter { it.id in approvedSwatchIds }
+
   fun buildRoomScanBundle(nowIso: String = Instant.now().toString()): RoomScanBundle? {
     val dims = parsedRoomDims ?: return null
     if (solvedWalls.isEmpty()) return null
@@ -169,6 +181,7 @@ data class WallScanUiState(
       perimeterVerticesIn = solvedPerimeter?.verticesIn,
       loopClosureErrorIn = solvedPerimeter?.rawClosureErrorIn,
       tapeCalibrated = solvedPerimeter?.tapeCalibrated,
+      sampledMaterials = approvedSwatches.takeIf { it.isNotEmpty() },
     )
   }
 
@@ -951,12 +964,37 @@ class WallScanViewModel(
 
     _uiState.update { it.copy(isUploadingScanToHouse = true, errorMessage = null) }
     viewModelScope.launch {
+      // Upload approved <= 64 KB WebP swatches to Firebase Storage + /materials/{id} first,
+      // replacing inlineWebpBase64 with lean swatchStoragePath references before /scans/{id} write.
+      var updatedSwatches = _uiState.value.collectedSwatches
+      val approvedIds = _uiState.value.approvedSwatchIds
+      for (swatch in updatedSwatches) {
+        if (swatch.id !in approvedIds) continue
+        val uploadedSwatch = repo.uploadMaterialSwatch(
+          houseId = house.houseId,
+          role = house.role,
+          uid = user.uid,
+          swatch = swatch,
+        ).getOrElse { err ->
+          _uiState.update { current ->
+            current.copy(
+              isUploadingScanToHouse = false,
+              errorMessage = err.message ?: "Unable to upload material swatch '${swatch.name}'.",
+            )
+          }
+          return@launch
+        }
+        updatedSwatches = updatedSwatches.map { if (it.id == swatch.id) uploadedSwatch else it }
+      }
+      _uiState.update { it.copy(collectedSwatches = updatedSwatches) }
+
+      val leanBundle = _uiState.value.buildRoomScanBundle() ?: bundle
       repo.uploadScanBundle(
         uid = user.uid,
         house = house,
         floorId = targetFloorId,
         roomId = targetRoomId,
-        bundle = bundle,
+        bundle = com.threedplanner.roomscanner.data.FirestoreHousePayloads.stripInlineWebpForFirestoreScan(leanBundle),
         tapeCalibrated = state.solvedPerimeter?.tapeCalibrated == true,
       ).onSuccess { record ->
         _uiState.update { current ->
@@ -1033,6 +1071,124 @@ class WallScanViewModel(
 
   fun toggleHintMode() {
     _uiState.update { it.copy(isHintModeArmed = !it.isHintModeArmed) }
+  }
+
+  fun toggleSwatchSamplerBar() {
+    _uiState.update { it.copy(showSwatchSamplerBar = !it.showSwatchSamplerBar) }
+  }
+
+  fun setActiveSwatchCategory(category: MaterialCategoryDto) {
+    _uiState.update { it.copy(activeSwatchCategory = category) }
+  }
+
+  fun calibrateWhiteTrimFromJpeg(rgbJpegBytes: ByteArray) {
+    val medianRgb = DepthFrameEncoder.sampleWhiteTrimReferenceRgb(rgbJpegBytes)
+    if (medianRgb == null || medianRgb.size != 3) {
+      _uiState.update {
+        it.copy(errorMessage = "Unable to read white trim patch — aim center reticle at unclipped white trim.")
+      }
+      return
+    }
+    _uiState.update {
+      it.copy(
+        whiteBalanceReferenceRgb = medianRgb,
+        statusMessage = "White trim calibrated (RGB ${medianRgb[0]}, ${medianRgb[1]}, ${medianRgb[2]}).",
+        errorMessage = null,
+      )
+    }
+  }
+
+  fun clearWhiteTrimCalibration() {
+    _uiState.update {
+      it.copy(
+        whiteBalanceReferenceRgb = null,
+        statusMessage = "Reset white-trim balance to automatic Planckian HDR.",
+      )
+    }
+  }
+
+  fun submitSwatchCapture(capture: SynchronizedArCapture) {
+    val state = _uiState.value
+    if (state.isSamplingSwatch) return
+    val metadata = SwatchSampleMetadata(
+      category = state.activeSwatchCategory,
+      label = "${state.selectedWall.shortLabel} ${state.activeSwatchCategory.displayName}",
+      patchSpanWidthIn = 8.0,
+      patchSpanHeightIn = 8.0,
+      ambientColorCorrectionRgba = capture.ambientColorCorrectionRgba
+        ?: state.arTelemetry.ambientColorCorrectionRgba,
+      whiteBalanceReferenceRgb = state.whiteBalanceReferenceRgb,
+    )
+    _uiState.update {
+      it.copy(
+        isSamplingSwatch = true,
+        errorMessage = null,
+        statusMessage = "Sampling ${state.activeSwatchCategory.displayName} swatch…",
+      )
+    }
+    viewModelScope.launch {
+      apiClient.sampleSurfaceSwatch(
+        baseUrl = state.serverBaseUrl,
+        rgbJpegBytes = capture.frame.rgbJpegBytes,
+        metadata = metadata,
+      ).onSuccess { res ->
+        val tagged = if (state.activeSwatchCategory == MaterialCategoryDto.WALL_PAINT && res.swatch.targetWallId == null) {
+          res.swatch.copy(targetWallId = state.selectedWall)
+        } else {
+          res.swatch
+        }
+        _uiState.update { current ->
+          val merged = mergeSwatches(current.collectedSwatches, listOf(tagged))
+          current.copy(
+            isSamplingSwatch = false,
+            collectedSwatches = merged,
+            approvedSwatchIds = current.approvedSwatchIds + tagged.id,
+            statusMessage = "Sampled ${tagged.name} (${tagged.baseColorHex}, ${kotlin.math.round(res.illuminantKelvinEstimate).toInt()}K).",
+            errorMessage = null,
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update { current ->
+          current.copy(
+            isSamplingSwatch = false,
+            errorMessage = err.message ?: "Unable to sample material swatch.",
+          )
+        }
+      }
+    }
+  }
+
+  fun toggleSwatchApproval(swatchId: String) {
+    _uiState.update { current ->
+      val nextApproved = if (swatchId in current.approvedSwatchIds) {
+        current.approvedSwatchIds - swatchId
+      } else {
+        current.approvedSwatchIds + swatchId
+      }
+      current.copy(approvedSwatchIds = nextApproved, lastUploadedScan = null)
+    }
+  }
+
+  fun removeSwatch(swatchId: String) {
+    _uiState.update { current ->
+      current.copy(
+        collectedSwatches = current.collectedSwatches.filterNot { it.id == swatchId },
+        approvedSwatchIds = current.approvedSwatchIds - swatchId,
+        lastUploadedScan = null,
+      )
+    }
+  }
+
+  private fun mergeSwatches(
+    existing: List<SampledMaterialSwatchDto>,
+    incoming: List<SampledMaterialSwatchDto>,
+  ): List<SampledMaterialSwatchDto> {
+    if (incoming.isEmpty()) return existing
+    val incomingById = incoming.associateBy { it.id }
+    val kept = existing.map { prev -> incomingById[prev.id] ?: prev }
+    val existingIds = existing.map { it.id }.toSet()
+    val appended = incoming.filterNot { it.id in existingIds }
+    return (kept + appended).take(16)
   }
 
   fun setHintModeArmed(armed: Boolean) {
@@ -1186,6 +1342,10 @@ class WallScanViewModel(
       perimeterVerticesIn = state.solvedPerimeter?.verticesIn,
       loopClosureErrorIn = state.solvedPerimeter?.rawClosureErrorIn,
       tapeCalibrated = state.solvedPerimeter?.tapeCalibrated,
+      ambientColorCorrectionRgba = capture.ambientColorCorrectionRgba
+        ?: state.arTelemetry.ambientColorCorrectionRgba,
+      whiteBalanceReferenceRgb = state.whiteBalanceReferenceRgb,
+      sampleWallSwatch = true,
     )
 
     _uiState.update {
@@ -1201,16 +1361,22 @@ class WallScanViewModel(
     }
 
     viewModelScope.launch {
-      val result = apiClient.solveWall(
+      val result = apiClient.solveWallEnvelope(
         baseUrl = state.serverBaseUrl,
         capture = capture.frame,
         metadata = metadata,
       )
-      result.onSuccess { solvedWall ->
+      result.onSuccess { envelope ->
+        val solvedWall = envelope.wall
+        val incomingSwatches = envelope.sampledMaterials.orEmpty()
         _uiState.update { current ->
+          val mergedSwatches = mergeSwatches(current.collectedSwatches, incomingSwatches)
+          val newlyApproved = current.approvedSwatchIds + incomingSwatches.map { it.id }
           current.copy(
             isSolvingWall = false,
             pendingSolvedWall = solvedWall,
+            collectedSwatches = mergedSwatches,
+            approvedSwatchIds = newlyApproved,
             lastDeviceModel = capture.deviceModel,
             lastSourceMode = metadata.sourceMode,
             currentStep = ScanStep.AR_VERIFY,
@@ -1326,6 +1492,10 @@ class WallScanViewModel(
         roughHints = emptyList(),
         pendingSolvedWall = null,
         solvedWalls = emptyMap(),
+        collectedSwatches = emptyList(),
+        approvedSwatchIds = emptySet(),
+        whiteBalanceReferenceRgb = null,
+        showSwatchSamplerBar = false,
         handoffResponse = null,
         lastUploadedScan = null,
         linkedWebContext = null,

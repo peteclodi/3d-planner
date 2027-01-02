@@ -1,13 +1,54 @@
-import { DoorId, SidebarTab, StoreEvent, WallId } from '../domain/enums.js';
+import {
+  DoorId,
+  FlooringKind,
+  MaterialCategory,
+  SidebarTab,
+  StatusTone,
+  StoreEvent,
+  WallId,
+} from '../domain/enums.js';
 import { FURNITURE_CATALOG } from '../domain/furnitureCatalog.js';
 import {
   DEFAULT_ROOM_CONFIG,
   FEATURE_SLIDER_SPECS,
   ROOM_SLIDER_SPECS,
 } from '../domain/roomConfig.js';
+import { renderMaterialPreviewToCanvas } from '../scene/materialProvider.js';
 import { renderColorPresets } from './colorPresetsControl.js';
 import { clearElement, createElement, mustGetElement } from './domUtils.js';
 import { createInlineSliderControl } from './sliderControl.js';
+
+/** @type {Readonly<Record<string, string>>} */
+const MATERIAL_CATEGORY_LABELS = Object.freeze({
+  [MaterialCategory.WALL_PAINT]: 'Wall Paint',
+  [MaterialCategory.WOOD]: 'Wood',
+  [MaterialCategory.CARPET]: 'Carpet',
+  [MaterialCategory.TILE]: 'Tile',
+  [MaterialCategory.UPHOLSTERY]: 'Upholstery',
+  [MaterialCategory.TRIM]: 'Trim',
+});
+
+/** @type {Readonly<Record<string, string>>} */
+const WALL_TARGET_LABELS = Object.freeze({
+  all: 'All Walls',
+  [WallId.WEST]: 'West Wall',
+  [WallId.EAST]: 'East Wall',
+  [WallId.NORTH]: 'North Wall',
+  [WallId.SOUTH]: 'South Knee Wall',
+});
+
+/**
+ * Formats a wall segment identifier for UI display.
+ * @param {string} wallId
+ * @returns {string}
+ */
+function formatWallTargetLabel(wallId) {
+  if (WALL_TARGET_LABELS[wallId]) {
+    return WALL_TARGET_LABELS[wallId];
+  }
+  const match = /^wall-(\d+)$/.exec(wallId);
+  return match ? `Wall ${Number.parseInt(match[1], 10) + 1}` : wallId;
+}
 
 const TAB_ORDER = Object.freeze([
   SidebarTab.FURNITURE,
@@ -76,10 +117,12 @@ export class SidebarView {
   /**
    * @param {Object} options
    * @param {import('../state/plannerStore.js').PlannerStore} options.store
+   * @param {import('../state/houseStore.js').HouseStore | null} [options.houseStore]
    * @param {() => void} [options.onItemAdded]
    */
-  constructor({ store, onItemAdded }) {
+  constructor({ store, houseStore = null, onItemAdded }) {
     this.store = store;
+    this.houseStore = houseStore;
     this.onItemAdded = onItemAdded ?? null;
     /** @type {Array<() => void>} */
     this.cleanups = [];
@@ -93,6 +136,12 @@ export class SidebarView {
     this.wallColorControls = new Map();
     /** @type {HTMLElement | null} */
     this.roomColorPresetsEl = null;
+    /** @type {HTMLSelectElement | null} */
+    this.flooringKindSelectEl = null;
+    /** @type {HTMLSelectElement | null} */
+    this.wallTargetSelectEl = null;
+    /** @type {HTMLElement | null} */
+    this.materialLibraryEl = null;
     /** @type {((tabId: string, focusTab?: boolean) => void) | null} */
     this.activateTabFn = null;
   }
@@ -105,6 +154,7 @@ export class SidebarView {
     this.mountHelperToggles();
     this.mountDoorControls();
     this.mountWallColorControls();
+    this.mountMaterialControls();
     this.mountSliderGroup('room-sliders', ROOM_SLIDER_SPECS);
     this.mountSliderGroup('feature-sliders', FEATURE_SLIDER_SPECS);
 
@@ -651,6 +701,263 @@ export class SidebarView {
     }
     this.syncWallColorControls();
     this.syncRoomColorPresets();
+    this.syncMaterialControls();
+  }
+
+  /**
+   * Mounts the Room tab Flooring Style selector, Wall Target selector, and Material Swatch library.
+   * Gracefully no-ops when `houseStore` or optional DOM containers are omitted in minimal unit stubs.
+   * @private
+   */
+  mountMaterialControls() {
+    const flooringSelect = /** @type {HTMLSelectElement | null} */ (
+      document.getElementById('room-flooring-kind')
+    );
+    const wallTargetSelect = /** @type {HTMLSelectElement | null} */ (
+      document.getElementById('room-material-wall-target')
+    );
+    const libraryEl = document.getElementById('room-material-library');
+    if (!this.houseStore || !flooringSelect || !wallTargetSelect || !libraryEl) {
+      return;
+    }
+
+    this.flooringKindSelectEl = flooringSelect;
+    this.wallTargetSelectEl = wallTargetSelect;
+    this.materialLibraryEl = libraryEl;
+
+    const houseStore = this.houseStore;
+    const onFlooringChange = () => {
+      if (this.store.isReadOnly()) {
+        return;
+      }
+      const nextKind = /** @type {import('../domain/enums.js').FlooringKindValue} */ (
+        flooringSelect.value
+      );
+      if (houseStore.setActiveRoomFlooringKind(nextKind)) {
+        const label = flooringSelect.options[flooringSelect.selectedIndex]?.textContent ?? nextKind;
+        this.store.setStatusMessage(`Flooring style set to ${label}.`, StatusTone.INFO);
+      }
+    };
+
+    const onLibraryClick = (/** @type {MouseEvent} */ event) => {
+      if (this.store.isReadOnly()) {
+        return;
+      }
+      const btn = event.target instanceof Element ? event.target.closest('button') : null;
+      if (!btn || !libraryEl.contains(btn)) {
+        return;
+      }
+      const action = btn.getAttribute('data-material-action');
+      const matId = btn.getAttribute('data-material-id');
+      if (!action || !matId) {
+        return;
+      }
+      const mat = houseStore.getMaterialById(matId);
+      if (!mat) {
+        return;
+      }
+      if (action === 'apply-floor') {
+        if (houseStore.applyMaterialToActiveRoomFloor(matId)) {
+          this.store.setStatusMessage(`Applied ${mat.name} to room floor.`, StatusTone.INFO);
+        }
+      } else if (action === 'apply-wall') {
+        const targetWall = wallTargetSelect.value || 'all';
+        if (houseStore.applyMaterialToActiveRoomWall(matId, targetWall)) {
+          this.store.setStatusMessage(
+            `Applied ${mat.name} to ${formatWallTargetLabel(targetWall)}.`,
+            StatusTone.INFO
+          );
+        }
+      }
+    };
+
+    const syncMaterials = () => this.syncMaterialControls();
+
+    flooringSelect.addEventListener('change', onFlooringChange);
+    libraryEl.addEventListener('click', onLibraryClick);
+    this.cleanups.push(
+      () => flooringSelect.removeEventListener('change', onFlooringChange),
+      () => libraryEl.removeEventListener('click', onLibraryClick),
+      houseStore.subscribe(StoreEvent.HOUSE_CHANGED, syncMaterials),
+      houseStore.subscribe(StoreEvent.MATERIALS_CHANGED, syncMaterials)
+    );
+    syncMaterials();
+  }
+
+  /**
+   * @private
+   */
+  syncMaterialControls() {
+    if (
+      !this.houseStore ||
+      !this.flooringKindSelectEl ||
+      !this.wallTargetSelectEl ||
+      !this.materialLibraryEl
+    ) {
+      return;
+    }
+    const readOnly = this.store.isReadOnly();
+    const activeRoom = this.houseStore.getActiveRoom();
+    const activeFloorKind = activeRoom.floorFinish?.flooringKind ?? FlooringKind.CARPET;
+    const activeFloorMatId =
+      activeRoom.floorFinish?.materialId ?? activeRoom.floorFinish?.materialRef ?? null;
+
+    this.flooringKindSelectEl.value = activeFloorKind;
+    this.flooringKindSelectEl.disabled = readOnly;
+    this.wallTargetSelectEl.disabled = readOnly;
+
+    const previousTarget = this.wallTargetSelectEl.value || 'all';
+    clearElement(this.wallTargetSelectEl);
+    this.wallTargetSelectEl.appendChild(
+      createElement('option', { textContent: 'All Walls', attrs: { value: 'all' } })
+    );
+    for (const seg of activeRoom.wallSegments) {
+      this.wallTargetSelectEl.appendChild(
+        createElement('option', {
+          textContent: formatWallTargetLabel(seg.wallId),
+          attrs: { value: seg.wallId },
+        })
+      );
+    }
+    const hasPrevOption = Array.from(this.wallTargetSelectEl.options).some(
+      (opt) => opt.value === previousTarget
+    );
+    this.wallTargetSelectEl.value = hasPrevOption ? previousTarget : 'all';
+
+    clearElement(this.materialLibraryEl);
+    for (const mat of this.houseStore.getMaterials()) {
+      this.materialLibraryEl.appendChild(
+        this.buildMaterialSwatchCard(mat, activeFloorMatId, activeFloorKind, readOnly)
+      );
+    }
+  }
+
+  /**
+   * @private
+   * @param {import('../domain/materialModel.js').MaterialSpec} mat
+   * @param {string | null} activeFloorMatId
+   * @param {import('../domain/enums.js').FlooringKindValue} activeFloorKind
+   * @param {boolean} readOnly
+   * @returns {HTMLElement}
+   */
+  buildMaterialSwatchCard(mat, activeFloorMatId, activeFloorKind, readOnly) {
+    const isActiveFloor = mat.id === activeFloorMatId;
+    const categoryLabel = MATERIAL_CATEGORY_LABELS[mat.category] ?? mat.category;
+    const isScanned = Boolean(mat.provenance?.source && mat.provenance.source !== 'builtin');
+
+    const canvas = /** @type {HTMLCanvasElement} */ (
+      createElement('canvas', {
+        className: 'material-swatch-canvas',
+        attrs: { width: '44', height: '44', 'aria-hidden': 'true' },
+      })
+    );
+    const localBytes =
+      this.houseStore?.getLocalSwatchBytes(mat.id) ??
+      (mat.swatchStoragePath ? this.houseStore?.getLocalSwatchBytes(mat.swatchStoragePath) : null);
+    renderMaterialPreviewToCanvas(canvas, mat, {
+      webpBytes: localBytes ?? null,
+      flooringKind: isActiveFloor ? activeFloorKind : (mat.flooringKind ?? null),
+    });
+
+    /** @type {Node[]} */
+    const headerChildren = [
+      createElement('span', { className: 'material-card-name', textContent: mat.name }),
+      createElement('span', { className: 'share-role-pill', textContent: categoryLabel }),
+    ];
+    if (isScanned) {
+      headerChildren.push(
+        createElement('span', {
+          className: 'scan-confidence-badge scan-confidence-high',
+          textContent: 'Scanned',
+        })
+      );
+    }
+    if (isActiveFloor) {
+      headerChildren.push(
+        createElement('span', {
+          className: 'share-role-pill',
+          textContent: 'Active Floor',
+          attrs: { 'data-role': 'owner' },
+        })
+      );
+    }
+
+    const applyFloorBtn = /** @type {HTMLButtonElement} */ (
+      createElement(
+        'button',
+        {
+          className: 'btn btn-compact glass-light',
+          attrs: {
+            type: 'button',
+            'data-material-action': 'apply-floor',
+            'data-material-id': mat.id,
+          },
+        },
+        [
+          createElement('span', { textContent: 'Apply to Floor' }),
+          createElement('span', {
+            className: 'visually-hidden',
+            textContent: ` (${mat.name})`,
+          }),
+        ]
+      )
+    );
+    applyFloorBtn.disabled = readOnly;
+
+    const applyWallBtn = /** @type {HTMLButtonElement} */ (
+      createElement(
+        'button',
+        {
+          className: 'btn btn-compact glass-light',
+          attrs: {
+            type: 'button',
+            'data-material-action': 'apply-wall',
+            'data-material-id': mat.id,
+          },
+        },
+        [
+          createElement('span', { textContent: 'Apply to Wall' }),
+          createElement('span', {
+            className: 'visually-hidden',
+            textContent: ` (${mat.name})`,
+          }),
+        ]
+      )
+    );
+    applyWallBtn.disabled = readOnly;
+
+    return createElement(
+      'div',
+      {
+        className: isActiveFloor
+          ? 'glass-light material-swatch-card is-active-floor'
+          : 'glass-light material-swatch-card',
+        attrs: {
+          role: 'listitem',
+          'data-material-id': mat.id,
+        },
+      },
+      [
+        createElement('div', { className: 'material-swatch-top' }, [
+          canvas,
+          createElement('div', { className: 'material-card-info' }, [
+            createElement('div', { className: 'material-card-header' }, headerChildren),
+            createElement('span', {
+              className: 'material-card-specs',
+              textContent: `${mat.baseColorHex} · Roughness ${mat.roughness} · Repeat ${mat.repeatWidthIn}" × ${mat.repeatHeightIn}"`,
+            }),
+          ]),
+        ]),
+        createElement(
+          'div',
+          {
+            className: 'material-card-actions',
+            attrs: { role: 'group', 'aria-label': `Apply ${mat.name}` },
+          },
+          [applyFloorBtn, applyWallBtn]
+        ),
+      ]
+    );
   }
 
   /**
@@ -699,6 +1006,9 @@ export class SidebarView {
     this.catalogButtons = [];
     this.wallColorControls.clear();
     this.roomColorPresetsEl = null;
+    this.flooringKindSelectEl = null;
+    this.wallTargetSelectEl = null;
+    this.materialLibraryEl = null;
     this.activateTabFn = null;
   }
 }

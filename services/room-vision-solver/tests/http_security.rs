@@ -252,10 +252,15 @@ fn valid_bundle() -> RoomScanBundle {
             baseboard: None,
             features: vec![],
             warnings: None,
+            sampled_wall_color_hex: None,
+            sampled_trim_color_hex: None,
+            estimated_roughness: None,
+            color_confidence: None,
         }],
         perimeter_vertices_in: None,
         loop_closure_error_in: None,
         tape_calibrated: None,
+        sampled_materials: None,
     }
 }
 
